@@ -861,8 +861,8 @@ async function production(browser, url) {
     assert.deepEqual(await guestWords(page, TRACE, expected.length), expected);
     const original = await digests(page);
 
-    // The entire storage inventory is a single shared console. The media
-    // file, expansion RAM, renderer and audio/trace state are absent.
+    // Save data belongs to the shared console. The disc, expansion RAM,
+    // renderer and audio/trace state are absent from its records.
     assert.deepEqual(await page.evaluate(async () => {
       const dbs = await indexedDB.databases();
       const db = await new Promise((resolve, reject) => {
@@ -877,7 +877,7 @@ async function production(browser, url) {
       });
       db.close();
       return [dbs.map(db => db.name), values, [...Object.keys(localStorage)].sort()];
-    }), [["saturn-rust-console"], [["cartridge", "head", "internal", "smpc"], [524288, 0, 32768, 16]], ["saturn-rust-cartridge"]]);
+    }), [["saturn-rust-bios", "saturn-rust-console"], [["cartridge", "head", "internal", "smpc"], [524288, 0, 32768, 16]], ["saturn-rust-cartridge"]]);
 
     await page.locator("#play").click();
     await standby(page);

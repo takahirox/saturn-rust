@@ -1,4 +1,5 @@
 import { AudioOutput } from "./audio.js";
+import { BIOS_SIZE, clearSelectedBios, identifyBios, listBios, readBios, rememberBios, removeBios, selectedBios, validBios } from "./bios-library.js";
 import { BATTERY_RECOVERY_SIZE } from "./console-saves.js";
 import { CrtDisplay } from "./crt-display.js";
 import { WorkerEmulator } from "./worker-emulator.js";
@@ -81,7 +82,8 @@ const screen = $("screen");
 const context = screen.getContext("2d");
 const crtDisplay = new CrtDisplay(screen, $("crt-screen"), $("display-filter"), $("display-filter-status"));
 let biosBytes = null;
-let biosSelected = false;
+let biosId = null;
+let biosNotice = "";
 let debugFixture = false;
 // BIOS and disc reads may overlap; only a replacement of the same image cancels it.
 let biosGeneration = 0;
@@ -92,18 +94,18 @@ const loadingFile = () => loadingBios || loadingDisc;
 const selectionErrors = { bios: "", disc: "" };
 const selectionNames = { bios: "", disc: "" };
 const selectionError = () => selectionErrors.bios || selectionErrors.disc;
-// A selected but unaccepted BIOS always blocks Play, including cancelled reads.
+// A pending or rejected BIOS selection always blocks Play.
 function effectiveBootMode() {
   if (debugFixture) return "fixture";
-  if (biosSelected) return biosBytes && !loadingBios && !selectionErrors.bios ? "bios" : "blocked";
-  return "disc";
+  if (loadingBios || selectionErrors.bios) return "blocked";
+  return biosBytes ? "bios" : "disc";
 }
 function playerInputReady(mode = effectiveBootMode()) {
   return mode === "bios" || (mode === "disc" && loadedDisc);
 }
 const liveDiscSession = () => sessionStarted && bootValid && effectiveBootMode() === "bios";
 function acceptsInput() {
-  return !$("help").open && bootValid && playerInputReady() && !loadingFile() && !loadingBackup() && pendingActions === 0 && !selectionError();
+  return !$("help").open && !$("bios-picker").open && bootValid && playerInputReady() && !loadingFile() && !loadingBackup() && pendingActions === 0 && !selectionError();
 }
 const backupDevices = [
   { id: "backup", name: "internal memory", size: 32768, method: "backup_ram", file: "saturn-backup.bin" },
@@ -361,8 +363,10 @@ function render() {
     setText(`${id}-choose`, action);
     choose.setAttribute("aria-label", `${action} ${id === "bios" ? "BIOS" : "disc"}`);
     choose.disabled = blockedByCover;
-    $(`${id}-clear`).disabled = blockedByCover || (!selected && !selectionErrors[id]);
+    $(`${id}-clear`).disabled = blockedByCover || (!selected && !loading && !selectionErrors[id]);
   }
+  setText("bios-notice", biosNotice);
+  if (biosPicker.open) updateBiosPickerSelection();
   const cover = $("disc-cover");
   cover.hidden = !liveDisc;
   cover.disabled = busy;
@@ -588,6 +592,164 @@ async function reset({ clearMedia = false } = {}) {
   }
 }
 
+const savedBiosError = "Could not restore the saved BIOS. Reopen the original file, choose another saved BIOS, or clear the selection.";
+const biosPicker = $("bios-picker");
+let biosPickerEntries = [];
+
+function rejectBios(message, id) {
+  biosId = id;
+  biosBytes = null;
+  sessionStarted = loadingBios = false;
+  selectionErrors.bios = message;
+  return reset();
+}
+
+async function selectBios({ file, id, name = "", restore = false }) {
+  const generation = ++biosGeneration;
+  const current = () => generation === biosGeneration;
+  const previousBoot = bootGeneration;
+  if (playing && !biosBytes) void act(pause, { clearError: false });
+  loadingBios = true;
+  debugFixture = false;
+  biosNotice = selectionErrors.bios = "";
+  selectionNames.bios = file?.name ?? name;
+  $("error").textContent = selectionError();
+  render();
+
+  if (file && file.size !== BIOS_SIZE) {
+    await rejectBios(`Select a raw 512 KiB BIOS (524288 bytes); received ${file.size} bytes.`, null);
+    return;
+  }
+  let entry;
+  try {
+    entry = file ? { name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) } : await readBios(id);
+    if (!validBios(entry.bytes)) throw new Error("BIOS read did not contain 524288 bytes");
+  } catch (error) {
+    if (current()) await rejectBios(file
+      ? `Could not read BIOS locally: ${error}. Select the file again.`
+      : savedBiosError, id ?? null);
+    return;
+  }
+  if (!current()) return;
+
+  let notice = "";
+  if (!restore) {
+    try {
+      if (file) entry.id = await identifyBios(entry.bytes);
+      if (!current()) return;
+      entry.name = await rememberBios({
+        id: entry.id, name: entry.name, bytes: file ? entry.bytes : undefined,
+      }, current);
+    } catch {
+      notice = file
+        ? "BIOS available for this session only. Browser storage could not remember it."
+        : "Browser storage could not remember this BIOS selection.";
+    }
+  }
+  if (!current()) return;
+
+  const unchanged = bootValid && biosBytes && entry.bytes.every((byte, offset) => byte === biosBytes[offset]);
+  biosBytes = entry.bytes;
+  biosId = entry.id ?? null;
+  selectionNames.bios = entry.name;
+  biosNotice = notice;
+  loadingBios = false;
+  if (unchanged && previousBoot === bootGeneration) render();
+  else {
+    sessionStarted = false;
+    await reset();
+  }
+}
+
+async function restoreBios() {
+  let id;
+  try {
+    id = await selectedBios();
+  } catch {
+    await rejectBios("Could not check the saved BIOS selection. Open a local BIOS or clear the selection to continue.", null);
+    return;
+  }
+  if (id !== undefined) await selectBios({ id, restore: true });
+}
+
+async function clearBios({ removed = false } = {}) {
+  const generation = ++biosGeneration;
+  const current = () => generation === biosGeneration;
+  biosBytes = biosId = null;
+  loadingBios = debugFixture = sessionStarted = false;
+  selectionNames.bios = selectionErrors.bios = "";
+  biosNotice = removed ? "Saved copy removed and BIOS selection cleared." : "";
+  $("bios").value = "";
+  if (removed) await reset();
+  else await act(async () => {
+    // Start the write before resetting so a later selection can supersede it.
+    const saved = clearSelectedBios().catch(() => {
+      if (current()) biosNotice = "BIOS cleared for this session. Browser storage could not remember the change.";
+    });
+    await reset();
+    await saved;
+  }, { current, clearError: false });
+}
+
+function updateBiosPickerSelection() {
+  const name = selectionNames.bios;
+  const current = biosPickerEntries.find(entry => entry.id === biosId)?.label ?? name;
+  setText("bios-picker-selection", selectionErrors.bios ? "BIOS selection needs attention." :
+    loadingBios ? "Reading BIOS locally…" : current ? `Selected: ${current}` : "No BIOS selected.");
+  setText("bios-picker-notice", selectionErrors.bios || biosNotice);
+}
+
+async function refreshBiosPicker(message = "") {
+  const list = $("bios-list");
+  list.replaceChildren();
+  biosPickerEntries = [];
+  setText("bios-library-status", "Reading saved BIOS files…");
+  let entries;
+  try { entries = await listBios(); }
+  catch {
+    setText("bios-library-status", "Could not read the BIOS library. You can still open a local file.");
+    return;
+  }
+  setText("bios-library-status", message || (entries.length ? "" : "No saved BIOS files."));
+  const names = new Map();
+  for (const { name } of entries) names.set(name, (names.get(name) ?? 0) + 1);
+  biosPickerEntries = entries;
+  const rows = entries.map(entry => {
+    entry.label = names.get(entry.name) > 1 ? `${entry.name} · ${String(entry.id).slice(0, 12)}` : entry.name;
+    const row = document.createElement("li");
+    const select = document.createElement("button");
+    select.type = "button";
+    select.textContent = entry.label;
+    select.setAttribute("aria-pressed", String(entry.id === biosId && !selectionErrors.bios));
+    select.addEventListener("click", () => {
+      biosPicker.close();
+      void selectBios(entry);
+    });
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.textContent = "Remove";
+    remove.setAttribute("aria-label", `Remove saved copy of ${entry.label}`);
+    remove.addEventListener("click", async () => {
+      $("bios-picker-actions").disabled = true;
+      try {
+        await removeBios(entry.id, entry.id === biosId);
+        const removedSelection = entry.id === biosId;
+        if (removedSelection) await clearBios({ removed: true });
+        await refreshBiosPicker(removedSelection ? "" : "Saved copy removed.");
+      } catch {
+        setText("bios-library-status", "Could not remove the saved BIOS. Try again.");
+      } finally {
+        $("bios-picker-actions").disabled = false;
+        if (biosPicker.open) $("bios-open-local").focus();
+      }
+    });
+    row.append(select, remove);
+    return row;
+  });
+  list.replaceChildren(...rows);
+  updateBiosPickerSelection();
+}
+
 function showSaveStorage(status) {
   saveStorage = status;
   const message = {
@@ -772,7 +934,9 @@ try {
     loadingBios = loadingDisc = false;
     selectionErrors.bios = selectionErrors.disc = "";
     biosBytes = pendingDisc = discMount = null;
-    biosSelected = loadedDisc = false;
+    biosId = null;
+    biosNotice = "";
+    loadedDisc = false;
     $("disc").value = $("bios").value = "";
     selectionNames.disc = selectionNames.bios = "";
     discCandidate = "";
@@ -799,40 +963,27 @@ try {
     }
     return emulator.run_steps(count);
   }));
-  $("bios").addEventListener("change", async () => {
-    selectionErrors.bios = "";
-    const generation = ++biosGeneration;
+  $("bios").addEventListener("change", () => {
     const file = $("bios").files[0];
-    biosSelected = Boolean(file);
-    debugFixture = false;
-    sessionStarted = false;
-    selectionNames.bios = file?.name ?? "";
-    biosBytes = null;
-    loadingBios = Boolean(file);
-    reset(); // Immediately stop the old machine, even if reading the new file fails.
     if (!file) return;
-    if (file.size !== 524288) {
-      loadingBios = false;
-      selectionErrors.bios = $("error").textContent = `Select a raw 512 KiB BIOS (524288 bytes); received ${file.size} bytes.`;
-      render();
-      return;
-    }
-    loadingBios = true;
-    $("error").textContent = selectionError();
+    if (biosPicker.open) biosPicker.close();
+    void selectBios({ file });
+  });
+  $("bios-choose").addEventListener("click", () => {
+    $("bios-choose").focus({ preventScroll: true });
+    updateBiosPickerSelection();
+    biosPicker.showModal();
     render();
-    try {
-      const bytes = new Uint8Array(await file.arrayBuffer());
-      if (generation !== biosGeneration) return;
-      if (bytes.length !== 524288) throw new Error("BIOS read did not contain 524288 bytes");
-      biosBytes = bytes;
-      loadingBios = false;
-      await reset();
-    } catch (error) {
-      if (generation !== biosGeneration) return;
-      loadingBios = false;
-      selectionErrors.bios = `Could not read BIOS locally: ${error}. Select the file again.`;
-      act(() => {});
-    }
+    void refreshBiosPicker();
+  });
+  biosPicker.addEventListener("close", render);
+  $("bios-open-local").addEventListener("click", () => {
+    $("bios").value = ""; // Retry the same file without treating cancellation as a selection.
+    $("bios").click();
+  });
+  $("bios-clear").addEventListener("click", () => {
+    void clearBios();
+    $("bios-choose").focus({ preventScroll: true });
   });
   // The Worker drains its current field before mutating the CD block. Drop
   // already mixed host PCM while that field and its presentation are settled.
@@ -964,19 +1115,15 @@ try {
       render();
     }
   });
-  for (const id of ["bios", "disc"]) {
-    $(id + "-choose").addEventListener("click", () => {
-      const picker = $(id);
-      picker.value = ""; // Allow retrying the same file. Cancel leaves the current selection intact.
-      picker.click();
-    });
-    $(id + "-clear").addEventListener("click", () => {
-      $(id).value = "";
-      if (id === "disc") removeDisc();
-      else $(id).dispatchEvent(new Event("change"));
-      $(id + "-choose").focus({ preventScroll: true });
-    });
-  }
+  $("disc-choose").addEventListener("click", () => {
+    $("disc").value = ""; // Allow retrying the same file. Cancel leaves the current selection intact.
+    $("disc").click();
+  });
+  $("disc-clear").addEventListener("click", () => {
+    $("disc").value = "";
+    removeDisc();
+    $("disc-choose").focus({ preventScroll: true });
+  });
   const dropZone = $("disc-drop");
   for (const type of ["dragenter", "dragover"]) dropZone.addEventListener(type, event => {
     event.preventDefault();
@@ -1033,6 +1180,7 @@ try {
     enableAudio();
     void act(startPlaying, { clearError: false });
   });
+  await restoreBios();
   requestAnimationFrame(animate);
   $("controls").disabled = false;
   $("debug-controls").disabled = false;

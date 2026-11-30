@@ -13,8 +13,10 @@ export async function cdCopy(page) {
   for (const payload of [0x1357, 0x1357, 0x2468, 0x2468]) {
     const image = Buffer.from(original);
     image.writeUInt16BE(payload, 0x100);
-    await page.locator("#bios").setInputFiles({ name: "original-cd-copy.bin", mimeType: "application/octet-stream", buffer: image });
-    await page.waitForFunction(() => document.getElementById("status").textContent.startsWith("Resetting"));
+    if (previous?.payload === payload) await page.locator("#reset").click();
+    else await page.locator("#bios").setInputFiles({ name: "original-cd-copy.bin", mimeType: "application/octet-stream", buffer: image });
+    await page.waitForFunction(() => !document.getElementById("play").disabled &&
+      document.getElementById("status").textContent.startsWith("Resetting"));
     const result = await page.evaluate(async () => {
       const { emulator } = await import("./app.js");
       (await emulator.mount_disc(new Uint8Array(2048 * 100)));
@@ -37,7 +39,7 @@ export async function cdCopy(page) {
     }
     assert.equal(read(17) & 0x8000, 0x8000);
     for (const command of [3,5,6,18,29,31,35,41,42]) assert.equal(read(command) & 0x8000, 0);
-    if (previous) assert.deepEqual(result.trace, previous);
-    previous = result.trace;
+    if (previous) assert.deepEqual(result.trace, previous.trace);
+    previous = { payload, trace: result.trace };
   }
 }

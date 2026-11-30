@@ -146,7 +146,7 @@ test("shared versus fresh contexts retain complete guest clock, DMAC, Canvas and
 test("complete-suite inventory covers all original groups and missing groups fail", async () => {
   const source = await readFile(new URL("./browser-smoke.mjs", import.meta.url), "utf8");
   const registered = [...source.matchAll(/(?:timings\.(?:group|measure)|setup)\("([^"]+)"/g)].map(m => m[1]);
-  assert.equal(groups.length, 76);
+  assert.equal(groups.length, 77);
   assert(groups.includes("sh2Store"));
   assert(groups.includes("sh2Fetch"));
   assert(groups.includes("cdRw"));
@@ -161,11 +161,11 @@ test("complete-suite inventory covers all original groups and missing groups fai
   assert.deepEqual(scenarioGroups, [...source.matchAll(/timings.measure\("([^"]+)"/g)].map(m => m[1]));
   assert.deepEqual(shards.shared, [...groups.filter(g => !scenarioGroups.includes(g)), ...sharedScenarios]);
   const scenarioRegistry = source.match(/const scenarios = \{ ([^}]+) \}/)[1].split(/,\s+/);
-  assert.deepEqual([...scenarioRegistry, "largeMedia", "crtDisplay", "consoleSaves"].sort(), [...scenarioGroups].sort());
-  assert.equal((source.match(/if \(includeScenarios\) await timings.measure/g) ?? []).length, 46);
+  assert.deepEqual([...scenarioRegistry, "largeMedia", "crtDisplay", "consoleSaves", "biosLibrary"].sort(), [...scenarioGroups].sort());
+  assert.equal((source.match(/if \(includeScenarios\) await timings.measure/g) ?? []).length, 47);
   assert.deepEqual(selection([]).groups, groups);
   assert.equal(shards.shared.length, 32);
-  assert.equal(shards.scenarios.length, 44);
+  assert.equal(shards.scenarios.length, 45);
   assert(shards.scenarios.includes("hardwareBoundaries"));
   assert(!shards.shared.includes("hardwareBoundaries"));
   assert.deepEqual(sharedScenarios, ["chd", "cdStream"]);

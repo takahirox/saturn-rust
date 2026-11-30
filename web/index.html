@@ -108,10 +108,10 @@
           <section class="media-slot" aria-labelledby="bios-heading">
             <h2 id="bios-heading">BIOS</h2>
             <p id="bios-selection" class="media-name">No BIOS selected.</p>
-            <p id="bios-state" role="status"></p>
+            <p id="bios-state" role="status">Checking saved BIOS…</p>
+            <p id="bios-notice" role="status"></p>
             <div class="actions">
-              <input id="bios" type="file" hidden>
-              <button id="bios-choose" type="button" aria-label="Insert BIOS" aria-describedby="bios-state">Insert</button>
+              <button id="bios-choose" type="button" aria-label="Insert BIOS" aria-haspopup="dialog" aria-describedby="bios-state bios-notice">Insert</button>
               <button id="bios-clear" type="button" aria-label="Clear BIOS" disabled>Clear</button>
             </div>
           </section>
@@ -226,6 +226,21 @@
       </section>
 
     </div>
+    <dialog id="bios-picker" aria-labelledby="bios-picker-heading" aria-describedby="bios-picker-selection">
+      <div class="dialog-header">
+        <h2 id="bios-picker-heading">My BIOS files</h2>
+        <form method="dialog"><button type="submit" autofocus>Close</button></form>
+      </div>
+      <p id="bios-picker-selection"></p>
+      <p id="bios-picker-notice" role="status"></p>
+      <fieldset id="bios-picker-actions" aria-label="BIOS files">
+        <input id="bios" type="file" hidden>
+        <button id="bios-open-local" class="primary" type="button">Open local BIOS…</button>
+        <ul id="bios-list" role="list" aria-label="Saved BIOS copies"></ul>
+      </fieldset>
+      <p id="bios-library-status" role="status"></p>
+      <p class="bios-library-note">Copies stay in this browser for this site. Removing a copy leaves your original file and console saves intact. Browser storage can be cleared or unavailable, so keep your original files.</p>
+    </dialog>
     <dialog id="help" aria-labelledby="help-heading">
       <div class="dialog-header">
         <h2 id="help-heading">Help</h2>
@@ -236,10 +251,10 @@
       <p>The first two gamepads fill free ports. Standard buttons 0–5 map to A/B/C/X/Y/Z, 7/6 to L/R, 9 to Start and 12–15 to the D-pad. On touch screens, slide across the D-pad to press diagonals and hold several buttons at once.</p>
       <h3>Local media</h3>
       <p>Insert one CHD v5 CD-ROM (cdlz/cdzl/cdfl or uncompressed), a cooked 2048-byte-sector ISO, or a CUE and all its BINARY tracks together. You can also drop them on the Disc slot. CHD and CUE track data are limited to 1,058,400,000 bytes, CUE sheets to 1 MiB, and ISO images to 18–450,000 sectors. CUE sheets may explicitly reference an SRW1 diagnostic companion. Large images need sufficient browser memory.</p>
-      <p>A valid raw 512 KiB BIOS takes precedence and can boot with or without a disc. Clear a rejected BIOS or replace it to recover. With a disc alone, the emulator uses BIOS-less HLE. Firmware and game compatibility are incomplete. Use media you are authorized to use.</p>
+      <p>Use Insert or Change in the BIOS slot to open My BIOS files. Open an authorized raw 512 KiB BIOS or choose a saved copy. The size check cannot verify authenticity or compatibility. The player restores the last saved selection and waits for Play. A BIOS can boot with or without a disc. Use Clear to return to BIOS-less HLE with a disc. Clear keeps saved BIOS copies.</p>
       <p>After starting a BIOS session, select Open cover to insert, change, drop or remove a disc. Select Close cover so the guest can recognize it without restarting the console. If you paused playback, select Resume to continue.</p>
       <p>Use Cartridge beside Disc and BIOS to insert or change a cartridge. Choose None to remove it. Changing the cartridge cold-boots the loaded media and leaves playback paused.</p>
-      <p>Disc and BIOS files stay in this tab. Internal memory, backup cartridge saves, the clock and console settings are saved locally for this site in your browser. Clearing site data can erase them. Keep copies using Save management in Advanced.</p>
+      <p>Disc files stay in this tab. BIOS copies, internal memory, backup cartridge saves, the clock and console settings are stored locally for this site in your browser. Clearing site data can erase them. Keep your original BIOS files and export console data using Save management in Advanced.</p>
       <h3>Playback</h3>
       <p>Reset cold-boots the selected media and retains backup RAM. Help, Advanced and Debug pause playback. Select Resume when ready. Playback pauses while the tab is hidden and resumes when you return if it was running. If your browser blocks sound, select Enable audio.</p>
       <p>The default CRT S-Video filter keeps colors sharper than CRT Composite, and CRT RGB keeps the sharpest edges. Clean shows the original pixels. CRT modes fall back to Clean when WebGL 2 or the shader is unavailable.</p>
