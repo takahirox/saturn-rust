@@ -177,13 +177,15 @@ dialog {
 dialog::backdrop { background: #11172599; }
 .dialog-header { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
 dialog p { margin: 5px 0 14px; }
-#bios-picker { width: min(460px, calc(100% - var(--dialog-left) - var(--dialog-right))); }
-#bios-picker p:empty { margin: 0; }
-#bios-list { list-style: none; margin: 8px 0; padding: 0; }
-#bios-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; padding-block: 4px; }
-#bios-list li > :first-child { text-align: start; overflow-wrap: anywhere; }
-#bios-list [aria-pressed="true"] { border-color: var(--accent); background: #e8edf8; }
-.bios-library-note { color: var(--muted); font-size: .86rem; }
+:is(#bios-picker, #disc-picker) { width: min(460px, calc(100% - var(--dialog-left) - var(--dialog-right))); }
+:is(#bios-picker, #disc-picker) p { overflow-wrap: anywhere; }
+:is(#bios-picker, #disc-picker) p:empty { margin: 0; }
+.media-library-list { list-style: none; margin: 8px 0; padding: 0; }
+.media-library-list:empty { margin: 0; }
+.media-library-list li { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; padding-block: 4px; }
+.media-library-list li > :first-child { text-align: start; overflow-wrap: anywhere; }
+.media-library-list [aria-pressed="true"] { border-color: var(--accent); background: #e8edf8; }
+.media-library-note { color: var(--muted); font-size: .86rem; }
 :is(.visually-hidden, .player-shell:fullscreen :is(.display-filter label, #player-status)) { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 #touch-controls, #exit-fullscreen { display: none; }

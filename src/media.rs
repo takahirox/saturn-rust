@@ -227,7 +227,7 @@ impl Media {
         files: &[(&str, &[u8])],
         mode2_format: Mode2Format,
     ) -> Result<Self, DiscError> {
-        Self::cue_storage(cue, files, mode2_format, None)
+        Self::cue_storage(cue, files, mode2_format, None).map(|(media, _)| media)
     }
     /// A single owned file-table buffer can back every track without copying
     /// the medium again. Ranges are validated before any CUE metadata is read.
@@ -236,6 +236,13 @@ impl Media {
         names: &[(&str, std::ops::Range<usize>)],
         bytes: Vec<u8>,
     ) -> Result<Self, DiscError> {
+        Self::cue_owned_with_files(cue, names, bytes).map(|(media, _)| media)
+    }
+    pub(crate) fn cue_owned_with_files(
+        cue: &str,
+        names: &[(&str, std::ops::Range<usize>)],
+        bytes: Vec<u8>,
+    ) -> Result<(Self, Vec<u8>), DiscError> {
         if bytes.len() > crate::disc::MAX_MEDIA_BYTES || names.len() > 99 {
             return Err(invalid("CUE exceeds media limits"));
         }
@@ -257,7 +264,7 @@ impl Media {
         files: &[(&str, &[u8])],
         mode2_format: Mode2Format,
         storage: Option<(&Arc<Vec<u8>>, &[usize])>,
-    ) -> Result<Self, DiscError> {
+    ) -> Result<(Self, Vec<u8>), DiscError> {
         if cue.len() > 1024 * 1024
             || files.len() > 99
             || files
@@ -270,6 +277,7 @@ impl Media {
         let mut tracks: Vec<CueTrack> = Vec::new();
         let mut file = None;
         let mut rw_file = None;
+        let mut referenced = [false; 99];
         for line in cue.trim_start_matches('\u{feff}').lines() {
             let line = line.trim();
             let Some((op, rest)) = line.split_once(char::is_whitespace) else {
@@ -308,7 +316,9 @@ impl Media {
                     if !kind.trim().eq_ignore_ascii_case("BINARY") {
                         return Err(invalid("CUE FILE requires BINARY bytes"));
                     }
-                    file = Some(resolve_cue_file(files, name, "CUE file reference")?);
+                    let index = resolve_cue_file(files, name, "CUE file reference")?;
+                    file = Some(index);
+                    referenced[index] = true;
                 }
                 "TRACK" => {
                     let fields: Vec<_> = rest.split_whitespace().collect();
@@ -525,7 +535,7 @@ impl Media {
             });
             cursor = track_end;
         }
-        let media = Self {
+        let mut media = Self {
             tracks: result,
             leadout: cursor,
             rw: None,
@@ -536,10 +546,17 @@ impl Media {
             if tracks.iter().any(|t| t.file == i) {
                 return Err(invalid("Ambiguous SRW1 companion"));
             }
-            media.with_subchannel(files[i].1)
-        } else {
-            Ok(media)
+            media = media.with_subchannel(files[i].1)?;
+            referenced[i] = true;
         }
+        Ok((
+            media,
+            referenced
+                .into_iter()
+                .enumerate()
+                .filter_map(|(index, used)| used.then_some(index as u8))
+                .collect(),
+        ))
     }
     pub fn track(&self, fad: u32) -> Option<&Track> {
         self.tracks

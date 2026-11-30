@@ -152,13 +152,16 @@ already committed fields to finish without resetting the Machine.
 The player opens with an idle screen. The Disc and BIOS slots sit beside it on
 wide desktop layouts and follow the display and toolbar on narrow screens.
 
-- **Insert disc** opens a multi-file picker. You can also drop files on the Disc
-  slot. Choose a self-contained CHD v5 CD-ROM (cdlz/cdzl/cdfl/none, up to
+- **Insert/Change disc** opens **My discs**. Choose a saved copy or use
+  **Open local disc…** to open a multi-file picker. You can also drop files on
+  the Disc slot. Choose a self-contained CHD v5 CD-ROM (cdlz/cdzl/cdfl/none, up to
   1,058,400,000 bytes), a cooked ISO (18–450,000 sectors of 2048 bytes), or a
   CUE and all its referenced BINARY tracks (up to 1,058,400,000 track bytes plus
   a 1 MiB CUE). A lone raw BIN requires its CUE. A CUE can explicitly reference
   an optional SRW1 diagnostic companion. Large images need browser memory for
-  local input and the retained Wasm medium. See [media formats](media.md).
+  local input and the retained Wasm medium. The player restores the last saved
+  selection and loads it when you select **Play**. **Clear** keeps the saved
+  copy. **Remove** inside **My discs** deletes it. See [media formats](media.md).
 - **Insert/Change BIOS** opens **My BIOS files**. Choose a saved copy or use
   **Open local BIOS…** for an authorized raw 524288-byte file. The player
   restores the last saved selection and waits for Play. A BIOS takes precedence
@@ -168,8 +171,9 @@ wide desktop layouts and follow the display and toolbar on narrow screens.
   or use **Clear**. Clearing keeps the library and returns to BIOS-less HLE
   with the accepted disc. Removing the selected copy also clears the selection.
   Replacing or clearing the disc preserves the firmware selection.
-- **Play** enables after the current selection validates. The same action
-  becomes **Pause** while playing and **Resume** after pausing. Toolbar **Reset**
+- **Play** starts accepted media or loads and validates a saved disc selection.
+  The same action becomes **Pause** while playing and **Resume** after pausing.
+  Toolbar **Reset**
   cold-boots accepted media and resumes an existing session when the advanced
   tools are closed. Play activates audio on the user gesture. If blocked,
   **Enable audio** retries activation. The **Mute** speaker button preserves the
@@ -247,11 +251,17 @@ leaves the original file and console data intact. Browser storage can be cleared
 or unavailable. Keep the original files. If a valid BIOS cannot be saved, the
 player reports that it is available for the current session only.
 
-Disc images, other ROMs, traces, expansion RAM and save states stay in session
-memory. The player fetches public static runtime assets and has no upload,
-network sync, analytics, CDN or automatic BIOS/game downloads. Local media work
-offline after the runtime loads. Licensed sample discs in the static tree are
-available for explicit use and fixture reproduction.
+The disc library stores original files in the Origin Private File System
+(OPFS). A separate IndexedDB database keeps disc metadata and selection.
+**My discs** shows copy sizes, total library storage and an estimate of free
+site storage when the browser supplies one. Copies use the site's local
+quota. Clearing site data can remove them, so keep the originals. If saving
+fails, the accepted disc stays available for that session and the player
+shows a warning. Other ROMs, traces, expansion RAM and save states stay in
+session memory. The player fetches public static runtime assets and has no
+upload, network sync, analytics, CDN or automatic BIOS/game downloads. Local
+media work offline after the runtime loads. Licensed sample discs in the
+static tree are available for explicit use and fixture reproduction.
 
 ## Automated browser smoke test
 
@@ -276,7 +286,12 @@ missing/invalid BIOS, synthetic reset vectors, visible execution faults,
 reset/mode transitions, offline execution and the absence of requests carrying
 BIOS/disc data. The `biosLibrary` group checks keyboard and mobile picker
 behavior, deduplication, guest execution after BIOS restore, clear and removal,
-and recovery from missing data and failed writes. The shared trace boots an ISO
+and recovery from missing data and failed writes. The `discLibrary` group
+checks original ISO, CHD and CUE files in OPFS, metadata-only startup and listing,
+guest playback, copy sizes, deduplication, bounded copying, deletion and fallback
+when storage fails. The external startup group also verifies live insertion of
+a saved disc with the cover open. See [Issue #275 validation](validation-issue-275.md).
+The shared trace boots an ISO
 through Wasm, drives two distinct keyboard sequences, verifies guest-written
 position/score/completion/update counters and Canvas pixel differences,
 completes and restarts, rejects malformed

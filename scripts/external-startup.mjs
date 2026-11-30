@@ -50,7 +50,7 @@ export async function externalStartup(page) {
   };
   // Both orders of actual local File selections; Restart/Reset retain both.
   for(const discFirst of [false,true]) {
-    await page.locator("#disc").setInputFiles([]);
+    await page.locator("#disc-clear").evaluate(button => button.click());
     await page.locator("#bios-clear").evaluate(button => button.click());
     const loadRom=()=>page.locator("#bios").setInputFiles({name:"original-bios.bin",mimeType:"application/octet-stream",buffer:rom});
     const loadDisc=()=>page.locator("#disc").setInputFiles({name:"original-disc.iso",mimeType:"application/octet-stream",buffer:image});
@@ -65,7 +65,7 @@ export async function externalStartup(page) {
   // Hold both actual File reads pending: neither picker may cancel the other,
   // and finishing only one must leave execution disabled until both settle.
   for(const discFirst of [false,true]) for(const finishDiscFirst of [false,true]) {
-    await page.locator("#disc").setInputFiles([]);
+    await page.locator("#disc-clear").evaluate(button => button.click());
     await page.locator("#bios-clear").click();
     await page.evaluate(() => {
       const original = File.prototype.arrayBuffer;

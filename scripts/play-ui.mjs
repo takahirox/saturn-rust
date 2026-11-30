@@ -283,7 +283,7 @@ export async function playUi(browser, url) {
     await page.locator("#bios-clear").click();
     await page.locator("#bios").setInputFiles(firmware);
     assert(await page.locator("#play").isDisabled());
-    await page.locator("#disc").setInputFiles([]);
+    await page.locator("#disc-clear").click();
     await ready();
     assert.equal(await page.locator("#error").textContent(), "");
     // This is a valid medium with deliberately unsupported HLE boot metadata.
@@ -594,8 +594,8 @@ async function automaticBootSelections(page, firmware, iso) {
     await input("disc").setInputFiles({...disc,name:"pending-error.iso"});
     await input("bios").setInputFiles({...firmware,buffer:Buffer.alloc(1)});
     await page.evaluate(() => window.selectionReads["pending-error.iso"]());
+    await page.waitForFunction(() => document.getElementById("disc-state").textContent === "Loaded locally");
     await blocked(/received 1 bytes/);
-    assert.equal(await input("disc-state").textContent(), "Loaded locally");
     // Newer accepted firmware wins over either a late success or rejection.
     for (const reject of [false, true]) {
       await input("bios").setInputFiles({...firmware,name:"pending-old.bin"});
@@ -793,12 +793,13 @@ async function playerLayouts(browser, desktop, url) {
     assert(await cartridge.evaluate(select => select === document.activeElement));
     await mobile.keyboard.press("Escape");
     const longName = "long".repeat(56) + "-star-collector.iso";
+    await mobile.getByRole("button", { name: "Insert disc" }).tap();
+    assert(await mobile.evaluate(() => scrollY > 0), "Tapping Insert disc scrolls down to the media slot");
     const [chooser] = await Promise.all([
       mobile.waitForEvent("filechooser"),
-      mobile.getByRole("button", { name: "Insert disc" }).tap(),
+      mobile.getByRole("button", { name: "Open local disc…" }).tap(),
     ]);
     assert(chooser.isMultiple());
-    assert(await mobile.evaluate(() => scrollY > 0), "Tapping Insert disc scrolls down to the media slot");
     await chooser.setFiles({ name: longName, mimeType: "application/octet-stream", buffer: await readFile("web/star-collector.iso") });
     await mobile.waitForFunction(() => !document.getElementById("play").disabled);
     assert.equal(await mobile.locator("#disc-selection").textContent(), longName);
@@ -987,7 +988,7 @@ async function playerLayouts(browser, desktop, url) {
     assert.deepEqual(await mobile.evaluate(async () => ({
       local: localStorage.length, session: sessionStorage.length, databases: await indexedDB.databases(),
       caches: await caches.keys(), cookies: document.cookie,
-    })), { local: 0, session: 0, databases: [{ name: "saturn-rust-bios", version: 1 }, { name: "saturn-rust-console", version: 1 }], caches: [], cookies: "" });
+    })), { local: 0, session: 0, databases: [{ name: "saturn-rust-bios", version: 1 }, { name: "saturn-rust-console", version: 1 }, { name: "saturn-rust-discs", version: 1 }], caches: [], cookies: "" });
 
     await mobile.setViewportSize({ width: 844, height: 390 });
     await enterFullscreen(mobile);

@@ -5,16 +5,19 @@ compiled to WebAssembly. Open the [saturn-rust player](https://takahirox.github.
 insert an authorized local disc or BIOS, then select **Play**.
 
 - **Disc** accepts a supported self-contained CHD v5 CD-ROM, a cooked ISO, or
-  a CUE and all referenced BINARY tracks. Use **Insert disc** or drop the files
-  onto the Disc slot.
+  a CUE and all referenced BINARY tracks. **Insert/Change** opens **My discs**,
+  where you can select a saved copy or choose **Open local disc…**. You can also
+  drop files onto the Disc slot. The player remembers accepted discs when
+  browser storage is available and restores the last selection for **Play**.
+  **Clear** empties the slot. **Remove** in **My discs** deletes a saved copy.
 - **BIOS → Insert/Change** opens **My BIOS files**. Open an authorized raw
   512 KiB file or choose a saved copy. The player restores the last saved
   selection and waits for **Play**. A BIOS can boot with or without a disc.
   Pending or rejected BIOS selections block Play. Replace or clear the BIOS
   to recover. **Clear** keeps the library and returns to BIOS-less HLE with
   a disc. Changing firmware stops playback.
-- During a BIOS session, choose **Open cover**, insert or drop a disc, or
-  **Remove** the current one, then choose **Close cover**. The running guest
+- During a BIOS session, choose **Open cover**. Select a saved disc, open or drop
+  local files, or **Remove** the current disc, then choose **Close cover**. The running guest
   detects the change and decides what to do next. A paused session stays
   paused until **Resume**. BIOS-less HLE uses cold disc selection.
 - **Cartridge** sits beside Disc and BIOS. The slot is empty by default. Choose
@@ -79,7 +82,7 @@ PCM, emulation timing and pitch handling intact.
 - [Redistribution/provenance audit](docs/homebrew-provenance.md)
 - [Play/Debug validation and pending deployment verification](docs/validation-issue-9.md)
 
-Use **Insert disc** to load one supported
+Use **My discs → Open local disc…** to load one supported
 self-contained CHD v5 CD-ROM, one cooked ISO, or one CUE
 with its referenced BINARY tracks selected together. Ordinary discs need no
 emulator-specific sidecar, extracted executable or per-title metadata. Adding
@@ -106,10 +109,13 @@ the SMPC clock and settings in one IndexedDB database per origin. Games and
 boot modes share the same console. The cartridge preference is stored
 separately. A separate IndexedDB library keeps BIOS copies and the selected
 BIOS for this browser and origin. Removing a copy leaves the original file and
-console saves intact. Browser storage can be cleared or unavailable, so keep
-your original BIOS files. Disc images, other ROMs, traces, save states and
-expansion RAM stay in session memory. The player fetches its public runtime
-assets and has no uploads, firmware downloads, network sync or analytics.
+console saves intact. **My discs** stores original disc files in the Origin
+Private File System (OPFS) and disc metadata and selection in a separate
+IndexedDB database. Copies consume this site's local storage quota. Clearing
+site data can erase both libraries, so keep your original disc and BIOS files.
+Other ROMs, traces, save states and expansion RAM stay in session memory. The
+player fetches its public runtime assets and has no uploads, automatic firmware
+or disc downloads, network sync or analytics.
 
 **Advanced → Save management** exports and imports complete packed raw images.
 Export a copy before replacing or clearing either device. The cartridge's saves

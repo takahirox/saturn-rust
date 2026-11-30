@@ -64,7 +64,7 @@ impl Emulator {
     ) -> Result<(), JsValue> {
         let result = cue_media(cue, names, lengths, bytes);
         match result {
-            Ok(media) => self.machine.reset_media(media).map_err(js_error),
+            Ok((media, _)) => self.machine.reset_media(media).map_err(js_error),
             Err(error) => {
                 let _ = self.machine.reset(Boot::HleDisc(&[]));
                 Err(JsValue::from_str(&error.to_string()))
@@ -72,18 +72,18 @@ impl Emulator {
         }
     }
     /// Attach caller-supplied mixed-track media without resetting the CPU or
-    /// installing HLE. This is the CUE counterpart of mount_disc for BIOS mode.
+    /// installing HLE. Return the indices of the original files it references.
     pub fn mount_cue(
         &mut self,
         cue: &str,
         names: &str,
         lengths: &[u32],
         bytes: Vec<u8>,
-    ) -> Result<(), JsValue> {
-        let media = cue_media(cue, names, lengths, bytes)
+    ) -> Result<Vec<u8>, JsValue> {
+        let (media, files) = cue_media(cue, names, lengths, bytes)
             .map_err(|error| JsValue::from_str(&error.to_string()))?;
         self.machine.mount_media(media);
-        Ok(())
+        Ok(files)
     }
     pub fn mount_disc(&mut self, bytes: Vec<u8>) -> Result<(), JsValue> {
         let media = standalone_media(bytes).map_err(|e| JsValue::from_str(&e.to_string()))?;
@@ -104,10 +104,11 @@ impl Emulator {
         names: &str,
         lengths: &[u32],
         bytes: Vec<u8>,
-    ) -> Result<(), JsValue> {
-        let media = cue_media(cue, names, lengths, bytes)
+    ) -> Result<Vec<u8>, JsValue> {
+        let (media, files) = cue_media(cue, names, lengths, bytes)
             .map_err(|error| JsValue::from_str(&error.to_string()))?;
-        self.replace_open_media(Some(media))
+        self.replace_open_media(Some(media))?;
+        Ok(files)
     }
     pub fn remove_open_disc(&mut self) -> Result<(), JsValue> {
         self.replace_open_media(None)
@@ -362,7 +363,7 @@ fn cue_media(
     names: &str,
     lengths: &[u32],
     bytes: Vec<u8>,
-) -> Result<crate::media::Media, crate::disc::DiscError> {
+) -> Result<(crate::media::Media, Vec<u8>), crate::disc::DiscError> {
     let names = names.split('\0');
     if lengths.len() > 99
         || bytes.len() > crate::disc::MAX_MEDIA_BYTES
@@ -389,7 +390,7 @@ fn cue_media(
             "Unexpected bytes after CUE file table".into(),
         ));
     }
-    crate::media::Media::cue_owned(cue, &files, bytes)
+    crate::media::Media::cue_owned_with_files(cue, &files, bytes)
 }
 
 // Dispatch by content as well as filename-independent native validation. A CHD

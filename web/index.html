@@ -98,8 +98,8 @@
             <p id="disc-selection" class="media-name">No disc selected.</p>
             <p id="disc-state" role="status"></p>
             <p id="disc-error" role="status" hidden></p>
+            <p id="disc-notice" role="status"></p>
             <div class="actions">
-              <input id="disc" type="file" accept=".chd,.iso,.cue,.bin,.srw" multiple hidden>
               <button id="disc-cover" type="button" aria-describedby="disc-state" hidden>Open cover</button>
               <button id="disc-choose" type="button" aria-label="Insert disc" aria-describedby="disc-state">Insert</button>
               <button id="disc-clear" type="button" aria-label="Clear disc" disabled>Clear</button>
@@ -226,6 +226,22 @@
       </section>
 
     </div>
+    <dialog id="disc-picker" aria-labelledby="disc-picker-heading" aria-describedby="disc-picker-selection">
+      <div class="dialog-header">
+        <h2 id="disc-picker-heading">My discs</h2>
+        <form method="dialog"><button type="submit" autofocus>Close</button></form>
+      </div>
+      <p id="disc-picker-selection"></p>
+      <p id="disc-picker-notice" role="status"></p>
+      <fieldset id="disc-picker-actions" aria-label="Disc files">
+        <input id="disc" type="file" accept=".chd,.iso,.cue,.bin,.srw" multiple hidden>
+        <button id="disc-open-local" class="primary" type="button">Open local disc…</button>
+        <ul id="disc-list" class="media-library-list" role="list" aria-label="Saved disc copies"></ul>
+      </fieldset>
+      <p id="disc-library-status" role="status"></p>
+      <p id="disc-library-usage" role="status"></p>
+      <p class="media-library-note">Copies use local storage for this site. Removing a copy leaves your original files and console saves intact. Clearing site data can erase copies, so keep your originals.</p>
+    </dialog>
     <dialog id="bios-picker" aria-labelledby="bios-picker-heading" aria-describedby="bios-picker-selection">
       <div class="dialog-header">
         <h2 id="bios-picker-heading">My BIOS files</h2>
@@ -236,10 +252,10 @@
       <fieldset id="bios-picker-actions" aria-label="BIOS files">
         <input id="bios" type="file" hidden>
         <button id="bios-open-local" class="primary" type="button">Open local BIOS…</button>
-        <ul id="bios-list" role="list" aria-label="Saved BIOS copies"></ul>
+        <ul id="bios-list" class="media-library-list" role="list" aria-label="Saved BIOS copies"></ul>
       </fieldset>
       <p id="bios-library-status" role="status"></p>
-      <p class="bios-library-note">Copies stay in this browser for this site. Removing a copy leaves your original file and console saves intact. Browser storage can be cleared or unavailable, so keep your original files.</p>
+      <p class="media-library-note">Copies stay in this browser for this site. Removing a copy leaves your original file and console saves intact. Browser storage can be cleared or unavailable, so keep your original files.</p>
     </dialog>
     <dialog id="help" aria-labelledby="help-heading">
       <div class="dialog-header">
@@ -250,11 +266,12 @@
       <p>Focus the display to use the keyboard. Player 1 uses the arrows for directions, Z/X/C for A/B/C, A/S/D for X/Y/Z, Q/W for L/R and Enter for Start. Keys use physical positions. Player 2 uses I/K/J/L for up/down/left/right, U/O/P for A/B/C and Right Shift for Start.</p>
       <p>The first two gamepads fill free ports. Standard buttons 0–5 map to A/B/C/X/Y/Z, 7/6 to L/R, 9 to Start and 12–15 to the D-pad. On touch screens, slide across the D-pad to press diagonals and hold several buttons at once.</p>
       <h3>Local media</h3>
+      <p>Use Insert or Change in the Disc slot to open My discs. Select a saved copy or choose Open local disc. The player remembers accepted files when browser storage is available and restores the last saved selection. Select Play to load it. Clear empties the Disc slot and keeps the saved copy. Remove in My discs deletes the copy and clears the slot if that disc was selected.</p>
       <p>Insert one CHD v5 CD-ROM (cdlz/cdzl/cdfl or uncompressed), a cooked 2048-byte-sector ISO, or a CUE and all its BINARY tracks together. You can also drop them on the Disc slot. CHD and CUE track data are limited to 1,058,400,000 bytes, CUE sheets to 1 MiB, and ISO images to 18–450,000 sectors. CUE sheets may explicitly reference an SRW1 diagnostic companion. Large images need sufficient browser memory.</p>
       <p>Use Insert or Change in the BIOS slot to open My BIOS files. Open an authorized raw 512 KiB BIOS or choose a saved copy. The size check cannot verify authenticity or compatibility. The player restores the last saved selection and waits for Play. A BIOS can boot with or without a disc. Use Clear to return to BIOS-less HLE with a disc. Clear keeps saved BIOS copies.</p>
       <p>After starting a BIOS session, select Open cover to insert, change, drop or remove a disc. Select Close cover so the guest can recognize it without restarting the console. If you paused playback, select Resume to continue.</p>
       <p>Use Cartridge beside Disc and BIOS to insert or change a cartridge. Choose None to remove it. Changing the cartridge cold-boots the loaded media and leaves playback paused.</p>
-      <p>Disc files stay in this tab. BIOS copies, internal memory, backup cartridge saves, the clock and console settings are stored locally for this site in your browser. Clearing site data can erase them. Keep your original BIOS files and export console data using Save management in Advanced.</p>
+      <p>Disc and BIOS copies, internal memory, backup cartridge saves, the clock and console settings are stored locally for this site in your browser. Disc copies use local storage quota. Clearing site data can erase them. Keep your original disc and BIOS files and export console data using Save management in Advanced.</p>
       <h3>Playback</h3>
       <p>Reset cold-boots the selected media and retains backup RAM. Help, Advanced and Debug pause playback. Select Resume when ready. Playback pauses while the tab is hidden and resumes when you return if it was running. If your browser blocks sound, select Enable audio.</p>
       <p>The default CRT S-Video filter keeps colors sharper than CRT Composite, and CRT RGB keeps the sharpest edges. Clean shows the original pixels. CRT modes fall back to Clean when WebGL 2 or the shader is unavailable.</p>

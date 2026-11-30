@@ -1,9 +1,8 @@
 # Local disc input
 
-Use **Select disc** in the visible three-step setup, with the picker or a multi-file
-drop. Files remain in tab memory;
-the Play app never uploads them, invokes a host converter, writes an expanded
-disc, or fetches a codec, firmware or per-title database.
+Use **Insert/Change** in the Disc slot to open **My discs**. Select a saved copy,
+choose **Open local disc…**, or drop the original files onto the slot. The
+player uses the same loader for local and saved files.
 
 | Selection | Files needed to mount |
 | --- | --- |
@@ -76,6 +75,30 @@ explicitly requests the original optional [SRW1 companion](cd-rw.md), whose
 representation is different from raw optical subcode. Ordinary CHD/ISO/CUE/BIN
 never needs SRW1.
 
+## My discs
+
+Accepted discs are copied to the Origin Private File System (OPFS) for this
+browser and site. The library stores the original ISO or CHD, or the original
+CUE and the files it references, including an explicit SRW1 companion. A
+separate IndexedDB database holds names, lengths, format, the disc identity
+and the last selection. Identity includes component names and hashes every
+byte in bounded blocks, so repeating the same selection reuses the saved copy
+and a different image can share the same display name.
+
+The library lists sizes and restores the last selection from metadata. **Play**
+loads that disc through the normal validation and BIOS or HLE boot path.
+**Clear** or live **Remove** empties the slot and remembers the empty selection.
+**Remove** in **My discs** deletes the saved copy and clears its selection if
+active. Original files, BIOS copies and console saves remain separate.
+
+OPFS copies use the site's storage quota, and clearing site data can erase
+them. Keep your originals. If storage is unavailable or a write fails, the
+player reports that the accepted disc is available for this session only. If a
+saved copy cannot be loaded, retry from **My discs**, reopen the original files,
+choose another disc, or clear the selection. The player can use local discs
+offline after its static runtime loads. It performs no media uploads, remote
+sync, conversions or automatic media downloads.
+
 ## Resource and failure behavior
 
 ISO: 18–450000 sectors in the picker, at most 921600000 bytes. CUE: at most
@@ -104,13 +127,13 @@ not all fallible reservations; as with ISO/CUE, a near-limit file still requires
 sufficient browser/Wasm memory for input marshaling. Reset/Restart shares the
 retained medium without re-uploading compressed or expanded bytes.
 
-A replacement selection immediately stops and clears the previous medium.
-Switching between HLE-disc and user-BIOS modes preserves completed file
-selections, cancels pending reads and resets playback. Selecting the advanced
-HLE bootstrap fixture clears both image selections. Failed reads/boots never
-auto-resume playback. The native/Wasm external mount operation
-validates before attaching and preserves the previous machine on failure.
-Errors do not silently select HLE or continue an old disc.
+A cold replacement stops playback and blocks boot until validation succeeds.
+Switching between HLE-disc and user-BIOS modes preserves accepted file
+selections and resets playback. During BIOS playback, opening the cover permits
+local or saved disc exchange while the same guest is running. The native/Wasm
+mount validates the candidate before replacing the accepted medium. Failed
+saved-disc boots leave playback stopped and expose recovery actions. Selecting
+the advanced HLE bootstrap fixture clears both current image selections.
 
 ## Decoder and reproducible evidence
 

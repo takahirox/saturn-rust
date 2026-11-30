@@ -78,6 +78,7 @@
     "crtDisplay",
     "consoleSaves",
     "biosLibrary",
+    "discLibrary",
     "hardwareBoundaries"
   ]
 }

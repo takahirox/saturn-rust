@@ -150,7 +150,8 @@ export async function biosLibrary(browser, url) {
     assert.equal(await text("active-mode"), "BIOS-less HLE disc");
     await reload();
     assert.equal(await text("bios-selection"), "No BIOS selected.");
-    assert.equal(await text("disc-selection"), "No disc selected.");
+    assert.equal(await text("disc-selection"), disc.name);
+    assert.equal(await text("disc-state"), "Saved locally");
 
     // Inactive removal preserves the current selection. The Debug fixture
     // changes only the tab's media. Active removal persists an empty selection.

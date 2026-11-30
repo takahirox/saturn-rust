@@ -2,6 +2,7 @@ import { AudioOutput } from "./audio.js";
 import { BIOS_SIZE, clearSelectedBios, identifyBios, listBios, readBios, rememberBios, removeBios, selectedBios, validBios } from "./bios-library.js";
 import { BATTERY_RECOVERY_SIZE } from "./console-saves.js";
 import { CrtDisplay } from "./crt-display.js";
+import { listDiscs, readDiscCopy, rememberDisc, removeDiscCopy, selectDiscCopy, selectedDisc } from "./disc-library.js";
 import { WorkerEmulator } from "./worker-emulator.js";
 const $ = (id) => document.getElementById(id);
 const hex = (value) => `0x${value.toString(16).toUpperCase().padStart(8, "0")}`;
@@ -10,6 +11,11 @@ let pendingDisc = null;
 let discMount = null;
 let loadedDisc = false;
 let discCandidate = "";
+let discId = null;
+let deferredDisc = null;
+let discNotice = "";
+let discClear = null;
+const unreadableDiscCopies = new Set();
 let coverOpen = false;
 let changingLiveDisc = false;
 let liveDiscError = "";
@@ -105,7 +111,8 @@ function playerInputReady(mode = effectiveBootMode()) {
 }
 const liveDiscSession = () => sessionStarted && bootValid && effectiveBootMode() === "bios";
 function acceptsInput() {
-  return !$("help").open && !$("bios-picker").open && bootValid && playerInputReady() && !loadingFile() && !loadingBackup() && pendingActions === 0 && !selectionError();
+  return !$("help").open && !$("bios-picker").open && !$("disc-picker").open && !deferredDisc &&
+    bootValid && playerInputReady() && !loadingFile() && !loadingBackup() && pendingActions === 0 && !selectionError();
 }
 const backupDevices = [
   { id: "backup", name: "internal memory", size: 32768, method: "backup_ram", file: "saturn-backup.bin" },
@@ -349,24 +356,28 @@ function render() {
   const busy = loadingFile() || loadingBackup() || pendingActions > 0;
   for (const [id, loading] of [["disc", loadingDisc], ["bios", loadingBios]]) {
     const liveSlot = id === "disc" && liveDisc;
+    const clearing = id === "disc" && discClear?.generation === discGeneration;
     const blockedByCover = liveSlot && (!coverOpen || busy);
     const candidate = id === "disc" && discCandidate;
-    const name = selectionNames[id] || candidate;
+    const name = clearing ? discClear.name : selectionNames[id] || candidate;
     const selected = Boolean(name);
-    const status = selectionErrors[id] ? "Needs attention" : loading ? "Reading locally…" :
-      candidate ? "Validating…" : selected ? "Loaded locally" : "";
-    setText(`${id}-selection`, name || `No ${id === "bios" ? "BIOS" : "disc"} selected.`);
-    setText(`${id}-state`, liveSlot ?
-      `Cover ${coverOpen ? "open" : "closed"} · ${loadedDisc ? "Disc inserted" : "Empty"}${loadingDisc ? " · Reading locally…" : ""}` : status);
+    const status = clearing ? "Clearing disc…" : liveSlot ?
+      `Cover ${coverOpen ? "open" : "closed"} · ${loadedDisc ? "Disc inserted" : "Empty"}${loadingDisc ? " · Reading locally…" : ""}` :
+      selectionErrors[id] ? "Needs attention" : loading ? "Reading locally…" :
+      candidate ? "Validating…" : id === "disc" && deferredDisc ? "Saved locally" : selected ? "Loaded locally" : "";
+    setText(`${id}-selection`, name || (clearing ? "" : `No ${id === "bios" ? "BIOS" : "disc"} selected.`));
+    setText(`${id}-state`, status);
     const choose = $(`${id}-choose`);
     const action = selected ? "Change" : "Insert";
     setText(`${id}-choose`, action);
     choose.setAttribute("aria-label", `${action} ${id === "bios" ? "BIOS" : "disc"}`);
     choose.disabled = blockedByCover;
-    $(`${id}-clear`).disabled = blockedByCover || (!selected && !loading && !selectionErrors[id]);
+    $(`${id}-clear`).disabled = clearing || blockedByCover || (!selected && !loading && !selectionErrors[id]);
   }
   setText("bios-notice", biosNotice);
+  setText("disc-notice", discNotice);
   if (biosPicker.open) updateBiosPickerSelection();
+  if (discPicker.open) updateDiscPickerSelection();
   const cover = $("disc-cover");
   cover.hidden = !liveDisc;
   cover.disabled = busy;
@@ -375,14 +386,15 @@ function render() {
   $("disc-clear").setAttribute("aria-label", liveDisc ? "Remove disc" : "Clear disc");
   $("disc-error").hidden = !liveDisc || !liveDiscError;
   setText("disc-error", liveDisc ? liveDiscError : "");
-  const ready = bootValid && !busy && !selectionError() && canExecute(machineStatus);
+  const ready = !deferredDisc && bootValid && !busy && !selectionError() && canExecute(machineStatus);
   $("step").disabled = !ready;
   $("run").disabled = !ready;
   const inputReady = playerInputReady(bootMode);
   const playerReady = ready && inputReady;
   const hasError = Boolean($("error").textContent);
   // A host-side Debug error can leave the paused machine runnable.
-  const playbackReady = playerReady && (sessionStarted || !hasError);
+  const savedReady = deferredDisc && bootMode !== "blocked" && !selectionError() && !busy;
+  const playbackReady = savedReady || (playerReady && (sessionStarted || !hasError));
   $("play").disabled = busy || (!playing && !playbackReady);
   setText("play", playing ? "Pause" : sessionStarted ? "Resume" : "Play");
   const touchDisabled = !acceptsTouchInput();
@@ -390,7 +402,7 @@ function render() {
   for (const button of touchButtons) {
     if (button.disabled !== touchDisabled) button.disabled = touchDisabled;
   }
-  $("restart").disabled = busy || Boolean(selectionError()) || !inputReady;
+  $("restart").disabled = busy || Boolean(selectionError()) || (!savedReady && !inputReady);
   $("frame").disabled = !playerReady || playing;
   $("cartridge").disabled = busy;
   setText("cartridge-empty", cartridge === 0 ? "No cartridge inserted" : "None");
@@ -520,6 +532,13 @@ async function installCartridge(requestedSlot) {
   if (cartridgeError) throw new Error(cartridgeError);
 }
 
+function cancelBackupReadForBoot() {
+  if (!backupReadStatus) return;
+  backupReadStatus.textContent = "Import cancelled by boot change; current console data was preserved.";
+  backupGeneration++;
+  backupReadStatus = null;
+}
+
 async function reset({ clearMedia = false } = {}) {
   const generation = ++bootGeneration;
   visibilityPause = null;
@@ -531,11 +550,7 @@ async function reset({ clearMedia = false } = {}) {
   coverOpen = false;
   liveDiscError = "";
   const current = () => generation === bootGeneration;
-  if (backupReadStatus) {
-    backupReadStatus.textContent = "Import cancelled by boot change; current console data was preserved.";
-    backupGeneration++;
-    backupReadStatus = null;
-  }
+  cancelBackupReadForBoot();
   playing = false;
   queuedAudio = [];
   audio.setPaused(true);
@@ -560,14 +575,14 @@ async function reset({ clearMedia = false } = {}) {
       const media = pendingDisc;
       const discToken = discGeneration;
       pendingDisc = null;
-      const mount = media.cue !== undefined ? emulator.mount_cue(media.cue, media.names, media.lengths, media.bytes) : emulator.mount_disc(media.bytes);
-      const mounting = mount.then(() => {
+      const mount = mountDisc(media);
+      const mounting = mount.then(async referenced => {
         if (discMount === mounting) {
           loadedDisc = true;
-          selectionNames.disc = media.name;
+          await acceptDisc(media, referenced, () => discToken === discGeneration);
         }
       }, error => {
-        if (discToken === discGeneration) selectionErrors.disc = String(error);
+        if (discToken === discGeneration) selectionErrors.disc = media.entry ? rejectDiscCopy(media.entry, error.message) : String(error);
         throw error;
       }).finally(() => {
         if (discMount === mounting) discMount = null;
@@ -577,7 +592,7 @@ async function reset({ clearMedia = false } = {}) {
     }
     // A newer machine reset can reuse an in-flight mount for the same disc.
     if (discMount) await discMount;
-    if (!current() || loadingFile() || selectionError() || mode === "blocked") return;
+    if (!current() || loadingFile() || deferredDisc || selectionError() || mode === "blocked") return;
     if (mode === "fixture") await emulator.reset_hle();
     else if (mode === "bios") await emulator.reset_bios(rom);
     else if (loadedDisc) await emulator.reset_loaded_disc();
@@ -750,6 +765,306 @@ async function refreshBiosPicker(message = "") {
   updateBiosPickerSelection();
 }
 
+const discPicker = $("disc-picker");
+function rejectDiscCopy(entry, detail) {
+  unreadableDiscCopies.add(entry.id);
+  return `Could not open the saved disc. Retry in My discs, reopen the original files, choose another disc, or clear the selection.${detail ? ` (${detail})` : ""}`;
+}
+
+async function restoreDiscSelection() {
+  try {
+    deferredDisc = await selectedDisc();
+    discId = deferredDisc?.id ?? null;
+    selectionNames.disc = deferredDisc?.name ?? "";
+  } catch {
+    selectionErrors.disc = $("error").textContent =
+      "Could not check the saved disc selection. Open a local disc or clear the selection to continue.";
+  }
+}
+
+async function rememberDiscSelection(id, current) {
+  try { await selectDiscCopy(id, current); }
+  catch {
+    if (current() && !discNotice) discNotice = "Browser storage could not remember the disc selection.";
+  }
+  if (current()) render();
+}
+
+function mountDisc(media) {
+  const { bytes, cue, names, lengths, live } = media;
+  // Only the loader needs this buffer. The library copies the original Files.
+  media.bytes = null;
+  if (cue === undefined) return live ? emulator.insert_open_disc(bytes) : emulator.mount_disc(bytes);
+  return live ? emulator.insert_open_cue(cue, names, lengths, bytes) : emulator.mount_cue(cue, names, lengths, bytes);
+}
+
+async function acceptDisc(media, referenced, current) {
+  if (!current()) return;
+  selectionNames.disc = media.name;
+  deferredDisc = null;
+  discId = media.entry?.id ?? null;
+  if (media.entry) {
+    unreadableDiscCopies.delete(discId);
+    if (media.live) {
+      discNotice = "";
+      await rememberDiscSelection(discId, current);
+    }
+    return;
+  }
+  discNotice = "";
+  const files = referenced ? [media.files[0], ...Array.from(referenced, i => media.files[i + 1])] : media.files;
+  try {
+    const copy = await rememberDisc(media.format, files, current, id => unreadableDiscCopies.has(id));
+    if (current() && copy) {
+      discId = copy.id;
+      unreadableDiscCopies.delete(copy.id);
+    }
+  } catch {
+    if (!current()) return;
+    discNotice = "Disc available for this session only. Browser storage could not remember it.";
+    await rememberDiscSelection(null, current);
+  }
+}
+
+// Finish the Worker's current field before a live CD mutation. Discard host
+// PCM queued before opening the cover while its presentation is settled.
+async function changeLiveDisc(operation, failure) {
+  visibilityPause = null;
+  changingLiveDisc = true;
+  if (!coverOpen) {
+    queuedAudio = [];
+    audio.setPaused(true);
+  }
+  liveDiscError = "";
+  try { await operation(); }
+  catch (error) {
+    liveDiscError = failure ? failure(error.message) :
+      `Could not change the disc: ${error.message}. Try again with a complete local image.`;
+  } finally {
+    changingLiveDisc = false;
+    render();
+  }
+}
+
+async function selectDisc({ files, entry }) {
+  if ($("controls").disabled || (!entry && !files.length)) return false;
+  const live = liveDiscSession();
+  if (live && (!coverOpen || loadingDisc || changingLiveDisc)) {
+    if (!coverOpen) {
+      liveDiscError = "Open the cover before inserting or changing the disc.";
+      render();
+    }
+    return false;
+  }
+  visibilityPause = null;
+  selectionErrors.disc = liveDiscError = "";
+  const generation = ++discGeneration;
+  const boot = bootGeneration;
+  const selectionCurrent = () => generation === discGeneration;
+  const current = () => selectionCurrent() && (!live || boot === bootGeneration);
+  const name = entry?.name ?? files.map(file => file.name).join("\n");
+  if (!live) {
+    debugFixture = sessionStarted = false;
+    discCandidate = name;
+    pendingDisc = null;
+    if (playing) void act(pause);
+  }
+  const reject = message => {
+    loadingDisc = false;
+    discCandidate = "";
+    if (live) liveDiscError = message;
+    else selectionErrors.disc = $("error").textContent = message;
+    render();
+  };
+  const invalidFiles = "Select one self-contained CHD v5 CD-ROM, one complete 2048-byte-sector ISO (18 to 450000 sectors), or one CUE and all its referenced BINARY track files together (up to 1058400000 bytes). A lone raw BIN needs its CUE.";
+  loadingDisc = true;
+  $("error").textContent = selectionError();
+  render();
+  try {
+    if (entry) files = await readDiscCopy(entry.id);
+    if (!current()) return false;
+    const cueFiles = files.filter(file => /\.cue$/i.test(file.name));
+    const cue = cueFiles.length === 1 ? cueFiles[0] : null;
+    const file = files[0];
+    const chd = !cue && /\.chd$/i.test(file.name);
+    if ((!cue && (files.length !== 1 || (chd ? file.size < 124 || file.size > MAX_MEDIA_BYTES : !/\.iso$/i.test(file.name) || file.size < 18 * 2048 || file.size > MAX_ISO_BYTES || file.size % 2048 !== 0))) ||
+        cueFiles.length > 1 || files.filter(file => file !== cue).reduce((total, file) => total + file.size, 0) > MAX_MEDIA_BYTES ||
+        (cue && (cue.size > 1048576 || files.length < 2 || files.length > 100))) {
+      reject(entry ? rejectDiscCopy(entry, invalidFiles) : invalidFiles);
+      return false;
+    }
+    const media = { name, entry, live };
+    if (cue) {
+      media.format = "cue";
+      const tracks = files.filter(file => file !== cue);
+      media.cue = new TextDecoder("utf-8", { fatal: true }).decode(await cue.arrayBuffer());
+      if (!current()) return false;
+      // Aggregate file handles before allocating the one transport buffer.
+      media.bytes = new Uint8Array(await new Blob(tracks).arrayBuffer());
+      media.names = tracks.map(file => file.name).join("\0");
+      media.lengths = new Uint32Array(tracks.map(file => file.size));
+      media.files = [cue, ...tracks];
+    } else {
+      media.bytes = new Uint8Array(await file.arrayBuffer());
+      const chdHeader = new TextDecoder().decode(media.bytes.subarray(0, 8)) === "MComprHD";
+      if (chd && !chdHeader) {
+        throw new Error("Invalid CHD header; expected CHD v5 CD-ROM.");
+      }
+      media.format = chdHeader ? "chd" : "iso";
+      media.files = files;
+    }
+    if (!current()) return false;
+    loadingDisc = false;
+    if (live) {
+      await act(() => changeLiveDisc(async () => {
+        const referenced = await mountDisc(media);
+        loadedDisc = true;
+        await acceptDisc(media, referenced, selectionCurrent);
+      }, entry ? detail => rejectDiscCopy(entry, detail) : undefined));
+    } else {
+      pendingDisc = media;
+      await reset();
+    }
+  } catch (error) {
+    if (current()) reject(entry ? rejectDiscCopy(entry) : `Could not read disc locally: ${error}. Select the file again.`);
+  }
+  return current() && bootValid && !deferredDisc && !selectionError() && !liveDiscError;
+}
+
+function chooseDiscCopy(entry) {
+  if (liveDiscSession()) {
+    void selectDisc({ entry });
+    return;
+  }
+  discGeneration++;
+  if (playing) void act(pause, { clearError: false });
+  else visibilityPause = null;
+  loadingDisc = debugFixture = sessionStarted = false;
+  pendingDisc = discMount = null;
+  discCandidate = discNotice = selectionErrors.disc = "";
+  // A cold selection can be displayed and remembered before touching OPFS.
+  // Play or an explicit Reset will mount it using the normal loader.
+  deferredDisc = entry;
+  discId = entry.id;
+  selectionNames.disc = entry.name;
+  $("error").textContent = selectionError();
+  clearDisplay();
+  render();
+  void act(() => rememberDiscSelection(entry.id, () => discId === entry.id), { clearError: false });
+}
+
+async function removeDisc({ deleted = false } = {}) {
+  const live = liveDiscSession();
+  if (live && (!coverOpen || !loadedDisc || loadingDisc || changingLiveDisc)) return;
+  const generation = ++discGeneration;
+  const current = () => generation === discGeneration;
+  const clearSelection = () => {
+    selectionErrors.disc = selectionNames.disc = discCandidate = discNotice = "";
+    pendingDisc = discMount = deferredDisc = discId = null;
+    loadedDisc = loadingDisc = false;
+    $("disc").value = "";
+    if (!deleted) return selectDiscCopy(null, current).catch(() => {
+      if (current()) discNotice = "Disc cleared for this session. Browser storage could not remember the change. A previously selected disc may reappear after reload.";
+    });
+  };
+  // Keep the last displayed selection until the preference transaction settles.
+  if (!deleted) discClear = { generation, name: selectionNames.disc || discCandidate };
+  await act(async () => {
+    try {
+      if (live) {
+        await changeLiveDisc(async () => {
+          await emulator.remove_open_disc();
+          await clearSelection();
+        });
+      } else {
+        debugFixture = sessionStarted = false;
+        const preference = clearSelection();
+        await reset({ clearMedia: true }).finally(() => preference);
+      }
+    } finally {
+      if (discClear?.generation === generation) discClear = null;
+    }
+  }, { current, clearError: live });
+}
+
+function discSize(bytes) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  if (bytes < 1024 ** 3) return `${(bytes / 1024 ** 2).toFixed(1)} MiB`;
+  return `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
+}
+
+function updateDiscPickerSelection() {
+  const name = selectionNames.disc;
+  setText("disc-picker-selection", discClear?.generation === discGeneration ? "Clearing disc…" :
+    name ? `Selected: ${name.replaceAll("\n", " · ")}` : "No disc selected.");
+  setText("disc-picker-notice", selectionErrors.disc || liveDiscError || discNotice);
+  for (const button of $("disc-list").querySelectorAll("[data-disc-id]")) {
+    const pressed = String(button.dataset.discId === discId);
+    if (button.getAttribute("aria-pressed") !== pressed) button.setAttribute("aria-pressed", pressed);
+  }
+}
+
+async function refreshDiscPicker(message = "") {
+  const list = $("disc-list");
+  list.replaceChildren();
+  setText("disc-library-usage", "");
+  setText("disc-library-status", "Reading saved discs…");
+  let entries;
+  try { entries = await listDiscs(); }
+  catch {
+    setText("disc-library-status", "Could not read My discs. You can still open a local disc.");
+    return;
+  }
+  setText("disc-library-status", message || (entries.length ? "" : "No saved discs."));
+  const names = new Map();
+  for (const { name } of entries) names.set(name, (names.get(name) ?? 0) + 1);
+  const rows = entries.map(({ id, name, size, removalPending }) => {
+    const label = names.get(name) > 1 ? `${name} · ${id.slice(0, 12)}` : name;
+    const row = document.createElement("li");
+    const select = document.createElement("button");
+    select.type = "button";
+    select.textContent = `${label} · ${removalPending ? "Removal pending" : discSize(size)}`;
+    select.dataset.discId = id;
+    select.disabled = Boolean(removalPending);
+    select.addEventListener("click", () => {
+      discPicker.close();
+      chooseDiscCopy({ id, name });
+    });
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.textContent = "Remove";
+    remove.setAttribute("aria-label", `Remove saved copy of ${label}`);
+    remove.addEventListener("click", () => void act(async () => {
+      $("disc-picker-actions").disabled = true;
+      try {
+        const removed = await removeDiscCopy(id);
+        unreadableDiscCopies.delete(id);
+        if (id === discId) await removeDisc({ deleted: true });
+        await refreshDiscPicker(removed ? "Saved copy removed." : "Could not finish removing the saved disc. Try again.");
+      } catch {
+        setText("disc-library-status", "Could not remove the saved disc. Try again.");
+      } finally {
+        $("disc-picker-actions").disabled = false;
+        if (discPicker.open) $("disc-open-local").focus();
+      }
+    }, { clearError: false }));
+    row.append(select, remove);
+    return row;
+  });
+  list.replaceChildren(...rows);
+  updateDiscPickerSelection();
+  const used = discSize(entries.reduce((total, entry) => total + entry.size, 0));
+  const usage = `${used} used by My discs`;
+  setText("disc-library-usage", usage);
+  try {
+    const { quota, usage: originUsage } = await navigator.storage.estimate();
+    if (Number.isFinite(quota) && Number.isFinite(originUsage)) {
+      setText("disc-library-usage", `${usage} · about ${discSize(Math.max(0, quota - originUsage))} available for this site`);
+    }
+  } catch { /* Browser storage estimates are optional. */ }
+}
+
 function showSaveStorage(status) {
   saveStorage = status;
   const message = {
@@ -903,6 +1218,11 @@ try {
     if (restoreFocus && document.activeElement === document.body && !button.disabled) button.focus();
   });
   $("reset").addEventListener("click", () => {
+    if (deferredDisc && !loadingDisc && !loadingBios && !selectionError()) {
+      cancelBackupReadForBoot();
+      void act(() => selectDisc({ entry: deferredDisc }));
+      return;
+    }
     biosGeneration++;
     if (loadingBios) selectionErrors.bios = "BIOS read cancelled by Reset. Replace or clear the BIOS selection.";
     if (loadingDisc) {
@@ -913,7 +1233,7 @@ try {
     loadingDisc = false;
     reset();
   });
-  $("play").addEventListener("click", event => {
+  $("play").addEventListener("click", async event => {
     const play = event.currentTarget;
     if (play.disabled || document.hidden) return;
     if (playing) {
@@ -924,6 +1244,11 @@ try {
       return;
     }
     enableAudio(); // Resume AudioContext within the user activation.
+    if (deferredDisc) {
+      const revision = pauseRevision;
+      if (!await selectDisc({ entry: deferredDisc }) || pauseRevision !== revision ||
+          document.hidden || discPicker.open || $("bios-picker").open) return;
+    }
     sessionStarted = true;
     void act(startPlaying);
   });
@@ -933,18 +1258,24 @@ try {
     discGeneration++;
     loadingBios = loadingDisc = false;
     selectionErrors.bios = selectionErrors.disc = "";
-    biosBytes = pendingDisc = discMount = null;
+    biosBytes = pendingDisc = discMount = deferredDisc = discId = null;
     biosId = null;
-    biosNotice = "";
+    biosNotice = discNotice = "";
     loadedDisc = false;
     $("disc").value = $("bios").value = "";
     selectionNames.disc = selectionNames.bios = "";
     discCandidate = "";
     debugFixture = true;
+    const generation = discGeneration;
+    void rememberDiscSelection(null, () => generation === discGeneration);
     void reset({ clearMedia: true });
   });
   $("restart").addEventListener("click", async () => {
     if ($("restart").disabled) return;
+    if (deferredDisc) {
+      await act(() => selectDisc({ entry: deferredDisc }));
+      return;
+    }
     if (sessionStarted) enableAudio();
     const revision = pauseRevision;
     const boot = reset();
@@ -985,129 +1316,16 @@ try {
     void clearBios();
     $("bios-choose").focus({ preventScroll: true });
   });
-  // The Worker drains its current field before mutating the CD block. Drop
-  // already mixed host PCM while that field and its presentation are settled.
-  async function changeLiveDisc(operation) {
-    visibilityPause = null;
-    changingLiveDisc = true;
-    if (!coverOpen) {
-      queuedAudio = [];
-      audio.setPaused(true);
-    }
-    liveDiscError = "";
-    try {
-      await operation();
-    } catch (error) {
-      liveDiscError = `Could not change the disc: ${error.message}. Try again with a complete local image.`;
-    } finally {
-      changingLiveDisc = false;
-      render();
-    }
-  }
   $("disc-cover").addEventListener("click", () => void act(() => changeLiveDisc(async () => {
     const open = !coverOpen;
     await emulator.set_cd_cover_open(open);
     coverOpen = open;
   })));
-
-  const selectDisc = async (files) => {
-    if ($("controls").disabled || !files.length) return;
-    const live = liveDiscSession();
-    if (live && (!coverOpen || loadingDisc || changingLiveDisc)) {
-      if (!coverOpen) {
-        liveDiscError = "Open the cover before inserting or changing the disc.";
-        render();
-      }
-      return;
-    }
-    visibilityPause = null;
-    selectionErrors.disc = "";
-    liveDiscError = "";
-    const generation = ++discGeneration;
-    const boot = bootGeneration;
-    const name = files.map(file => file.name).join("\n");
-    if (!live) {
-      debugFixture = false;
-      sessionStarted = false;
-      discCandidate = name;
-      pendingDisc = null;
-      if (playing) void act(pause);
-    }
-    const current = () => generation === discGeneration && (!live || boot === bootGeneration);
-    const reject = message => {
-      loadingDisc = false;
-      discCandidate = "";
-      if (live) liveDiscError = message;
-      else selectionErrors.disc = $("error").textContent = message;
-      render();
-    };
-    const cueFiles = files.filter((file) => /\.cue$/i.test(file.name));
-    const cue = cueFiles.length === 1 ? cueFiles[0] : null;
-    const file = files[0];
-    const chd = !cue && /\.chd$/i.test(file.name);
-    if ((!cue && (files.length !== 1 || (chd ? file.size < 124 || file.size > MAX_MEDIA_BYTES : !/\.iso$/i.test(file.name) || file.size < 18 * 2048 || file.size > MAX_ISO_BYTES || file.size % 2048 !== 0))) ||
-        cueFiles.length > 1 || files.filter((file) => file !== cue).reduce((total, file) => total + file.size, 0) > MAX_MEDIA_BYTES ||
-        (cue && (cue.size > 1048576 || files.length < 2 || files.length > 100))) {
-      reject("Select one self-contained CHD v5 CD-ROM, one complete 2048-byte-sector ISO (18 to 450000 sectors), or one CUE and all its referenced BINARY track files together (up to 1058400000 bytes). A lone raw BIN needs its CUE.");
-      return;
-    }
-    loadingDisc = true;
-    $("error").textContent = selectionError();
-    render();
-    try {
-      let media;
-      if (cue) {
-        const tracks = files.filter((file) => file !== cue);
-        const cueText = new TextDecoder("utf-8", { fatal: true }).decode(await cue.arrayBuffer());
-        if (!current()) return;
-        // Blob concatenates the selected local file handles, avoiding retained
-        // per-file ArrayBuffers plus a second complete JS aggregate copy.
-        const bytes = new Uint8Array(await new Blob(tracks).arrayBuffer());
-        if (!current()) return;
-        media = { cue: cueText, names: tracks.map((file) => file.name).join("\0"), lengths: new Uint32Array(tracks.map((file) => file.size)), bytes };
-      } else {
-        const bytes = new Uint8Array(await file.arrayBuffer());
-        if (!current()) return;
-        if (chd && new TextDecoder().decode(bytes.subarray(0, 8)) !== "MComprHD") throw new Error("Invalid CHD header; expected CHD v5 CD-ROM.");
-        media = { bytes };
-      }
-      loadingDisc = false;
-      if (live) {
-        await act(() => changeLiveDisc(async () => {
-          if (media.cue !== undefined) await emulator.insert_open_cue(media.cue, media.names, media.lengths, media.bytes);
-          else await emulator.insert_open_disc(media.bytes);
-          loadedDisc = true;
-          selectionNames.disc = name;
-        }));
-      } else {
-        pendingDisc = { ...media, name };
-        await reset();
-      }
-    } catch (error) {
-      if (current()) reject(`Could not read disc locally: ${error}. Select the file again.`);
-    }
-  };
-  function removeDisc() {
-    if (liveDiscSession()) {
-      if (!coverOpen || !loadedDisc || loadingDisc || changingLiveDisc) return;
-      void act(() => changeLiveDisc(async () => {
-        await emulator.remove_open_disc();
-        loadedDisc = false;
-        selectionNames.disc = "";
-      }));
-      return;
-    }
-    discGeneration++;
-    selectionErrors.disc = selectionNames.disc = discCandidate = "";
-    pendingDisc = discMount = null;
-    loadedDisc = loadingDisc = false;
-    debugFixture = sessionStarted = false;
-    void reset({ clearMedia: true });
-  }
   $("disc").addEventListener("change", () => {
     const files = [...$("disc").files];
-    if (files.length) void selectDisc(files);
-    else if (!liveDiscSession()) removeDisc();
+    if (!files.length) return;
+    if (discPicker.open) discPicker.close();
+    void selectDisc({ files });
   });
   $("disc").addEventListener("cancel", () => {
     if (liveDiscSession() && coverOpen) {
@@ -1116,12 +1334,19 @@ try {
     }
   });
   $("disc-choose").addEventListener("click", () => {
-    $("disc").value = ""; // Allow retrying the same file. Cancel leaves the current selection intact.
+    $("disc-choose").focus({ preventScroll: true });
+    updateDiscPickerSelection();
+    discPicker.showModal();
+    render();
+    void refreshDiscPicker();
+  });
+  discPicker.addEventListener("close", render);
+  $("disc-open-local").addEventListener("click", () => {
+    $("disc").value = ""; // Allow retrying the same files while preserving the active disc on cancel.
     $("disc").click();
   });
   $("disc-clear").addEventListener("click", () => {
-    $("disc").value = "";
-    removeDisc();
+    void removeDisc();
     $("disc-choose").focus({ preventScroll: true });
   });
   const dropZone = $("disc-drop");
@@ -1135,7 +1360,7 @@ try {
     dropZone.classList.remove("drag-over");
     if ($("controls").disabled) return;
     $("disc").value = "";
-    selectDisc([...event.dataTransfer.files]);
+    void selectDisc({ files: [...event.dataTransfer.files] });
   });
   // Prevent a dropped image outside the target from navigating away from the tab.
   for (const type of ["dragover", "drop"]) window.addEventListener(type, event => event.preventDefault());
@@ -1180,6 +1405,7 @@ try {
     enableAudio();
     void act(startPlaying, { clearError: false });
   });
+  await restoreDiscSelection();
   await restoreBios();
   requestAnimationFrame(animate);
   $("controls").disabled = false;
