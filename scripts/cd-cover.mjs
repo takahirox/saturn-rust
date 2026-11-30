@@ -42,7 +42,8 @@ export async function cdCover(browser, url) {
       return { frames: Number(frames), clocks: Number(clocks), pc: pc[0], backup: [...backup], rtc: [...rtc] };
     });
     const select = async files => {
-      const [picker] = await Promise.all([page.waitForEvent("filechooser"), slot("disc-choose").click()]);
+      await slot("disc-choose").click();
+      const [picker] = await Promise.all([page.waitForEvent("filechooser"), slot("disc-open-local").click()]);
       await picker.setFiles(files);
     };
     const running = async () => assert.equal(await slot("play").textContent(), "Pause");
@@ -63,6 +64,9 @@ export async function cdCover(browser, url) {
 
     await page.waitForFunction(() => !document.getElementById("controls").disabled);
     await slot("bios").setInputFiles(file("original-cover-bios.bin", firmware));
+    await select(first);
+    await waitText("disc-state", "Loaded locally");
+    await slot("disc-clear").click();
     await slot("play").click();
     await untilWord(2, 0x07ff);
     const before = await consoleState();
@@ -71,7 +75,8 @@ export async function cdCover(browser, url) {
     assert.equal(await slot("disc-state").textContent(), "Cover closed · Empty");
 
     await open(0);
-    await select(first);
+    await slot("disc-choose").click();
+    await slot("disc-list").getByRole("button", { name: /^disc-a\.iso ·/ }).click();
     await waitText("disc-selection", first.name);
     assert.equal(await slot("disc-state").textContent(), "Cover open · Disc inserted");
     // Decoder-level rejection must retain the accepted image.
@@ -122,7 +127,7 @@ export async function cdCover(browser, url) {
     assert.deepEqual(after.backup, before.backup);
     assert.deepEqual(after.rtc.slice(7, 12), before.rtc.slice(7, 12));
     assert.equal(requests.length, discoveryRequests, "disc exchange performs no requests");
-    console.log("Live CD cover passed in Chromium: BIOS-only play, OPEN/DCHG, ISO picker, invalid/cancelled selection, BUSY/TOC, paused removal, CUE drop and distinct sector reads.");
+    console.log("Live CD cover passed in Chromium: BIOS-only play, OPEN/DCHG, saved ISO insertion, invalid/cancelled selection, BUSY/TOC, paused removal, CUE drop and distinct sector reads.");
   } finally {
     await context.close();
   }

@@ -877,7 +877,7 @@ async function production(browser, url) {
       });
       db.close();
       return [dbs.map(db => db.name), values, [...Object.keys(localStorage)].sort()];
-    }), [["saturn-rust-bios", "saturn-rust-console"], [["cartridge", "head", "internal", "smpc"], [524288, 0, 32768, 16]], ["saturn-rust-cartridge"]]);
+    }), [["saturn-rust-bios", "saturn-rust-console", "saturn-rust-discs"], [["cartridge", "head", "internal", "smpc"], [524288, 0, 32768, 16]], ["saturn-rust-cartridge"]]);
 
     await page.locator("#play").click();
     await standby(page);
@@ -898,7 +898,8 @@ async function production(browser, url) {
     await ready(page);
     assert.equal(await selector.inputValue(), "3");
     assert.deepEqual(await digests(page), original); // Before any guest can execute.
-    assert.equal(await text(page, "disc-selection"), "No disc selected.");
+    assert.equal(await text(page, "disc-selection"), "original-cartridge-backup.iso");
+    assert.equal(await text(page, "disc-state"), "Saved locally");
     assert.equal(await text(page, "bios-selection"), "No BIOS selected.");
     await selector.selectOption("1");
     await standby(page);

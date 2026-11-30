@@ -108,7 +108,7 @@ export async function chd(page) {
     assert.deepEqual(stopped,['0',0],'failed load discarded stale guest state');
   }
   await select(Buffer.alloc(18*2048),'lonely.bin');assert.match(await page.locator('#error').textContent(),/BIN needs its CUE/);
-  await select(chd);await page.locator('#disc').setInputFiles([]);
+  await select(chd);await page.locator('#disc-clear').click();
   assert(await page.locator('#run').isDisabled(),'clearing the selection disables execution');
   assert.equal(requests.filter(r=>r.method!=='GET'||r.body!==null).length,0);
 }

@@ -74,6 +74,7 @@
   "crtDisplay",
   "consoleSaves",
   "biosLibrary",
+  "discLibrary",
   "cdda",
   "hle-player"
 ]
