@@ -70,7 +70,7 @@ export async function selectedDisc() {
   const id = await transaction(PREFERENCES, "readonly", tx => tx.objectStore(PREFERENCES).get(SELECTED));
   if (id === undefined) return null;
   const entry = await getEntry(id);
-  if (!entry) throw new Error("Saved disc metadata is missing");
+  if (!entry || entry.removalPending) throw new Error("Saved disc metadata is missing");
   return entry;
 }
 
@@ -97,7 +97,7 @@ async function componentFiles(root, entry) {
 export async function readDiscCopy(id) {
   // Reimport can replace the OPFS folder while a picker row is open.
   const entry = await getEntry(id);
-  if (!entry) throw new Error("Saved disc metadata is missing");
+  if (!entry || entry.removalPending) throw new Error("Saved disc metadata is missing");
   const files = await componentFiles(await directory(), entry);
   // Keep Blob handles until the normal loader reads the selected image.
   return files.map((file, index) => new File([file], entry.components[index].name));
@@ -152,7 +152,11 @@ export function rememberDisc(format, sourceFiles, current, needsRepair) {
     const files = [primary, ...tracks];
     const id = await identifyDisc(format, files, current);
     if (!id || !current()) return null;
-    const existing = await getEntry(id);
+    let existing = await getEntry(id);
+    if (existing?.removalPending) {
+      await removeFolder(root, existing.folder);
+      existing = null;
+    }
     let entry = existing && !needsRepair(id) ? existing : null;
     if (entry) {
       try { await componentFiles(root, entry); }
@@ -191,16 +195,27 @@ export function removeDiscCopy(id) {
   return write(async () => {
     // A queued reimport may have replaced the folder since the picker rendered.
     const entry = await getEntry(id);
-    if (!entry) return;
-    try { await removeFolder(await directory(), entry.folder); }
-    catch (error) { if (error.name !== "NotFoundError") throw error; }
-    await transaction([ENTRIES, PREFERENCES], "readwrite", tx => {
-      tx.objectStore(ENTRIES).delete(id);
-      const preferences = tx.objectStore(PREFERENCES);
-      const selected = preferences.get(SELECTED);
-      selected.onsuccess = () => {
-        if (selected.result === id) preferences.delete(SELECTED);
-      };
-    });
+    if (!entry) return true;
+    // Commit the selection change before touching OPFS. Keep the folder name
+    // in IndexedDB so cleanup can be retried even after a reload.
+    if (!entry.removalPending) {
+      await transaction([ENTRIES, PREFERENCES], "readwrite", tx => {
+        tx.objectStore(ENTRIES).put({ ...entry, removalPending: true });
+        const preferences = tx.objectStore(PREFERENCES);
+        const selected = preferences.get(SELECTED);
+        selected.onsuccess = () => {
+          if (selected.result === id) preferences.delete(SELECTED);
+        };
+      });
+    }
+    try {
+      try { await removeFolder(await directory(), entry.folder); }
+      catch (error) { if (error.name !== "NotFoundError") throw error; }
+      await transaction(ENTRIES, "readwrite", tx => tx.objectStore(ENTRIES).delete(id));
+      return true;
+    } catch {
+      // The selection is already cleared. Leave the pending row for a retry.
+      return false;
+    }
   });
 }

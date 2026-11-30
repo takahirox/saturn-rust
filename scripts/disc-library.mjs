@@ -214,6 +214,43 @@ export async function discLibrary(browser, url) {
     assert.deepEqual(await inventory(page), { ...beforeDuplicate, selected: undefined });
     await close();
 
+    // Aborting the metadata removal must leave both the selection and its bytes intact.
+    await open(3);
+    await pick(/^prism-courier\.iso ·/);
+    const beforeAbortedRemoval = await inventory(page);
+    assert.equal(beforeAbortedRemoval.selected, byName(iso.name).id);
+    await page.evaluate(() => {
+      const remove = IDBObjectStore.prototype.delete;
+      IDBObjectStore.prototype.delete = function (key) {
+        const request = remove.call(this, key);
+        if (this.transaction.db.name === "saturn-rust-discs" && this.name === "preferences" && key === "selected") {
+          IDBObjectStore.prototype.delete = remove;
+          request.addEventListener("success", () => this.transaction.abort());
+        }
+        return request;
+      };
+    });
+    await open(3);
+    await pick("Remove saved copy of " + iso.name);
+    assert.equal(await text("disc-library-status"), "Could not remove the saved disc. Try again.");
+    await reload();
+    assert.equal(await text("disc-selection"), iso.name);
+    assert.deepEqual(await inventory(page), beforeAbortedRemoval);
+    await playAndCheck(0x06018004, 112);
+
+    await open(3);
+    await pick("Remove saved copy of " + iso.name);
+    assert.equal(await text("disc-library-status"), "Saved copy removed.");
+    const afterRetry = await inventory(page);
+    assert.deepEqual(afterRetry.entries, beforeAbortedRemoval.entries.filter(entry => entry.id !== byName(iso.name).id));
+    assert.equal(afterRetry.directories[byName(iso.name).folder], undefined);
+    assert.equal(afterRetry.selected, undefined);
+    await reload();
+    assert.equal(await text("disc-selection"), "No disc selected.");
+
+    // Keep the ISO in the library for the later inventory checks.
+    await importFiles(iso);
+
     // Equal-length files with the same name and a difference far from the ends.
     const name = "large-" + "archive".repeat(16) + ".iso";
     const padded = Buffer.alloc(12 * MiB);
@@ -251,7 +288,7 @@ export async function discLibrary(browser, url) {
       await close();
     }
 
-    // A real BIOS and shared console data survive deleting the selected saved disc.
+    // Interrupted OPFS cleanup remains retryable, and deletion preserves BIOS and console data.
     const bios = Buffer.alloc(524288);
     for (const line of (await readFile("tests/fixtures/bios-only.hex", "utf8")).trim().split("\n")) {
       if (line.startsWith("#")) continue;
@@ -270,12 +307,34 @@ export async function discLibrary(browser, url) {
       await emulator.import_backup_ram(new Uint8Array(32768).fill(0x4a));
       await emulator.import_cartridge_backup_ram(new Uint8Array(524288).fill(0x5b));
     });
+    const removalTarget = variants.find(entry => entry.id === saved.selected);
+    const removeVariant = "Remove saved copy of " + name + " · " + removalTarget.id.slice(0, 12);
+    await page.evaluate(folder => {
+      const remove = FileSystemDirectoryHandle.prototype.removeEntry;
+      FileSystemDirectoryHandle.prototype.removeEntry = async function (name, options) {
+        if (this.name === "saturn-rust-discs" && name === folder) {
+          FileSystemDirectoryHandle.prototype.removeEntry = remove;
+          throw new DOMException("Test removal failure", "NotAllowedError");
+        }
+        return remove.call(this, name, options);
+      };
+    }, removalTarget.folder);
     await open(5);
-    await pick("Remove saved copy of " + name + " · " + saved.selected.slice(0, 12));
+    await pick(removeVariant);
+    assert.equal(await text("disc-library-status"), "Could not finish removing the saved disc. Try again.");
+    assert.equal(await text("disc-selection"), "No disc selected.");
+    const pendingRemoval = await inventory(page);
+    assert.equal(pendingRemoval.selected, undefined);
+    assert.deepEqual(pendingRemoval.directories, saved.directories);
+    await reload();
+    assert.equal(await text("disc-selection"), "No disc selected.");
+    await open(5);
+    assert(await control("disc-list").getByRole("button", { name: /Removal pending$/ }).isDisabled());
+    await pick(removeVariant);
     await page.waitForFunction(() => document.querySelectorAll("#disc-list li").length === 4);
     const afterDelete = await inventory(page);
     assert.equal(afterDelete.selected, undefined);
-    assert.equal(afterDelete.directories[variants.find(entry => entry.id === saved.selected).folder], undefined);
+    assert.equal(afterDelete.directories[removalTarget.folder], undefined);
     await close();
     await reload();
     assert.equal(await text("disc-selection"), "No disc selected.");

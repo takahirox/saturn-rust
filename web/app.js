@@ -1019,13 +1019,14 @@ async function refreshDiscPicker(message = "") {
   setText("disc-library-status", message || (entries.length ? "" : "No saved discs."));
   const names = new Map();
   for (const { name } of entries) names.set(name, (names.get(name) ?? 0) + 1);
-  const rows = entries.map(({ id, name, size }) => {
+  const rows = entries.map(({ id, name, size, removalPending }) => {
     const label = names.get(name) > 1 ? `${name} · ${id.slice(0, 12)}` : name;
     const row = document.createElement("li");
     const select = document.createElement("button");
     select.type = "button";
-    select.textContent = `${label} · ${discSize(size)}`;
+    select.textContent = `${label} · ${removalPending ? "Removal pending" : discSize(size)}`;
     select.dataset.discId = id;
+    select.disabled = Boolean(removalPending);
     select.addEventListener("click", () => {
       discPicker.close();
       chooseDiscCopy({ id, name });
@@ -1037,10 +1038,10 @@ async function refreshDiscPicker(message = "") {
     remove.addEventListener("click", () => void act(async () => {
       $("disc-picker-actions").disabled = true;
       try {
-        await removeDiscCopy(id);
+        const removed = await removeDiscCopy(id);
         unreadableDiscCopies.delete(id);
         if (id === discId) await removeDisc({ deleted: true });
-        await refreshDiscPicker("Saved copy removed.");
+        await refreshDiscPicker(removed ? "Saved copy removed." : "Could not finish removing the saved disc. Try again.");
       } catch {
         setText("disc-library-status", "Could not remove the saved disc. Try again.");
       } finally {
