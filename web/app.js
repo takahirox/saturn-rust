@@ -1022,7 +1022,7 @@ async function refreshDiscPicker(message = "") {
     remove.addEventListener("click", () => void act(async () => {
       $("disc-picker-actions").disabled = true;
       try {
-        await removeDiscCopy(entry);
+        await removeDiscCopy(entry.id);
         unreadableDiscCopies.delete(entry.id);
         if (entry.id === discId) await removeDisc({ deleted: true });
         await refreshDiscPicker("Saved copy removed.");

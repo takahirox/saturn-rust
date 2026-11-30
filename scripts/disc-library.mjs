@@ -273,6 +273,41 @@ export async function discLibrary(browser, url) {
     assert.equal(await text("active-mode"), "User-provided BIOS");
     assert.equal(await text("disc-state"), "Cover closed · Disc inserted");
     assert.equal((await stats()).files, 1);
+
+    // A removal queued while reimport repairs a copy must delete the replacement folder.
+    await reload();
+    const currentCopy = repaired.entries.find(copy => copy.id === entry.id);
+    await page.evaluate(async folder => {
+      const root = await navigator.storage.getDirectory();
+      const library = await root.getDirectoryHandle("saturn-rust-discs");
+      await (await library.getDirectoryHandle(folder)).removeEntry("0");
+      const getDirectoryHandle = FileSystemDirectoryHandle.prototype.getDirectoryHandle;
+      FileSystemDirectoryHandle.prototype.getDirectoryHandle = async function (name, options) {
+        const handle = await getDirectoryHandle.call(this, name, options);
+        if (this.name === library.name && options?.create) {
+          FileSystemDirectoryHandle.prototype.getDirectoryHandle = getDirectoryHandle;
+          await new Promise(resume => { window.discRepair = { folder: handle.name, resume }; });
+        }
+        return handle;
+      };
+    }, currentCopy.folder);
+    await control("disc").setInputFiles(chd);
+    await page.waitForFunction(() => Boolean(window.discRepair));
+    await control("disc-choose").evaluate(button => button.click());
+    await control("disc-list").getByRole("button", { name: "Remove saved copy of " + chd.name }).click();
+    await page.waitForFunction(() => document.getElementById("disc-picker-actions").disabled);
+    const replacementFolder = await page.evaluate(() => {
+      const { folder, resume } = window.discRepair;
+      resume();
+      return folder;
+    });
+    assert.notEqual(replacementFolder, currentCopy.folder);
+    await page.getByText("Saved copy removed.", { exact: true }).waitFor();
+    const afterRepairDelete = await inventory(page);
+    assert.deepEqual(afterRepairDelete.entries, repaired.entries.filter(copy => copy.id !== entry.id));
+    assert.equal(afterRepairDelete.selected, undefined);
+    assert.equal(afterRepairDelete.directories[replacementFolder], undefined, "The replacement OPFS folder was removed");
+
     assert.deepEqual(errors, []);
     assert(requests.every(([target, method, body]) => target.startsWith(url) && method === "GET" && body === null));
     assert(!requests.some(([target]) => /\.(iso|chd|cue|bin|srw)$/.test(target)));

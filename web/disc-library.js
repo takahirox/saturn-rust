@@ -184,16 +184,19 @@ export function rememberDisc(format, sourceFiles, current, needsRepair) {
   });
 }
 
-export function removeDiscCopy(entry) {
+export function removeDiscCopy(id) {
   return write(async () => {
+    // A queued reimport may have replaced the folder since the picker rendered.
+    const entry = await getEntry(id);
+    if (!entry) return;
     try { await removeFolder(await directory(), entry.folder); }
     catch (error) { if (error.name !== "NotFoundError") throw error; }
     await transaction([ENTRIES, PREFERENCES], "readwrite", tx => {
-      tx.objectStore(ENTRIES).delete(entry.id);
+      tx.objectStore(ENTRIES).delete(id);
       const preferences = tx.objectStore(PREFERENCES);
       const selected = preferences.get(SELECTED);
       selected.onsuccess = () => {
-        if (selected.result === entry.id) preferences.delete(SELECTED);
+        if (selected.result === id) preferences.delete(SELECTED);
       };
     });
   });
