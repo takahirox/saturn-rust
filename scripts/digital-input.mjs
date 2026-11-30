@@ -41,8 +41,9 @@ export async function digitalInput(browser, url) {
     await page.locator("#disc").setInputFiles({name:"original-digital-input.iso", mimeType:"application/octet-stream", buffer:iso});
     await ready();
     const selectBoot = async mode => {
-      await page.locator("#bios").setInputFiles(mode === "bios" ?
-        {name:"original-digital-input.bin", mimeType:"application/octet-stream", buffer:rom} : []);
+      if (mode === "bios") {
+        await page.locator("#bios").setInputFiles({name:"original-digital-input.bin", mimeType:"application/octet-stream", buffer:rom});
+      } else await page.locator("#bios-clear").evaluate(button => button.click());
       await ready();
       assert.equal(await page.locator("#boot-method").textContent(),
         mode === "bios" ? "Auto · User-provided BIOS" : "Auto · BIOS-less HLE");
@@ -297,6 +298,8 @@ async function touchInput(browser, url, rom) {
     const cdp = await context.newCDPSession(page);
     const wait = predicate => page.waitForFunction(predicate, undefined, { polling: 10 });
     const firmware = { name: "original-digital-input.bin", mimeType: "application/octet-stream", buffer: rom };
+    const replacement = Buffer.from(rom);
+    replacement[replacement.length - 1] = 1; // Change the firmware identity without changing the polling guest.
     const ready = () => wait(() => !document.getElementById("play").disabled);
     const playing = () => wait(() => {
       const play = document.getElementById("play");
@@ -415,8 +418,10 @@ async function touchInput(browser, url, rom) {
       await page.evaluate(() => scrollTo(0, 0));
       await down(await button(64));
       await packet([0xfb, 0xff], false, `${action} held`);
-      if (action === "media") await page.locator("#bios").setInputFiles(firmware);
-      else if (action === "fullscreen") {
+      if (action === "media") {
+        await page.locator("#bios").setInputFiles({ ...firmware, buffer: replacement });
+        await ready();
+      } else if (action === "fullscreen") {
         await page.locator("#fullscreen").click();
         await wait(() => document.fullscreenElement?.id === "player-shell");
       } else if (action === "orientation") await rotate(844, 390);

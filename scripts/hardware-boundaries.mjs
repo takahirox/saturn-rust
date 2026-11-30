@@ -14,8 +14,8 @@ async function rom(name) {
   return image;
 }
 async function load(page,name,image) {
-  await page.locator("#bios").setInputFiles({name:`original-${name}.bin`,mimeType:"application/octet-stream",buffer:image});
-  // Resetting can still describe the empty reset while the new file is read.
+  if (image) await page.locator("#bios").setInputFiles({name:`original-${name}.bin`,mimeType:"application/octet-stream",buffer:image});
+  else await page.locator("#reset").click();
   await page.waitForFunction(() =>
     document.getElementById("status").textContent.startsWith("Resetting")
     && document.getElementById("bios-state").textContent === "Loaded locally"
@@ -365,7 +365,7 @@ export async function hardwareBoundaries(page) {
   // passive inspection and repeated cold boots at odd and bulk boundaries.
   for (const [chunk, observe, boots] of [[1, true, 1], [3, true, 1], [127, false, 2], [10000, false, 2]]) {
     for (let boot = 0; boot < boots; boot++) {
-      await load(page, "smpc-byte-audit", byteRom);
+      await load(page, "smpc-byte-audit", byteReference ? undefined : byteRom);
       const result = await page.evaluate(async ({chunk, count, observe}) => {
         const {emulator} = await import("./app.js");
         for (let left = 2000000; left > 0;) {
@@ -398,7 +398,7 @@ export async function hardwareBoundaries(page) {
   let timedReference;
   // Native raster_gated_intback retains the full matrix and all nine IRQs.
   for (const [chunk, observe] of [[1, true], [3, true], [127, true], [10000, false]]) {
-    await load(page, "smpc-timed-peripherals", timedRom);
+    await load(page, "smpc-timed-peripherals", timedReference ? undefined : timedRom);
     const result = await page.evaluate(async ({chunk, observe, count}) => {
       const {emulator} = await import("./app.js");
       for (let left = 500000; left > 0;) {
@@ -422,7 +422,7 @@ export async function hardwareBoundaries(page) {
   const transactionExpected = (await readFile("tests/fixtures/smpc-transactions.tsv", "utf8")).trim().split(/\r?\n/).map(v => parseInt(v, 16));
   let transactionReference;
   for (const chunk of [1, 127, 10000]) {
-    await load(page, "smpc-transactions", transactionRom);
+    await load(page, "smpc-transactions", transactionReference ? undefined : transactionRom);
     const result = await page.evaluate(async ({chunk, count}) => {
       const {emulator} = await import("./app.js");
       for (let left = 10000; left > 0;) {
@@ -458,7 +458,7 @@ export async function hardwareBoundaries(page) {
     let reference;
     for (const chunk of [1, 127, 10000]) {
       for (const observe of (name === "read" || name === "comreg-word-read" ? [false, true] : [true])) {
-        await load(page, `smpc-fault-${name}`, image);
+        await load(page, `smpc-fault-${name}`, reference ? undefined : image);
         const result = await page.evaluate(async ({chunk, observe}) => {
           const {emulator} = await import("./app.js");
           let message;
