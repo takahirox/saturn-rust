@@ -76,8 +76,9 @@ export async function discLibrary(browser, url) {
     const text = id => control(id).textContent();
     const initialized = () => page.waitForFunction(() => !document.getElementById("controls").disabled);
     const reload = async () => { await page.reload(); await initialized(); };
-    const open = async count => {
-      await control("disc-choose").click();
+    const open = async (count, { duringRepair = false } = {}) => {
+      if (duringRepair) await control("disc-choose").evaluate(button => button.click());
+      else await control("disc-choose").click();
       assert(await page.getByRole("dialog", { name: "My discs" }).isVisible());
       await page.waitForFunction(count => document.querySelectorAll("#disc-list li").length === count &&
         document.getElementById("disc-library-usage").textContent.includes("used by My discs"), count);
@@ -94,6 +95,27 @@ export async function discLibrary(browser, url) {
       await page.waitForFunction(() => document.getElementById("disc-state").textContent === "Loaded locally" &&
         !document.getElementById("play").disabled);
     };
+    const startRepair = async () => {
+      await page.evaluate(() => {
+        const getDirectoryHandle = FileSystemDirectoryHandle.prototype.getDirectoryHandle;
+        FileSystemDirectoryHandle.prototype.getDirectoryHandle = async function (name, options) {
+          const handle = await getDirectoryHandle.call(this, name, options);
+          if (this.name === "saturn-rust-discs" && options?.create) {
+            FileSystemDirectoryHandle.prototype.getDirectoryHandle = getDirectoryHandle;
+            await new Promise(resume => { window.discRepair = { folder: handle.name, resume }; });
+          }
+          return handle;
+        };
+      });
+      await control("disc").setInputFiles(chd);
+      await page.waitForFunction(() => Boolean(window.discRepair));
+    };
+    const finishRepair = () => page.evaluate(() => {
+      const { folder, resume } = window.discRepair;
+      delete window.discRepair;
+      resume();
+      return folder;
+    });
     const playAndCheck = async (address, expected) => {
       assert.equal(await text("disc-state"), "Saved locally");
       await control("play").click();
@@ -248,13 +270,34 @@ export async function discLibrary(browser, url) {
     await pick(/^mixed-cdlz\.chd ·/); // Explicit retry.
     await control("play").click();
     await page.waitForFunction(() => document.getElementById("error").textContent.includes("Could not open the saved disc"));
-    await importFiles(chd);
+    await control("disc-clear").click();
+    await page.waitForFunction(() => !document.getElementById("play").disabled);
+
+    // Keep the picker open across repair so the row predates the new folder.
+    await startRepair();
+    await open(4, { duringRepair: true });
+    const chdRow = control("disc-list").getByRole("button", { name: /^mixed-cdlz\.chd ·/ });
+    assert.equal(await chdRow.getAttribute("aria-pressed"), "false");
+    await finishRepair();
+    await page.waitForFunction(() => document.getElementById("main").getAttribute("aria-busy") === "false");
+    assert.equal(await text("disc-state"), "Loaded locally");
+    assert.equal(await chdRow.getAttribute("aria-pressed"), "true");
     const repaired = await inventory(page);
     assertOriginal(repaired, repaired.entries.find(copy => copy.id === entry.id), "chd", [chd]);
     assert.equal(repaired.entries.length, 4);
     assert.equal(repaired.directories[entry.folder], undefined);
+    const beforePick = (await stats()).files;
+    await pick(/^mixed-cdlz\.chd ·/);
+    assert.equal(await text("disc-state"), "Saved locally");
+    assert.equal((await stats()).files, beforePick);
+    await control("play").click();
+    await waitForGuest(page, async () => (await (await import("./app.js")).emulator.read_long(0x06001000)) > 0);
+    assert.equal(await text("active-mode"), "User-provided BIOS");
+    assert.equal(await text("disc-state"), "Cover closed · Disc inserted");
+    assert.equal((await stats()).files, beforePick + 1);
 
     // Rejection and picker cancellation preserve the accepted disc and saved copies.
+    await reload();
     await control("disc").setInputFiles(file("invalid.iso", Buffer.alloc(1)));
     await page.waitForFunction(() => document.getElementById("error").textContent.includes("complete 2048-byte-sector ISO"));
     await open(4);
@@ -268,39 +311,19 @@ export async function discLibrary(browser, url) {
     assert.equal(await text("disc-selection"), chd.name);
     assert.equal((await stats()).files, 0);
     assert.equal(await retired(), "0");
-    await control("play").click();
-    await waitForGuest(page, async () => (await (await import("./app.js")).emulator.read_long(0x06001000)) > 0);
-    assert.equal(await text("active-mode"), "User-provided BIOS");
-    assert.equal(await text("disc-state"), "Cover closed · Disc inserted");
-    assert.equal((await stats()).files, 1);
 
     // A removal queued while reimport repairs a copy must delete the replacement folder.
-    await reload();
     const currentCopy = repaired.entries.find(copy => copy.id === entry.id);
     await page.evaluate(async folder => {
       const root = await navigator.storage.getDirectory();
       const library = await root.getDirectoryHandle("saturn-rust-discs");
       await (await library.getDirectoryHandle(folder)).removeEntry("0");
-      const getDirectoryHandle = FileSystemDirectoryHandle.prototype.getDirectoryHandle;
-      FileSystemDirectoryHandle.prototype.getDirectoryHandle = async function (name, options) {
-        const handle = await getDirectoryHandle.call(this, name, options);
-        if (this.name === library.name && options?.create) {
-          FileSystemDirectoryHandle.prototype.getDirectoryHandle = getDirectoryHandle;
-          await new Promise(resume => { window.discRepair = { folder: handle.name, resume }; });
-        }
-        return handle;
-      };
     }, currentCopy.folder);
-    await control("disc").setInputFiles(chd);
-    await page.waitForFunction(() => Boolean(window.discRepair));
-    await control("disc-choose").evaluate(button => button.click());
+    await startRepair();
+    await open(4, { duringRepair: true });
     await control("disc-list").getByRole("button", { name: "Remove saved copy of " + chd.name }).click();
     await page.waitForFunction(() => document.getElementById("disc-picker-actions").disabled);
-    const replacementFolder = await page.evaluate(() => {
-      const { folder, resume } = window.discRepair;
-      resume();
-      return folder;
-    });
+    const replacementFolder = await finishRepair();
     assert.notEqual(replacementFolder, currentCopy.folder);
     await page.getByText("Saved copy removed.", { exact: true }).waitFor();
     const afterRepairDelete = await inventory(page);

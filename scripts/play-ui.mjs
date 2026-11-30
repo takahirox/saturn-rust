@@ -594,8 +594,8 @@ async function automaticBootSelections(page, firmware, iso) {
     await input("disc").setInputFiles({...disc,name:"pending-error.iso"});
     await input("bios").setInputFiles({...firmware,buffer:Buffer.alloc(1)});
     await page.evaluate(() => window.selectionReads["pending-error.iso"]());
+    await page.waitForFunction(() => document.getElementById("disc-state").textContent === "Loaded locally");
     await blocked(/received 1 bytes/);
-    assert.equal(await input("disc-state").textContent(), "Loaded locally");
     // Newer accepted firmware wins over either a late success or rejection.
     for (const reject of [false, true]) {
       await input("bios").setInputFiles({...firmware,name:"pending-old.bin"});

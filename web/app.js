@@ -878,7 +878,7 @@ async function selectDisc({ files, entry }) {
   $("error").textContent = selectionError();
   render();
   try {
-    if (entry) files = await readDiscCopy(entry);
+    if (entry) files = await readDiscCopy(entry.id);
     if (!current()) return false;
     const cueFiles = files.filter(file => /\.cue$/i.test(file.name));
     const cue = cueFiles.length === 1 ? cueFiles[0] : null;
@@ -988,6 +988,10 @@ function updateDiscPickerSelection() {
   const name = selectionNames.disc;
   setText("disc-picker-selection", name ? `Selected: ${name.replaceAll("\n", " · ")}` : "No disc selected.");
   setText("disc-picker-notice", selectionErrors.disc || liveDiscError || discNotice);
+  for (const button of $("disc-list").querySelectorAll("[data-disc-id]")) {
+    const pressed = String(button.dataset.discId === discId);
+    if (button.getAttribute("aria-pressed") !== pressed) button.setAttribute("aria-pressed", pressed);
+  }
 }
 
 async function refreshDiscPicker(message = "") {
@@ -1004,16 +1008,16 @@ async function refreshDiscPicker(message = "") {
   setText("disc-library-status", message || (entries.length ? "" : "No saved discs."));
   const names = new Map();
   for (const { name } of entries) names.set(name, (names.get(name) ?? 0) + 1);
-  const rows = entries.map(entry => {
-    const label = names.get(entry.name) > 1 ? `${entry.name} · ${entry.id.slice(0, 12)}` : entry.name;
+  const rows = entries.map(({ id, name, size }) => {
+    const label = names.get(name) > 1 ? `${name} · ${id.slice(0, 12)}` : name;
     const row = document.createElement("li");
     const select = document.createElement("button");
     select.type = "button";
-    select.textContent = `${label} · ${discSize(entry.size)}`;
-    select.setAttribute("aria-pressed", String(entry.id === discId));
+    select.textContent = `${label} · ${discSize(size)}`;
+    select.dataset.discId = id;
     select.addEventListener("click", () => {
       discPicker.close();
-      chooseDiscCopy(entry);
+      chooseDiscCopy({ id, name });
     });
     const remove = document.createElement("button");
     remove.type = "button";
@@ -1022,9 +1026,9 @@ async function refreshDiscPicker(message = "") {
     remove.addEventListener("click", () => void act(async () => {
       $("disc-picker-actions").disabled = true;
       try {
-        await removeDiscCopy(entry.id);
-        unreadableDiscCopies.delete(entry.id);
-        if (entry.id === discId) await removeDisc({ deleted: true });
+        await removeDiscCopy(id);
+        unreadableDiscCopies.delete(id);
+        if (id === discId) await removeDisc({ deleted: true });
         await refreshDiscPicker("Saved copy removed.");
       } catch {
         setText("disc-library-status", "Could not remove the saved disc. Try again.");

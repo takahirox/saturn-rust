@@ -94,7 +94,10 @@ async function componentFiles(root, entry) {
   return files;
 }
 
-export async function readDiscCopy(entry) {
+export async function readDiscCopy(id) {
+  // Reimport can replace the OPFS folder while a picker row is open.
+  const entry = await getEntry(id);
+  if (!entry) throw new Error("Saved disc metadata is missing");
   const files = await componentFiles(await directory(), entry);
   // Keep Blob handles until the normal loader reads the selected image.
   return files.map((file, index) => new File([file], entry.components[index].name));
