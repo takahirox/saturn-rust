@@ -84,6 +84,33 @@ export async function discLibrary(browser, url) {
         document.getElementById("disc-library-usage").textContent.includes("used by My discs"), count);
     };
     const close = () => page.getByRole("button", { name: "Close", exact: true }).click();
+    const clear = async ({ abort = false } = {}) => {
+      await page.evaluate(() => {
+        const remove = IDBObjectStore.prototype.delete;
+        IDBObjectStore.prototype.delete = function (key) {
+          const request = remove.call(this, key);
+          if (this.transaction.db.name === "saturn-rust-discs" && this.name === "preferences" && key === "selected") {
+            IDBObjectStore.prototype.delete = remove;
+            window.finishDiscClear = abort => {
+              delete window.finishDiscClear;
+              if (abort) this.transaction.abort();
+            };
+            // Keep the real transaction open even after its delete request succeeds.
+            const hold = () => {
+              if (window.finishDiscClear) this.get(key).onsuccess = hold;
+            };
+            request.onsuccess = hold;
+          }
+          return request;
+        };
+      });
+      await control("disc-clear").evaluate(button => button.click());
+      await page.waitForFunction(() => Boolean(window.finishDiscClear));
+      assert.equal(await text("disc-state"), "Clearing disc…");
+      assert.notEqual(await text("disc-selection"), "No disc selected.");
+      await page.evaluate(abort => window.finishDiscClear(abort), abort);
+      await page.waitForFunction(() => document.getElementById("disc-selection").textContent === "No disc selected.");
+    };
     const pick = async name => {
       await control("disc-list").getByRole("button", { name }).click();
       await page.waitForFunction(() => document.getElementById("main").getAttribute("aria-busy") === "false");
@@ -174,11 +201,17 @@ export async function discLibrary(browser, url) {
     await open(3);
     await pick(/^prism-courier\.iso ·/);
     await playAndCheck(0x06018004, 112); // Prism Courier's original starting Y position.
-    await control("disc-clear").click();
+    await clear({ abort: true });
+    assert.match(await text("disc-notice"), /cleared for this session.*could not remember the change/i);
+    await reload();
+    assert.equal(await text("disc-selection"), iso.name);
+    await clear();
     await reload();
     assert.equal(await text("disc-selection"), "No disc selected.");
     assert(await control("play").isDisabled());
     await open(3);
+    assert.equal(await control("disc-list").getByRole("button", { name: /^prism-courier\.iso ·/ }).getAttribute("aria-pressed"), "false");
+    assert.deepEqual(await inventory(page), { ...beforeDuplicate, selected: undefined });
     await close();
 
     // Equal-length files with the same name and a difference far from the ends.

@@ -14,6 +14,7 @@ let discCandidate = "";
 let discId = null;
 let deferredDisc = null;
 let discNotice = "";
+let discClear = null;
 const unreadableDiscCopies = new Set();
 let coverOpen = false;
 let changingLiveDisc = false;
@@ -355,21 +356,23 @@ function render() {
   const busy = loadingFile() || loadingBackup() || pendingActions > 0;
   for (const [id, loading] of [["disc", loadingDisc], ["bios", loadingBios]]) {
     const liveSlot = id === "disc" && liveDisc;
+    const clearing = id === "disc" && discClear?.generation === discGeneration;
     const blockedByCover = liveSlot && (!coverOpen || busy);
     const candidate = id === "disc" && discCandidate;
-    const name = selectionNames[id] || candidate;
+    const name = clearing ? discClear.name : selectionNames[id] || candidate;
     const selected = Boolean(name);
-    const status = selectionErrors[id] ? "Needs attention" : loading ? "Reading locally…" :
+    const status = clearing ? "Clearing disc…" : liveSlot ?
+      `Cover ${coverOpen ? "open" : "closed"} · ${loadedDisc ? "Disc inserted" : "Empty"}${loadingDisc ? " · Reading locally…" : ""}` :
+      selectionErrors[id] ? "Needs attention" : loading ? "Reading locally…" :
       candidate ? "Validating…" : id === "disc" && deferredDisc ? "Saved locally" : selected ? "Loaded locally" : "";
-    setText(`${id}-selection`, name || `No ${id === "bios" ? "BIOS" : "disc"} selected.`);
-    setText(`${id}-state`, liveSlot ?
-      `Cover ${coverOpen ? "open" : "closed"} · ${loadedDisc ? "Disc inserted" : "Empty"}${loadingDisc ? " · Reading locally…" : ""}` : status);
+    setText(`${id}-selection`, name || (clearing ? "" : `No ${id === "bios" ? "BIOS" : "disc"} selected.`));
+    setText(`${id}-state`, status);
     const choose = $(`${id}-choose`);
     const action = selected ? "Change" : "Insert";
     setText(`${id}-choose`, action);
     choose.setAttribute("aria-label", `${action} ${id === "bios" ? "BIOS" : "disc"}`);
     choose.disabled = blockedByCover;
-    $(`${id}-clear`).disabled = blockedByCover || (!selected && !loading && !selectionErrors[id]);
+    $(`${id}-clear`).disabled = clearing || blockedByCover || (!selected && !loading && !selectionErrors[id]);
   }
   setText("bios-notice", biosNotice);
   setText("disc-notice", discNotice);
@@ -960,21 +963,28 @@ async function removeDisc({ deleted = false } = {}) {
     pendingDisc = discMount = deferredDisc = discId = null;
     loadedDisc = loadingDisc = false;
     $("disc").value = "";
-    if (!deleted) return rememberDiscSelection(null, current);
+    if (!deleted) return selectDiscCopy(null, current).catch(() => {
+      if (current()) discNotice = "Disc cleared for this session. Browser storage could not remember the change. A previously selected disc may reappear after reload.";
+    });
   };
-  if (live) {
-    await act(() => changeLiveDisc(async () => {
-      await emulator.remove_open_disc();
-      await clearSelection();
-    }));
-  } else {
-    debugFixture = sessionStarted = false;
-    const preference = clearSelection();
-    await act(async () => {
-      await reset({ clearMedia: true });
-      await preference;
-    }, { clearError: false });
-  }
+  // Keep the last displayed selection until the preference transaction settles.
+  if (!deleted) discClear = { generation, name: selectionNames.disc || discCandidate };
+  await act(async () => {
+    try {
+      if (live) {
+        await changeLiveDisc(async () => {
+          await emulator.remove_open_disc();
+          await clearSelection();
+        });
+      } else {
+        debugFixture = sessionStarted = false;
+        const preference = clearSelection();
+        await reset({ clearMedia: true }).finally(() => preference);
+      }
+    } finally {
+      if (discClear?.generation === generation) discClear = null;
+    }
+  }, { current, clearError: live });
 }
 
 function discSize(bytes) {
@@ -986,7 +996,8 @@ function discSize(bytes) {
 
 function updateDiscPickerSelection() {
   const name = selectionNames.disc;
-  setText("disc-picker-selection", name ? `Selected: ${name.replaceAll("\n", " · ")}` : "No disc selected.");
+  setText("disc-picker-selection", discClear?.generation === discGeneration ? "Clearing disc…" :
+    name ? `Selected: ${name.replaceAll("\n", " · ")}` : "No disc selected.");
   setText("disc-picker-notice", selectionErrors.disc || liveDiscError || discNotice);
   for (const button of $("disc-list").querySelectorAll("[data-disc-id]")) {
     const pressed = String(button.dataset.discId === discId);
