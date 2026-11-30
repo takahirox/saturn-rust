@@ -127,7 +127,7 @@ fn vertical_cell_tables_interleave_and_mosaic_disables_cell_scroll() {
 #[test]
 fn line_windows_have_inclusive_edges_vertical_bounds_inversion_and_vram_wrap() {
     let mut v = bitmap();
-    reg(&mut v, 0xD0, 2); // W0 inside
+    reg(&mut v, 0xD0, 3); // transparent outside W0
     reg(&mut v, 0xC2, 0);
     reg(&mut v, 0xC6, 1);
     long_reg(&mut v, 0xD8, 0x8003FFFE); // first line at 7FFFC; next wraps to 0
@@ -141,11 +141,45 @@ fn line_windows_have_inclusive_edges_vertical_bounds_inversion_and_vram_wrap() {
     assert_eq!(pixel(&f, 2, 0), BLUE); // inclusive end, horizontal coordinates /2
     assert_eq!(pixel(&f, 0, 1), BLUE);
     assert_eq!(pixel(&f, 1, 1), BLACK);
-    reg(&mut v, 0xD0, 3); // outside
+    reg(&mut v, 0xD0, 2); // transparent inside
     assert_eq!(pixel(&v.framebuffer().unwrap(), 0, 1), BLACK);
     word(&mut v, 0x7FFFC, 6); // reversed start/end -> empty inside
-    reg(&mut v, 0xD0, 2);
+    reg(&mut v, 0xD0, 3);
     assert_eq!(pixel(&v.framebuffer().unwrap(), 2, 0), BLACK);
+}
+#[test]
+fn transparency_windows_hide_their_enabled_area() {
+    // ST-058 §8.2: the transparency window forces its enabled area to be
+    // transparent. Area bit 0 enables the inside and 1 the outside (§8.2
+    // WCTL); a start beyond the end leaves the whole screen outside (§8.1).
+    let mut v = bitmap();
+    reg(&mut v, 0xC0, 0);
+    reg(&mut v, 0xC4, 2); // x0..1 in normal-resolution register units
+    reg(&mut v, 0xC6, 223);
+    reg(&mut v, 0xD0, 2);
+    let f = v.framebuffer().unwrap();
+    assert_eq!(pixel(&f, 0, 0), BLACK);
+    assert_eq!(pixel(&f, 1, 0), BLACK);
+    assert_eq!(pixel(&f, 2, 0), BLUE);
+    reg(&mut v, 0xD0, 3);
+    let f = v.framebuffer().unwrap();
+    assert_eq!(pixel(&f, 0, 0), RED);
+    assert_eq!(pixel(&f, 1, 0), GREEN);
+    assert_eq!(pixel(&f, 2, 0), BLACK);
+    // An empty window, as at the end of a horizontal wipe.
+    reg(&mut v, 0xC0, 0x280);
+    reg(&mut v, 0xC4, 0x27E);
+    assert_eq!(pixel(&v.framebuffer().unwrap(), 0, 0), BLACK);
+    reg(&mut v, 0xD0, 2);
+    assert_eq!(pixel(&v.framebuffer().unwrap(), 0, 0), RED);
+    // §8.2 WCTL logic bit: with no window enabled, OR leaves the whole screen
+    // outside the enabled area and AND makes all of it enabled.
+    reg(&mut v, 0xD0, 0);
+    assert_eq!(pixel(&v.framebuffer().unwrap(), 0, 0), RED);
+    reg(&mut v, 0xD0, 0x80);
+    let f = v.framebuffer().unwrap();
+    assert_eq!(pixel(&f, 0, 0), BLACK);
+    assert_eq!(pixel(&f, 2, 0), BLACK);
 }
 fn rotation() -> Vdp2 {
     let mut v = bitmap();
@@ -247,7 +281,7 @@ fn rotation_parameter_b_window_switch_and_coefficient_switch_use_independent_tab
     reg(&mut v, 0xB0, 1);
     assert_eq!(pixel(&v.framebuffer().unwrap(), 0, 0), GREEN);
     reg(&mut v, 0xB0, 3);
-    reg(&mut v, 0xD6, 2);
+    reg(&mut v, 0xD6, 3); // B outside W0
     reg(&mut v, 0xC0, 0);
     reg(&mut v, 0xC4, 0);
     reg(&mut v, 0xC6, 223);
@@ -446,7 +480,7 @@ fn rbg1_uses_parameter_b_fixed_banks_nbg0_controls_and_disables_normal_screens()
     assert_eq!(pixel(&v.framebuffer().unwrap(), 0, 0), BLUE);
     long(&mut v, 0x200C4, 8 << 16);
     assert_eq!(pixel(&v.framebuffer().unwrap(), 0, 0), GREEN);
-    reg(&mut v, 0xD0, 2); // NBG0 window controls RBG1
+    reg(&mut v, 0xD0, 3); // NBG0 window controls RBG1
     reg(&mut v, 0xC0, 0);
     reg(&mut v, 0xC4, 6);
     reg(&mut v, 0xC6, 223);

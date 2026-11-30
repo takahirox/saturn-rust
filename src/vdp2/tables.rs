@@ -136,7 +136,8 @@ mod tests {
             (0xF8, 1),
             (0x9A, 2),
             (0xA0, 2),
-            (0xD0, 2),
+            // Outside the line window is transparent.
+            (0xD0, 3),
             (0xD8, 0x8002),
             (0xDA, 0x8000),
             (0xC6, 223),

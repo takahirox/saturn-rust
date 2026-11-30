@@ -56,7 +56,7 @@ def build():
     s += line(96)+put16(0x25F80028,0x12)+put16(0x25F80014,0x4FFF) # 8-bit needs two
     s += line(112)+put16(0x25F80014,0x44FF)
     # A table write after line start must not shrink that already-read window.
-    s += line(120)+put16(0x25F800D0,2)
+    s += line(120)+put16(0x25F800D0,3)
     s += line(128)+put16(0x25E60000+128*4+2,0)+put16(0x25E60000+129*4+2,0)
     s += line(144)+put16(0x25F8000E,0x103)+put16(0x25F80020,0x1111)
     s += put16(0x25E40000,0x0800) # this line already captured coefficient 1

@@ -31,33 +31,33 @@
   },
   "gaps-cdlz.chd": {
     "logical_bytes": 186048,
-    "raw_sha1": "e1dcf6a10b29ea0149fb1535523cfb0911a7ef94",
-    "sha256": "1e47c2c586f8181313384a75cebb917131a4e9d285c2cd5009c973eac31e2f53"
+    "raw_sha1": "cbafdd771e137557689aace62176769631769793",
+    "sha256": "97572733d42b3712bab3f797ae34258148c0045c346635522e7d6c475e5ae88f"
   },
   "mixed-cdfl.chd": {
     "logical_bytes": 176256,
-    "raw_sha1": "f3a514abc3a5e50061e4e5f01bfd9016c51adfe8",
-    "sha256": "ded286efbcbb011b3d70d2c9915803e14721250641728bbe1456d0c064e17528"
+    "raw_sha1": "4cf57616885385097bc026375c20b4675ce1528d",
+    "sha256": "38e9ab9f37fa0bf010bec71393eaaf6a31f864095cc0232506b6e98f839d5cbc"
   },
   "mixed-cdlz.chd": {
     "logical_bytes": 176256,
-    "raw_sha1": "f3a514abc3a5e50061e4e5f01bfd9016c51adfe8",
-    "sha256": "1d55eda0496259e430da6932e73525571924a3ce9ce3354ef0857290ab950ddf"
+    "raw_sha1": "4cf57616885385097bc026375c20b4675ce1528d",
+    "sha256": "2b7380b62272fa87e5699ac713db444ad72d6696b501fb807b0ed51ae08047e8"
   },
   "mixed-cdzl.chd": {
     "logical_bytes": 176256,
-    "raw_sha1": "f3a514abc3a5e50061e4e5f01bfd9016c51adfe8",
-    "sha256": "14a200795039f3b25154daf3737bebd15e405de3628a751d084cadbf88ee8bac"
+    "raw_sha1": "4cf57616885385097bc026375c20b4675ce1528d",
+    "sha256": "55d413d552333d14f7b1e64b535b157d208bbd907b5a045d86b1107ad7763229"
   },
   "mixed-default.chd": {
     "logical_bytes": 176256,
-    "raw_sha1": "f3a514abc3a5e50061e4e5f01bfd9016c51adfe8",
-    "sha256": "4aedc299d6bdc7af0b626c03a56b6ddb944ac6192a493550a7b16b04ec1acc39"
+    "raw_sha1": "4cf57616885385097bc026375c20b4675ce1528d",
+    "sha256": "04086d8d92d98414a666c805db4ec90422ca1128838ce2c428893c769538c942"
   },
   "mixed-none.chd": {
     "logical_bytes": 176256,
-    "raw_sha1": "f3a514abc3a5e50061e4e5f01bfd9016c51adfe8",
-    "sha256": "8f2ba9b3463755000a98005f859c9e7b966df51c3f09e98b7396d851a316a415"
+    "raw_sha1": "4cf57616885385097bc026375c20b4675ce1528d",
+    "sha256": "1ed963804fbbe47eca072c7034e484a6cae1fdd8cee459cca99b5e4300649fe1"
   },
   "raw-cdlz.chd": {
     "logical_bytes": 88128,

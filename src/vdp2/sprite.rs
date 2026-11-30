@@ -55,7 +55,7 @@ impl Vdp2 {
         self.cram[at] & 0x80 != 0
     }
     pub(super) fn sprite(&self, sprites: &Vdp1, x: usize, y: usize) -> Sprite {
-        if !self.window(self.word(0xD4) >> 8, x, y, false) {
+        if self.window(self.word(0xD4) >> 8, x, y, false) {
             return Sprite::default();
         }
         let data = self.sprite_data(sprites, x, y);

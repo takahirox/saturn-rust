@@ -635,7 +635,7 @@ in bus.rs (1/3/8/17/32-clock chunks, reset, source 13 and DMA trigger 6).
 | NBG1–3 bitmap/layer control, [VDP2] §§4–6 | NBG1 bitmap composition, formats applicable to NBG1, scroll/zoom/priority | VIDEO | — | Complete layer restrictions and guest format corpus; NBG2/3 tile layers now exercised by TILE | Pending |
 | Rotation backgrounds, [VDP2] §6.1 p.147, §6.3 figs.6.2–6.4, §6.4 fig.6.7 | RBG0 fixed-point A/B matrices, viewpoint/center/Z/translation/scales, 16-plane tile or bitmap, four screen-over modes, 16/32-bit coefficient modes in VRAM or upper CRAM, coefficient line-color data, per-dot/line indexing, transparency and parameter/window switching; RBG1 parameter B/cells/B0 characters/B1 names, NBG0 effects controls | EFFECTS, R1, LINE | EFFECTS + R1 + LINE (matrix/coefficient/color mutations and Canvas) | RSCG below implements A/B start reloads; complete RBG1 boundaries and cycle/bank arbitration remain required | Pending |
 | Line/vertical-cell scroll, [VDP2] §5.3 figs.5.4–5.8 | Packed enabled X/Y/zoom fields, relative offsets and held line intervals, fractional coordinates, independent NBG0/1, interleaved vertical cell tables and mosaic precedence | EFFECTS | EFFECTS (line X) | Raster-time table reads, cycle/bandwidth arbitration and full guest field/interval corpus remain | Pending |
-| Windows/line windows, [VDP2] §8.1 figs.8.2–8.4 | W0/W1 rectangle or VRAM line tables and SD-bit sprite windows, inside/outside, inclusive edges, empty/inverted ranges, AND/OR on normal/rotation/sprite/color calculation; rotation-parameter windows | VIDEO, EFFECTS, SPRX | EFFECTS, SPRX (Wasm/Canvas and changed guest controls) | Full raster-window update timing and complete independent guest corpus remain | Pending |
+| Windows/line windows, [VDP2] §§8.1–8.2 figs.8.2–8.4, 8.7 | W0/W1 rectangle or VRAM line tables and SD-bit sprite windows; the enabled area is transparent, uncalculated or parameter B (see [transparency window area](#vdp2-transparency-window-enabled-area-2026-11-30)), inside/outside, inclusive edges, empty/inverted ranges, AND/OR on normal/rotation/sprite/color calculation; rotation-parameter windows | VIDEO, EFFECTS, SPRX | EFFECTS, SPRX (Wasm/Canvas and changed guest controls) | Full raster-window update timing and complete independent guest corpus remain | Pending |
 | Mosaic, [VDP2] §4.11 pp.117–119, fig.4.19; later Sega §§2.2/4.11 | NBG0–3 upper-left grouping before scroll/zoom; selected double-density pictures use field-line source rows; RBG0 A/B and RBG1 retain horizontal-only processing and independent density/parameter progressions; NBG0/1 cell-scroll exclusion | [MOSAIC vectors](../src/vdp2/mosaic_tests.rs), [retention](../src/vdp2/rotation.rs), [original guests](../tests/mosaic.rs) | [MOSAIC](../scripts/mosaic.mjs), literal framebuffer/Canvas across both fields and controls | Half-line, physical acquisition strobes and active-line switching phases remain unspecified by this increment | Implemented functional coordinate contract; timing pending |
 | Priority/composition, [VDP2] §§9–11 | Four normal backgrounds, RBG0/RBG1 and VDP1; all sixteen palette sprite types (including shared bits) and mixed RGB; priority-0 disable/ties; SFPRMD character/dot priority from names, supplement or bitmap flags and SFCODE/SFSEL | VIDEO, PRISM, SPRX, SPECIAL | PRISM, SPRX, SPECIAL (guest flag/code mutations and Canvas) | Full display/layer/raster restrictions and complete special-priority boundary corpus | Pending |
 | Color calculation/offset/shadow, [VDP2] §§11–14 | Top/second-image ratio selection, gradation horizontal filtering and priority, additive and three/four-image extended blending; SFCCMD character/dot/palette-MSB conditions; signed offsets, normal/MSB/transparent shadows after blend/offset | VIDEO, SPRX, LINE, SPECIAL, GRAD | SPRX, PRISM, LINE, SPECIAL, GRAD | Gradation border/timing conformance, full guest format/extended-composition corpus and raster timing remain | Pending |
@@ -4376,3 +4376,32 @@ black fields in relaxed or exact scheduling, and the Machi FMV end, select-scree
 fades and Keima scene show no garbled, flashing or dropped fields.
 These are reference-emulator calibrations, not physical measurements. The
 remaining VDP1, SCU, VDP2 and Issue #17 criteria are unchanged.
+
+## VDP2 transparency window enabled area (2026-11-30)
+
+Related to #17. In Machi (Ryuji's route), a horizontal wipe from a still to the
+next scene showed the two pictures on the wrong sides and ended with a black
+field. The game moves W0's start X each field. NBG0, the old picture, uses the
+outside of W0 as its enabled area, and NBG1, the new picture, uses the inside.
+
+ST-058 §8.2 says a transparency window forces its enabled area to be
+transparent. A color calculation window performs no calculation there, and a
+rotation parameter window displays parameter B there. The WCTL area bits pick
+the inside (0) or outside (1) of each window. With no window enabled, the logic
+bit makes the whole screen disabled (OR) or enabled (AND). The core treated the
+enabled area as the displayed area, which inverted all four uses. Mednafen
+clears pixels in the enabled area, and an instrumented Beetle Saturn run of the
+same scene received the same VDP2 register writes as this core.
+
+| Behavior | Previous model | Implementation | Evidence |
+| --- | --- | --- | --- |
+| Transparency, color calculation and rotation parameter windows | The enabled area was displayed, calculated, or used parameter A; with no window enabled the whole screen was disabled for either logic bit | [`Vdp2::window`](../src/vdp2.rs) returns whether a dot is in the enabled area. Normal, rotation and sprite layers are transparent there, color calculation is skipped there, and rotation parameter mode 3 selects B there. AND with no window enabled makes the whole screen enabled | `transparency_windows_hide_their_enabled_area` covers the inside and outside areas, an empty start-beyond-end window, and both logic bits with no window. It fails on the previous model |
+
+Existing vectors and original guests keep their authored pixels. Their WCTL
+values now select the complementary area, and the logic bit flips where two
+windows combine. The changed guests are the effects (also embedded in the
+hardware-lab disc and CHD set), RBG1, sprite-effects, tiles and VDP2-fetch
+builders. Locally (private BIOS and media are not published), the Machi wipe
+now matches the reference within the noise of static fields. Elsewhere on that
+route, and for the BIOS animation, select-screen fades and Keima scene, fields
+are unchanged. The remaining VDP2 and Issue #17 criteria are unchanged.

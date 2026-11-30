@@ -119,7 +119,7 @@ fn sprite_link_quantizes_before_dot_accumulation_and_applies_shared_window_coord
     reg(&mut v, 0x20, 0x101);
     reg(&mut v, 0x28, 0x32);
     reg(&mut v, 0xF8, 3);
-    reg(&mut v, 0xD0, 0x20);
+    reg(&mut v, 0xD0, 0x30);
     v.vram[..2].copy_from_slice(&0x83E0_u16.to_be_bytes());
     assert_eq!(pixel(&s, &v, 0, 0), GREEN);
     table(&mut v, 0, 2 << 16);

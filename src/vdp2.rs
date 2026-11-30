@@ -525,15 +525,19 @@ impl Vdp2 {
         }
         rgb
     }
+    /// Whether `(x, y)` lies in the window enabled area selected by one WCTL
+    /// byte. ST-058 §8.2: a transparency window makes its enabled area
+    /// transparent, a color calculation window suppresses calculation there,
+    /// and a rotation parameter window selects parameter B there. Each area
+    /// bit picks the inside (0) or outside (1) of its window; with no window
+    /// enabled, the whole screen is disabled under OR and enabled under AND.
     fn window(&self, control: u16, x: usize, y: usize, sprite: bool) -> bool {
-        let mut any = false;
         let and = control & 0x80 != 0;
         let mut result = and;
         for i in 0..2 {
             if control & (2 << (i * 2)) == 0 {
                 continue;
             }
-            any = true;
             let base = 0xC0 + i * 8;
             let (left, right) = if self.word(0xD8 + i * 4) & 0x8000 != 0 {
                 self.window_data(i, y)
@@ -554,23 +558,22 @@ impl Vdp2 {
                 && window_x <= usize::from((right & mask) >> shift)
                 && y >= usize::from(self.word(base + 2))
                 && y <= usize::from(self.word(base + 6));
-            let valid = inside != (control & (1 << (i * 2)) != 0);
+            let enabled = inside != (control & (1 << (i * 2)) != 0);
             if and {
-                result &= valid;
+                result &= enabled;
             } else {
-                result |= valid;
+                result |= enabled;
             }
         }
         if control & 0x20 != 0 {
-            any = true;
-            let valid = sprite != (control & 0x10 != 0);
+            let enabled = sprite != (control & 0x10 != 0);
             if and {
-                result &= valid;
+                result &= enabled;
             } else {
-                result |= valid;
+                result |= enabled;
             }
         }
-        !any || result
+        result
     }
     fn character_control(&self, layer: usize) -> (u16, u16) {
         if layer < 2 {
@@ -751,7 +754,7 @@ impl Vdp2 {
         if self.word(0x20) & 0x20 != 0
             || self.word(0x20) & (1 << layer) == 0
             || !self.normal_layer_available(layer)
-            || !self.window(
+            || self.window(
                 self.word(0xD0 + (layer / 2) * 2) >> ((layer & 1) * 8),
                 x,
                 y,
@@ -1165,7 +1168,7 @@ impl Vdp2 {
                         ..Layer::default()
                     };
                 }
-                if top.calculate && self.window(self.word(0xD6) >> 8, x, y, sprite_window) {
+                if top.calculate && !self.window(self.word(0xD6) >> 8, x, y, sprite_window) {
                     if gradation.is_none() && self.word(0xEC) & 0x400 != 0 {
                         second.rgb = self.extended_color(second, third, fourth, inserted);
                     }

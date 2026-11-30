@@ -484,7 +484,7 @@ fn vdp2_two_bitmaps_windows_priorities_blending_and_vdp1_composition() {
     assert_eq!(rgb(&v, 0, 0), [127, 0, 127]); // second screen's offset does not apply
     v.write16(VDP2 + 0x110, 0).unwrap();
     // Normal windows use half-resolution horizontal register units.
-    for (o, n) in [(0xD0, 0x200), (0xC0, 2), (0xC4, 4), (0xC2, 0), (0xC6, 0)] {
+    for (o, n) in [(0xD0, 0x300), (0xC0, 2), (0xC4, 4), (0xC2, 0), (0xC6, 0)] {
         v.write16(VDP2 + o, n).unwrap();
     }
     assert_eq!(rgb(&v, 0, 0), [255, 0, 0]);
@@ -603,21 +603,21 @@ fn sprite_window_masks_normal_layers_and_combines_with_rectangles() {
         v.vram[x * 2..x * 2 + 2].copy_from_slice(&0x801Fu16.to_be_bytes());
     }
     v.write16(VDP2 + 0xE0, 0x13).unwrap(); // type3 SD becomes window
-    v.write16(VDP2 + 0xD0, 0x20).unwrap(); // inside sprite window
+    v.write16(VDP2 + 0xD0, 0x30).unwrap(); // transparent outside the sprite window
     let s = scanout(3, &[0x8000, 0, 0x8000, 0]);
     let f = v.composite(&s).unwrap();
     assert_eq!(
         &f[..16],
         &[255, 0, 0, 255, 0, 0, 0, 255, 255, 0, 0, 255, 0, 0, 0, 255]
     );
-    v.write16(VDP2 + 0xD0, 0x30).unwrap(); // outside
+    v.write16(VDP2 + 0xD0, 0x20).unwrap(); // transparent inside
     assert_eq!(
         &v.composite(&s).unwrap()[..8],
         &[0, 0, 0, 255, 255, 0, 0, 255]
     );
-    for (off, value) in [(0xC0, 0), (0xC4, 2), (0xC2, 0), (0xC6, 0), (0xD0, 0xA2)] {
+    for (off, value) in [(0xC0, 0), (0xC4, 2), (0xC2, 0), (0xC6, 0), (0xD0, 0x33)] {
         v.write16(VDP2 + off, value).unwrap();
-    } // inside rectangle AND inside sprite window
+    } // transparent outside the rectangle OR outside the sprite window
     assert_eq!(
         &v.composite(&s).unwrap()[..16],
         &[255, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255, 0, 0, 0, 255]

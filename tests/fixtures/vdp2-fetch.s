@@ -222,7 +222,7 @@ mov.w @r1,r0
 cmp/hs r3,r0
 bf line_120
 load 0x25f800d0,r1
-load 0x2,r0
+load 0x3,r0
 mov.w r0,@r1
 load 128,r3
 line_128:

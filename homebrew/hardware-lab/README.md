@@ -85,7 +85,7 @@ including both line-window edges, in native execution, Wasm and Canvas. Separate
 matrix-translation and line-window-start mutations in the actual disc change
 independently expected pixels; complete diagnostic records and video are checked
 again after Start restart. Current data-disc SHA-256:
-`be56d5f4caebcf0e36b807b7a9e55bf3b74c0f6f2b98fe528b10f5599b34a2fd`.
+`88cef498f85ac02722aea4c70b19488ee2be0db8aa45a4e647659cb800d72d1b`.
 
 The effects program reads MIXS0 at DSP instruction 24, after slot 0's OP4
 interpolation and both OP5/OP6 level intervals finish (ST-077 Figures
