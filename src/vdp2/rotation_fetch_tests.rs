@@ -654,7 +654,8 @@ fn high_resolution_parameter_and_layer_windows_can_split_an_output_pair() {
     for (at, value) in [
         (0, 0x8002),
         (0xB0, 3),
-        (0xD6, 2),
+        // Outside W0 is the enabled area: parameter B from output3 onward.
+        (0xD6, 3),
         (0xC0, 0),
         (0xC4, 2),
         (0xC6, 223),
@@ -677,7 +678,7 @@ fn high_resolution_parameter_and_layer_windows_can_split_an_output_pair() {
     // A new field discards the previous acquisitions. The layer window itself
     // also ends at output2, independently of the paired image coordinate.
     v.scan_x = 0;
-    v.write16(VDP2 + 0xD4, 2).unwrap();
+    v.write16(VDP2 + 0xD4, 3).unwrap();
     for x in 0..8 {
         v.acquire_rotation_display(&Vdp1::default(), 1, 0, x as u32 * 2, x);
     }

@@ -84,7 +84,7 @@ load 0x25f800c6,r1
 load 0x7,r0
 mov.w r0,@r1
 load 0x25f800d2,r1
-load 0x200,r0
+load 0x300,r0
 mov.w r0,@r1
 load 0x25e10000,r1
 load 0x100,r0

@@ -56,7 +56,7 @@ fn line_insertion_is_below_only_the_enabled_top_and_obeys_color_window_and_offse
     reg(&mut v, 0xEC, 0); // Line is never a separately visible screen.
     assert_eq!(pixel(&v.framebuffer().unwrap(), 0, 0), [255, 0, 0, 255]);
     reg(&mut v, 0xEC, 1);
-    reg(&mut v, 0xD6, 0x300); // Calculation outside rectangle, (0,0) is inside.
+    reg(&mut v, 0xD6, 0x200); // No calculation inside the rectangle, which holds (0,0).
     assert_eq!(pixel(&v.framebuffer().unwrap(), 0, 0), [255, 0, 0, 255]);
     reg(&mut v, 0xD6, 0);
     reg(&mut v, 0x110, 1);
@@ -272,7 +272,7 @@ fn coefficient_line_color_uses_high_seven_bits_and_modes_select_the_documented_p
     long(&mut v, 0x8000, 0x81010000); // A transparent selects B, line still A.
     assert_eq!(pixel(&v.framebuffer().unwrap(), 0, 0), [127, 0, 127, 255]);
     reg(&mut v, 0xB0, 3);
-    reg(&mut v, 0xD6, 3); // Outside W0 selects B, whose line data must be used.
+    reg(&mut v, 0xD6, 2); // Inside W0 selects B, whose line data must be used.
     assert_eq!(pixel(&v.framebuffer().unwrap(), 0, 0), [127, 127, 0, 255]);
     reg(&mut v, 0xB4, 0x1300); // B short ignores line enable.
     word(&mut v, 0x24000, 0x400);

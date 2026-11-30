@@ -66,10 +66,10 @@ load 0x25f800ce,r1
 load 0x7,r0
 mov.w r0,@r1
 load 0x25f800d0,r1
-load 0x2,r0
+load 0x3,r0
 mov.w r0,@r1
 load 0x25f800d4,r1
-load 0x8,r0
+load 0xc,r0
 mov.w r0,@r1
 load 0x25f800ac,r1
 load 0x3,r0

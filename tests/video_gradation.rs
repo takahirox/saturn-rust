@@ -189,7 +189,7 @@ fn hidden_source_history_is_sampled_and_third_image_never_replaces_second() {
     reg(&mut v, 0xC0, 16);
     reg(&mut v, 0xC4, 16);
     reg(&mut v, 0xC6, 1);
-    reg(&mut v, 0xD6, 0x0200);
+    reg(&mut v, 0xD6, 0x0300);
     assert_eq!(pixel(&v.framebuffer().unwrap(), 3, 0), [255, 255, 255, 255]);
 }
 

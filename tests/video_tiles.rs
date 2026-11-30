@@ -183,7 +183,7 @@ fn tile_layers_participate_in_window_priority_and_color_calculation() {
     reg(&mut v, 0xC2, 0);
     reg(&mut v, 0xC4, 6);
     reg(&mut v, 0xC6, 7);
-    reg(&mut v, 0xD2, 2); // NBG2 only inside window0 (x0..3)
+    reg(&mut v, 0xD2, 3); // NBG2 only inside window0 (x0..3)
     reg(&mut v, 0xEC, 4);
     reg(&mut v, 0x10A, 15);
     let f = v.framebuffer().unwrap();

@@ -30,7 +30,7 @@ load 0x25f800fc,r1
 load 0x4,r0
 mov.w r0,@r1
 load 0x25f800d0,r1
-load 0x2,r0
+load 0x3,r0
 mov.w r0,@r1
 load 0x25f800c0,r1
 load 0x0,r0

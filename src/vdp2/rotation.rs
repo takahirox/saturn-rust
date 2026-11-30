@@ -506,7 +506,7 @@ impl Vdp2 {
         let id = if rbg1 { 0 } else { 4 };
         if self.word(0) & 4 != 0
             || self.word(0x20) & if rbg1 { 0x20 } else { 0x10 } == 0
-            || !self.window(
+            || self.window(
                 self.word(if rbg1 { 0xD0 } else { 0xD4 }),
                 x,
                 y,
@@ -560,7 +560,7 @@ impl Vdp2 {
                 0 => 0,
                 1 => 1,
                 2 => usize::from(ca.is_some_and(|c| c.transparent)),
-                _ => usize::from(!self.window(self.word(0xD6), x, y, sprite_window)),
+                _ => usize::from(self.window(self.word(0xD6), x, y, sprite_window)),
             }
         };
         let coefficient = if parameter == 0 {
