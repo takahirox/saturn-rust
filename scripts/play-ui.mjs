@@ -280,7 +280,7 @@ export async function playUi(browser, url) {
     assert(await page.locator("#play").isDisabled());
     await page.locator("#reset").evaluate(button => button.click());
     assert(await page.locator("#play").isDisabled());
-    await page.locator("#bios").setInputFiles([]);
+    await page.locator("#bios-clear").click();
     await page.locator("#bios").setInputFiles(firmware);
     assert(await page.locator("#play").isDisabled());
     await page.locator("#disc").setInputFiles([]);
@@ -295,7 +295,7 @@ export async function playUi(browser, url) {
     const mounted = await page.locator("#disc-selection").textContent();
     assert.equal(await page.locator("#disc-state").textContent(), "Loaded locally");
     for (let attempt = 0; attempt < 2; attempt++) {
-      await page.locator("#bios").setInputFiles([]);
+      await page.locator("#bios-clear").click();
       await failed("Saturn");
       assert(await page.locator("#play").isDisabled());
       assert.equal(await page.locator("#disc-selection").textContent(), mounted);
@@ -304,7 +304,7 @@ export async function playUi(browser, url) {
       assert.equal(await page.locator("#error").textContent(), "");
       assert.equal(await page.locator("#disc-selection").textContent(), mounted);
     }
-    await page.locator("#bios").setInputFiles([]);
+    await page.locator("#bios-clear").click();
     await drop(files.slice(0,2));
     await failed("Missing CUE file reference");
     assert(await page.locator("#play").isDisabled());
@@ -339,7 +339,7 @@ export async function playUi(browser, url) {
     assert.deepEqual(await state(), booted, "Returning after Reset leaves the new boot paused");
     await play.click();
     await setPageHidden(page, true);
-    await page.locator("#bios").setInputFiles([]);
+    await page.locator("#bios-clear").click();
     await ready();
     await setPageHidden(page, false);
     assert.equal(await play.textContent(), "Play");
@@ -381,7 +381,7 @@ export async function playUi(browser, url) {
     assert(await page.locator("#play").isDisabled());
     await page.locator("#bios").setInputFiles(firmware);
     await ready();
-    await page.locator("#bios").setInputFiles([]);
+    await page.locator("#bios-clear").click();
     await ready();
     // Issue #99: the unchanged MIT Hardware Lab CUE references lower-case
     // names. The picker and drop must both boot the original bytes under
@@ -653,9 +653,12 @@ async function automaticBootSelections(page, firmware, iso) {
     await ready();
     await input("play").click();
     await page.waitForFunction(() => document.getElementById("play").textContent === "Pause");
-    // Selection changes stop an active guest and never resume playback.
+    // A pending replacement blocks Play. Clearing it stops the old BIOS
+    // session and does not start the accepted disc.
     await input("bios").setInputFiles({...firmware,name:"pending-active.bin"});
-    await blocked();
+    assert(await input("play").isDisabled());
+    assert(await input("restart").isDisabled());
+    assert(await input("step").isDisabled());
     await input("bios-clear").click();
     await ready();
     const hle = await snapshot();
@@ -682,7 +685,10 @@ async function automaticBootSelections(page, firmware, iso) {
     assert.equal((await snapshot()).pc, 0x06000000);
     await input("view-play").click();
     assert(await input("play").isDisabled());
-    await input("bios").setInputFiles([]); // Return to empty ordinary Play.
+    await input("bios").setInputFiles(firmware);
+    await ready();
+    await input("bios-clear").click();
+    await waitForActions(page);
     await blocked();
     assert.equal(await input("disc-selection").textContent(), "No disc selected.");
   } finally { await page.evaluate(() => window.restoreSelectionReads()); }
@@ -981,7 +987,7 @@ async function playerLayouts(browser, desktop, url) {
     assert.deepEqual(await mobile.evaluate(async () => ({
       local: localStorage.length, session: sessionStorage.length, databases: await indexedDB.databases(),
       caches: await caches.keys(), cookies: document.cookie,
-    })), { local: 0, session: 0, databases: [{ name: "saturn-rust-console", version: 1 }], caches: [], cookies: "" });
+    })), { local: 0, session: 0, databases: [{ name: "saturn-rust-bios", version: 1 }, { name: "saturn-rust-console", version: 1 }], caches: [], cookies: "" });
 
     await mobile.setViewportSize({ width: 844, height: 390 });
     await enterFullscreen(mobile);

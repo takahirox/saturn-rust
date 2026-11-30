@@ -7,10 +7,12 @@ insert an authorized local disc or BIOS, then select **Play**.
 - **Disc** accepts a supported self-contained CHD v5 CD-ROM, a cooked ISO, or
   a CUE and all referenced BINARY tracks. Use **Insert disc** or drop the files
   onto the Disc slot.
-- **BIOS** accepts a raw 512 KiB file. An accepted BIOS takes precedence and can
-  boot with or without a disc. With a disc alone, the player uses BIOS-less HLE.
-  Pending or rejected BIOS selections block Play. Replace or clear the BIOS to
-  recover. Changing the BIOS stops playback.
+- **BIOS → Insert/Change** opens **My BIOS files**. Open an authorized raw
+  512 KiB file or choose a saved copy. The player restores the last saved
+  selection and waits for **Play**. A BIOS can boot with or without a disc.
+  Pending or rejected BIOS selections block Play. Replace or clear the BIOS
+  to recover. **Clear** keeps the library and returns to BIOS-less HLE with
+  a disc. Changing firmware stops playback.
 - During a BIOS session, choose **Open cover**, insert or drop a disc, or
   **Remove** the current one, then choose **Close cover**. The running guest
   detects the change and decides what to do next. A paused session stays
@@ -102,9 +104,12 @@ or bus behavior. BIOS mode never silently changes into HLE.
 The browser stores internal backup memory (32 KiB), Power Memory saves (512 KiB),
 the SMPC clock and settings in one IndexedDB database per origin. Games and
 boot modes share the same console. The cartridge preference is stored
-separately. BIOS, disc images, ROMs, traces, save states and expansion RAM stay
-in session memory. The player fetches its public runtime assets and has no
-uploads, network sync or analytics. Use media you are authorized to use.
+separately. A separate IndexedDB library keeps BIOS copies and the selected
+BIOS for this browser and origin. Removing a copy leaves the original file and
+console saves intact. Browser storage can be cleared or unavailable, so keep
+your original BIOS files. Disc images, other ROMs, traces, save states and
+expansion RAM stay in session memory. The player fetches its public runtime
+assets and has no uploads, firmware downloads, network sync or analytics.
 
 **Advanced → Save management** exports and imports complete packed raw images.
 Export a copy before replacing or clearing either device. The cartridge's saves

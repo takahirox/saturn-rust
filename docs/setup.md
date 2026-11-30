@@ -159,13 +159,15 @@ wide desktop layouts and follow the display and toolbar on narrow screens.
   a 1 MiB CUE). A lone raw BIN requires its CUE. A CUE can explicitly reference
   an optional SRW1 diagnostic companion. Large images need browser memory for
   local input and the retained Wasm medium. See [media formats](media.md).
-- **Insert BIOS** accepts a local raw 524288-byte file. A valid selection uses
-  your firmware with or without a disc. Size validation alone cannot establish
-  authenticity or region. With a disc alone, BIOS-less HLE boots
-  the first data track’s Saturn IP / ISO9660 executable. Pending, cancelled or
-  rejected BIOS selections block Play and Reset until you change or clear them.
-  Clear BIOS to return to HLE while retaining accepted disc media. Replacing or
-  clearing the disc preserves the firmware selection. Media changes stop play.
+- **Insert/Change BIOS** opens **My BIOS files**. Choose a saved copy or use
+  **Open local BIOS…** for an authorized raw 524288-byte file. The player
+  restores the last saved selection and waits for Play. A BIOS takes precedence
+  and can boot with or without a disc. The size check cannot verify authenticity,
+  region or compatibility. Pending and rejected BIOS selections block Play. If
+  a saved BIOS cannot be read, reopen the original, choose another saved copy
+  or use **Clear**. Clearing keeps the library and returns to BIOS-less HLE
+  with the accepted disc. Removing the selected copy also clears the selection.
+  Replacing or clearing the disc preserves the firmware selection.
 - **Play** enables after the current selection validates. The same action
   becomes **Pause** while playing and **Resume** after pausing. Toolbar **Reset**
   cold-boots accepted media and resumes an existing session when the advanced
@@ -239,13 +241,17 @@ memory until reload while preserving the stored records. Changing browsers,
 private browsing, eviction and clearing site data can affect availability. A
 process kill can interrupt the last write.
 
-The site stores only battery-backed save/clock data and related player
-preferences locally. BIOS, game ROMs, disc images, traces, expansion RAM and save
-states are excluded. The player fetches public static runtime assets and has no
-upload, network sync, analytics, CDN or automatic BIOS/game downloads. Local
-media work offline after the runtime loads. This is not a secure memory-erasure
-guarantee. Licensed sample discs in the static tree are available for explicit
-use and fixture reproduction.
+The BIOS library stores firmware bytes, filenames and the last selection in a
+separate IndexedDB database scoped to this browser and origin. Removing a copy
+leaves the original file and console data intact. Browser storage can be cleared
+or unavailable. Keep the original files. If a valid BIOS cannot be saved, the
+player reports that it is available for the current session only.
+
+Disc images, other ROMs, traces, expansion RAM and save states stay in session
+memory. The player fetches public static runtime assets and has no upload,
+network sync, analytics, CDN or automatic BIOS/game downloads. Local media work
+offline after the runtime loads. Licensed sample discs in the static tree are
+available for explicit use and fixture reproduction.
 
 ## Automated browser smoke test
 
@@ -268,9 +274,12 @@ assets, HTML/CSS/JS/Wasm responses and MIME types, stylesheet loading and Wasm
 initialization. It checks fixture results, controls, invalid run counts,
 missing/invalid BIOS, synthetic reset vectors, visible execution faults,
 reset/mode transitions, offline execution and the absence of requests carrying
-BIOS/disc data. It boots the actual ISO through Wasm, drives two distinct
-keyboard sequences, verifies guest-written position/score/completion/update
-counters and Canvas pixel differences, completes and restarts, rejects malformed
+BIOS/disc data. The `biosLibrary` group checks keyboard and mobile picker
+behavior, deduplication, guest execution after BIOS restore, clear and removal,
+and recovery from missing data and failed writes. The shared trace boots an ISO
+through Wasm, drives two distinct keyboard sequences, verifies guest-written
+position/score/completion/update counters and Canvas pixel differences,
+completes and restarts, rejects malformed
 local discs, checks overlapping-file, cancellation and replacement races, and
 loads a local ISO offline. It uses
 only original licensed guest content and no Sega firmware. It also checks the
@@ -314,11 +323,10 @@ key, no fallback keys, and the existing build always verifies CLI version
 checked SHA-256; the build always verifies optimizer version 127 and runs `-O4`.
 The browser tests and Pages publication consume that same optimized artifact.
 A cold cache performs the original locked install. Two `browser` matrix jobs
-download that same artifact:
-`shared` runs the original dependent UI trace (30 groups), then the independent
-`hardwareBoundaries` module (31 groups total). `scenarios` runs the other 43
-modules, including `cdRuntime` and `externalDiscovery`. Every independent module receives a fresh browser context,
-one at a time. Both jobs use Chromium and all the original assertions. Runner regression tests execute once in `shared`.
+download that same artifact. `shared` runs the dependent UI trace and two
+independent modules (32 groups total). `scenarios` runs the other 45 modules,
+including `biosLibrary`. Every independent module receives a fresh browser
+context. Both jobs use Chromium. Runner regression tests execute once in `shared`.
 The retained `build` status depends on native, Wasm and **both** browser jobs.
 Its always-run first step explicitly fails on any failed, skipped or cancelled
 dependency, so a skipped aggregate cannot appear as a green required check.
@@ -328,7 +336,7 @@ On main pushes only, `site` waits for all those jobs and uploads that same
 artifact; `deploy` still checks current main. PRs cannot publish. Main runs are
 serialized and superseded PR validation can be canceled.
 
-The direct `npm run test:browser` command runs **all 76 registered groups** with
+The direct `npm run test:browser` command runs **all 77 registered groups** with
 at most two independent Node/Chromium process trees. Each owns its loopback
 server, browser contexts, media and console storage. The scenario shard creates a fresh
 context for each module and closes it before the next; the shared UI trace
@@ -358,9 +366,9 @@ python3 scripts/ci-time.py native-tests cargo test --locked
 
 `BROWSER_TRANSPORT=compact` remains the default lossless numeric-array transport.
 Neither mode changes emulation, guest clocks, operands, expected pixels/PCM or
-fixture data. `scripts/browser-groups.json` is the unchanged original inventory;
-`scripts/browser-shards.json` maps every original group to exactly one shard.
-Unknown selections fail. Single-group selection is available for the 44
+fixture data. `scripts/browser-groups.json` is the required group inventory and
+`scripts/browser-shards.json` maps each group to one shard.
+Unknown selections fail. Single-group selection is available for the 47
 independent modules; dependent UI groups deliberately stay in `shared`.
 
 Timings are always printed, including on failure. `BROWSER_GROUP_START` identifies

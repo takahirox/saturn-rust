@@ -22,6 +22,7 @@ import { scuFringe } from "./scu-fringe.mjs";
 import { dmacBus } from "./dmac-bus.mjs";
 import { sh2Store } from "./sh2-store.mjs";
 import { playUi } from "./play-ui.mjs";
+import { biosLibrary } from "./bios-library.mjs";
 import { crtDisplay } from "./crt-display.mjs";
 import { consoleSaves } from "./console-saves.mjs";
 import { chd } from "./chd.mjs";
@@ -70,7 +71,7 @@ const assert = timings.instrumentAssertions(nodeAssert);
 
 setup("assets");
 // Fail before upload if web/ includes anything beyond the public runtime assets.
-const assets = ["console-saves.js", "worker-emulator.js", "playback-client.js", "playback-worker.js", "sound-client.js", "sound-worker.js", "audio.js", "audio-worklet.js", "video-render-client.js", "video-worker.js", "app.js", "crt-display.js", "index.html", "pkg/saturn_rust.js", "pkg/saturn_rust_bg.wasm", "pkg/saturn_rust_compatible_bg.wasm", "style.css", "star-collector.iso", "star-collector-LICENSE.txt", "prism-courier.iso", "prism-courier-LICENSE.txt", "hardware-lab.iso", "hardware-lab-audio.bin", "hardware-lab.cue", "hardware-lab-LICENSE.txt"];
+const assets = ["bios-library.js", "console-saves.js", "worker-emulator.js", "playback-client.js", "playback-worker.js", "sound-client.js", "sound-worker.js", "audio.js", "audio-worklet.js", "video-render-client.js", "video-worker.js", "app.js", "crt-display.js", "index.html", "pkg/saturn_rust.js", "pkg/saturn_rust_bg.wasm", "pkg/saturn_rust_compatible_bg.wasm", "style.css", "star-collector.iso", "star-collector-LICENSE.txt", "prism-courier.iso", "prism-courier-LICENSE.txt", "hardware-lab.iso", "hardware-lab-audio.bin", "hardware-lab.cue", "hardware-lab-LICENSE.txt"];
 assert.deepEqual((await readdir("web", { recursive: true })).sort(), [...assets, "pkg"].sort());
 assert((await lstat("web/pkg")).isDirectory());
 for (const asset of assets) {
@@ -185,6 +186,10 @@ try {
           await consoleSaves(browser, address + prefix);
           return;
         }
+        if (name === "biosLibrary") {
+          await biosLibrary(browser, address + prefix);
+          return;
+        }
         if (name === "largeMedia") {
           await largeMedia(browser, address + prefix);
           return;
@@ -222,6 +227,12 @@ try {
   const value = (id) => page.locator(`#${id}`).textContent();
   const showView = (name) => page.locator(`#view-${name}`).click();
   const settings = page.locator("#settings > summary");
+  const coldBootBios = async (name, buffer) => {
+    if (buffer) await page.locator("#bios").setInputFiles({ name, mimeType: "application/octet-stream", buffer });
+    else await page.locator("#reset").click();
+    await page.waitForFunction(() => !document.getElementById("play").disabled &&
+      document.getElementById("status").textContent.startsWith("Resetting"));
+  };
   const machine = () => page.evaluate(async () => {
     const { emulator } = await import("./app.js");
     return { registers: Array.from((await emulator.registers())), special: Array.from((await emulator.special_registers())),
@@ -1746,8 +1757,7 @@ try {
     const payload=reset<2?0x1357:0x2468;
     driveRom.writeUInt16BE(payload,0x100);
     if (reset===2) previousDrive=undefined;
-    await page.locator("#bios").setInputFiles({name:"original-cd-drive.bin",mimeType:"application/octet-stream",buffer:driveRom});
-    await page.waitForFunction(() => document.getElementById("status").textContent.startsWith("Resetting"));
+    await coldBootBios("original-cd-drive.bin", reset % 2 === 0 ? driveRom : undefined);
     const result=await page.evaluate(async payload=>{
       const {emulator}=await import("./app.js");
       const disc=new Uint8Array(2048*100);
@@ -1956,8 +1966,7 @@ try {
     words.forEach((w,i)=>spriteEffectsRom.writeUInt16BE(w,at+i*2));
   }
   const spriteEffectPixels=async(rom)=>{
-    await page.locator("#bios").setInputFiles({name:"original-sprite-effects.bin",mimeType:"application/octet-stream",buffer:rom});
-    await page.waitForFunction(() => document.getElementById("status").textContent.startsWith("Resetting"));
+    await coldBootBios("original-sprite-effects.bin", rom);
     return page.evaluate(async()=>{
       const {emulator,advanceFrame}=await import("./app.js");
       (await emulator.run_steps(3000)); (await advanceFrame()); (await advanceFrame());
@@ -1969,7 +1978,7 @@ try {
   const spriteGolden=[255,0,0,255, 0,127,127,255, 0,0,127,255, 127,127,0,255,
     0,0,255,255, 255,0,0,255, 127,0,0,255, 0,0,255,255];
   for (let reset=0;reset<2;reset++) {
-    const result=await spriteEffectPixels(spriteEffectsRom);
+    const result=await spriteEffectPixels(reset === 0 ? spriteEffectsRom : undefined);
     assert.equal(result.done,0x600D);
     assert.deepEqual(result.wasm,spriteGolden);
     assert.deepEqual(result.canvas,spriteGolden);
@@ -2085,8 +2094,7 @@ try {
     }
     let previous;
     for(let repetition=0;repetition<2;repetition++) {
-      await page.locator("#bios").setInputFiles({name:"original-line-color.bin",mimeType:"application/octet-stream",buffer:image});
-      await page.waitForFunction(() => document.getElementById("status").textContent.startsWith("Resetting"));
+      await coldBootBios("original-line-color.bin", repetition === 0 ? image : undefined);
       const result=await page.evaluate(async()=>{
         const {emulator,advanceFrame}=await import("./app.js");
         (await emulator.run_steps(10000)); (await advanceFrame()); (await advanceFrame());
@@ -2124,8 +2132,7 @@ try {
     image.writeUInt32BE(control,at);
     let previous;
     for(let repetition=0;repetition<2;repetition++) {
-      await page.locator("#bios").setInputFiles({name:"original-gradation.bin",mimeType:"application/octet-stream",buffer:image});
-      await page.waitForFunction(() => document.getElementById("status").textContent.startsWith("Resetting"));
+      await coldBootBios("original-gradation.bin", repetition === 0 ? image : undefined);
       const result=await page.evaluate(async()=>{
         const {emulator,advanceFrame}=await import("./app.js");
         (await emulator.run_steps(10000)); (await advanceFrame()); (await advanceFrame());
@@ -2167,8 +2174,7 @@ try {
     }
     let previous;
     for(let repetition=0;repetition<2;repetition++) {
-      await page.locator("#bios").setInputFiles({name:"original-special-video.bin",mimeType:"application/octet-stream",buffer:image});
-      await page.waitForFunction(() => document.getElementById("status").textContent.startsWith("Resetting"));
+      await coldBootBios("original-special-video.bin", repetition === 0 ? image : undefined);
       const result=await page.evaluate(async()=>{
         const {emulator,advanceFrame}=await import("./app.js");
         (await emulator.run_steps(10000)); (await advanceFrame()); (await advanceFrame());
@@ -2438,8 +2444,7 @@ try {
     words.forEach((w,i)=>soundIoRom.writeUInt16BE(w,at+i*2));
   }
   const soundIoResults=async(rom)=>{
-    await page.locator("#bios").setInputFiles({name:"original-sound-io.bin",mimeType:"application/octet-stream",buffer:rom});
-    await page.waitForFunction(() => document.getElementById("status").textContent.startsWith("Resetting"));
+    await coldBootBios("original-sound-io.bin", rom);
     return page.evaluate(async()=>{
       const {emulator}=await import("./app.js");
       for(let i=0;i<10;i++) (await emulator.run_steps(10000));
@@ -2452,7 +2457,7 @@ try {
   };
   let previousSoundIo;
   for(let reset=0;reset<2;reset++) {
-    const result=await soundIoResults(soundIoRom);
+    const result=await soundIoResults(reset === 0 ? soundIoRom : undefined);
     assert.equal(result.done,0x600D);
     // The free-running timer A interrupts every 256 samples; its handler counts each.
     assert(result.words[1]>=1);
@@ -2609,8 +2614,7 @@ try {
     rom.writeUInt16BE(value,at+2);
   };
   const synthesisResult=async(rom)=>{
-    await page.locator("#bios").setInputFiles({name:"original-slot-synthesis.bin",mimeType:"application/octet-stream",buffer:rom});
-    await page.waitForFunction(() => document.getElementById("status").textContent.startsWith("Resetting"));
+    await coldBootBios("original-slot-synthesis.bin", rom);
     return page.evaluate(async()=>{
       const {emulator}=await import("./app.js");
       for(let i=0;i<20;i++) (await emulator.run_steps(10000));
@@ -2630,7 +2634,7 @@ try {
   assert.deepEqual(synthesis.first.slice(0,8),[[1024,1024],[1152,1024],[1280,1024],[1408,1024],
     [1536,1024],[1664,1024],[1792,1024],[1920,1024]]);
   assert.deepEqual(synthesis.right,[64,1024]);
-  assert.deepEqual(await synthesisResult(synthesisRom),synthesis);
+  assert.deepEqual(await synthesisResult(),synthesis);
   const quietSynthesis=Buffer.from(synthesisRom);
   patchSynthesis(quietSynthesis,0x1000AC,16,32);
   assert.deepEqual((await synthesisResult(quietSynthesis)).first.slice(0,4),[[512,1024],[576,1024],[640,1024],[704,1024]]);
@@ -2653,7 +2657,7 @@ try {
   patchSynthesis(noiseSynthesis,0x1000CC,32,0x100);
   const noise=await synthesisResult(noiseSynthesis);
   assert(noise.right.some(v=>v>16000) && noise.right.some(v=>v< -16000));
-  assert.deepEqual(await synthesisResult(noiseSynthesis),noise);
+  assert.deepEqual(await synthesisResult(),noise);
   patchSynthesis(noiseSynthesis,0x1000D2,0x7C0F,0xFC0F);
   assert.deepEqual(await synthesisResult(noiseSynthesis),noise); // LFORE cannot reset noise
   // Original timed-envelope guest: actual 68k timer IRQ keys off slot6. No
@@ -2674,7 +2678,7 @@ try {
   });
   assert(envelope.right.includes(256)); // DL4, D2R0 sustain
   assert(envelope.tail.every(s=>s[1]===0));
-  assert.deepEqual(await synthesisResult(envelopeRom),envelope);
+  assert.deepEqual(await synthesisResult(),envelope);
   const heldEnvelope=Buffer.from(envelopeRom);
   patchSynthesis(heldEnvelope,0x1000CA,0x3C9F,0x3C80);
   assert((await synthesisResult(heldEnvelope)).tail.every(s=>s[1]===256));
@@ -2900,7 +2904,7 @@ try {
   await context.setOffline(false);
   await settings.click();
   await showView("play");
-  await page.locator("#bios").setInputFiles([]);
+  await page.locator("#bios-clear").evaluate(button => button.click());
   await page.evaluate(() => {
     const original = File.prototype.arrayBuffer;
     File.prototype.arrayBuffer = function () {
@@ -3279,7 +3283,7 @@ try {
   backupDisc.writeUInt32BE(0x50, 0xF4);
   backupDisc.writeUInt32LE(0x50, 20 * 2048 + 68 + 10);
   backupDisc.writeUInt32BE(0x50, 20 * 2048 + 68 + 14);
-  await page.locator("#bios").setInputFiles([]);
+  await page.locator("#bios-clear").click();
   await page.locator("#disc").setInputFiles({name:"original-backup-pad-test.iso", mimeType:"application/octet-stream", buffer:backupDisc});
   await waitForLoadedDisc(page);
   const samplePad = () => page.evaluate(async () => {
@@ -3606,6 +3610,9 @@ try {
   });
   if (includeScenarios) await timings.measure("consoleSaves", async () => {
     await consoleSaves(browser, address + prefix);
+  });
+  if (includeScenarios) await timings.measure("biosLibrary", async () => {
+    await biosLibrary(browser, address + prefix);
   });
   timings.group("cdda");
   // IEC 60908 PRE changes actual CD PCM, driven only by an original SH-2

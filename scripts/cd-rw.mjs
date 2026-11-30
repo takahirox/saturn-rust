@@ -69,7 +69,7 @@ export async function cdRw(page) {
  },{cue,iso:[...original],audio:[...audio]});
  assert.deepEqual(atomic,[true,0x600d,0x600d],'Failed mount must preserve executing guest state');
  // Exercise the production local-file UI: missing and ASCII-case companion lookup.
- await page.locator('#bios').setInputFiles([]);
+ await page.locator('#bios-clear').evaluate(button => button.click());
  const file = (name,buffer)=>({name,mimeType:'application/octet-stream',buffer});
  const files=[file('cd-rw.cue',Buffer.from(cue)),file('cd-rw.iso',original),file('cd-rw-audio.bin',audio)];
  await page.locator('#disc').setInputFiles(files);
