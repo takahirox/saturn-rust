@@ -2386,7 +2386,7 @@ acceptance checklist remains unsatisfied.
 | VRAM split addressing and rotation ownership | `display_bank/rotation_bank/rotation_access` | A1/B1 cycle words ignored when unsplit, independent when split; every bank/rotation-role pair; RBG1's fixed B1 names/B0 characters retained | FETCHG switches the bitmap from A0 to A1, proves blank output until A1 receives grants, then recovers; RBG1/effects/Hardware Lab use explicit RBG0 bank roles |
 | Vertical cell-scroll commands 12/13 | `cell_access`, `normal_coordinates` | Literal early-slot limits, NBG0-before-NBG1 and same-bank requirements; NBG1-only release | Existing effects guest exercises table setup; phase/latency guest coverage for this port remains required |
 | Line-scroll interval retention | `Vdp2::read_line_tables/scroll_data` in [tables.rs](../src/vdp2/tables.rs) | Mid-line mutation leaves the current read intact; an interval of two retains line0's read on line1, reads the next record on line2, and reloads at the next field | Existing line-effects guest and Hardware Lab rerun through Wasm; mid-interval mutation has native evidence |
-| Per-line/per-dot coefficient reads | `RotationRead::coefficients`, `read_rotation_line/coefficient/read_coefficient` in [rotation.rs](../src/vdp2/rotation.rs) | A coefficient read once per line stays unchanged after a RAM write; a per-dot coefficient requires RAMCTL role1 or CRAM and samples changed RAM on later dots | FETCHG's guest-written start/matrix selects X=1*kx. Writes of coefficients1/2 preserve the current line's red/green pixel and change the following line. Switching to per-dot coefficients loses the RBG0 pixel until B0 is assigned role1, and removing the port loses it again; native/Wasm compare both sample points and guest-color mutations |
+| Per-line/per-dot coefficient reads | `RotationRead::coefficients`, `read_rotation_line/coefficient/read_coefficient` in [rotation.rs](../src/vdp2/rotation.rs) | A coefficient read once per line stays unchanged after a RAM write. Per-dot reads need RAMCTL role1 in some bank, or CRAM; without either, the line-start coefficient holds for the whole line (reference VDP2). With a coefficient bank, a dot outside it reads zero data and later dots sample changed RAM | FETCHG's guest-written start/matrix selects X=1*kx. Writes of coefficients1/2 preserve the current line's red/green pixel and change the following line. Per-dot rows without a coefficient bank keep the line coefficient; assigning B0 role1 samples it per dot; native/Wasm compare both sample points and guest-color mutations |
 | Line-window, back/line-color and rotation-parameter reads | `read_line_tables`, `rotation_long/rotation_word`, `render_region/window` | Mid-line scroll/window/back-table mutations preserve earlier reads while palette/color-offset changes remain live; all 24 rotation longwords, packed points and both parameter banks are retained until the next line | FETCHG rewrites the current and following line-window records after polling VCNT; the current window remains full-width and the next becomes narrow. The existing raster-history native/Wasm guest now checks the held whole line and the next-line change, with a changed guest color operand. Existing sprite-rotation and effect guests retain their expected pixels |
 | Correctly programmed licensed media | Guest MMIO and original source builders | Four-layer tile guest now advances through two actual fields before checking pixels; A supplies four names, B supplies five character accesses. Native Prism Courier and Hardware Lab still complete/restart | Full browser suite checks all three discs, Canvas, guest input/results/restart and production WebAudio; exclusive-monitor diagnostics now use two non-overlapping 256-color surfaces, independently fetched from A/B |
 
@@ -3591,7 +3591,9 @@ correction. All illustrated 3/8 through 10/8 rows now match, including ordinary
 8→4 `[1,3,5,7]`, 8→3 `[1,4,6]`, and HSS/EOS=0 8→3 `[0,4,6]`.
 HSS first selects a half-width parity source on reduced lines, then scales that
 source. Unchanged/enlarged lines retain all source pixels. HSS ignores end codes
-at every magnification despite the conflicting ECD summary row.
+for row termination at every magnification despite the conflicting ECD summary
+row; the end-code dot itself is not drawn (reference VDP1, see the
+[2026-12-03 retail section](#retail-playback-smpc-vdp1vdp2-and-cd-stream-fixes-2026-12-03)).
 
 | Contract | Independent native evidence | Guest/browser evidence |
 | --- | --- | --- |
@@ -4452,3 +4454,72 @@ gameplay or a menu in relaxed mode. One title runs far below
 real time in exact mode because of the private polling detector. It runs at
 full speed in relaxed mode, the player default. The remaining Issue #17
 criteria are unchanged.
+
+## Retail playback: SMPC, VDP1/VDP2 and CD stream fixes (2026-12-03)
+
+Related to #17. Playing the same five local retail CHD images (private BIOS and
+media, not published) showed four further differences from Beetle Saturn
+(Mednafen). Each was traced to one emulated behavior and calibrated to the
+reference emulator.
+
+- **INTBACK outside VBlank.** [SMPC] §2.2 asks for INTBACK inside VBlank
+  and does not define a request during active display. One title issues
+  peripheral-only INTBACK just before VBlank-in and waits on SF in an interrupt
+  handler. The model held collection until the next VBlank-out, so SF stayed
+  set for a whole extra field. The handler then consumed most of every frame,
+  and the opening movie played about six times too slowly. Mednafen's
+  `JR_WAIT(!vb)` is already satisfied there and collection starts at once. The
+  SMPC now tracks its own VBlank state. Outside VBlank, collection starts at
+  once (optimized deadline counted from VBlank-out, or the 320 µs status bound
+  when later), and VBlank-in still cuts it off.
+- **Rotation coefficients without a coefficient bank.** A 3D map set a non-zero
+  per-dot coefficient increment but assigned no VRAM bank to the coefficient
+  table and left CRKTE clear. The model made every RBG0 dot transparent, so the
+  water plane vanished. The reference VDP2 (`perdot_mask`) then disables
+  per-dot reads and keeps the line-start coefficient, which is read whatever the
+  bank roles. A per-dot read outside a coefficient bank, when one exists, reads
+  zero data rather than a transparent dot.
+- **Sprite and polygon row anti-aliasing.** Ground meshes built from small
+  distorted sprites left one-dot gaps between rows. The reference VDP1 draws
+  each sprite/polygon row with anti-aliasing: a step that moves both X and Y
+  first plots one extra dot with the next dot's color. That dot takes the X
+  step first when X and Y advance in the same direction and the Y step first
+  otherwise, and it costs one dot clock. Line and polyline commands do not
+  anti-alias.
+- **RGB character dots.** Shoreline foam is drawn with RGB textures holding
+  0x4000–0x7FFF dots and HSS. The model treated only 0x7FFF as an end code, and
+  under HSS drew it as a color. The MSB-clear dots then read as palette sprite
+  data and showed as black dashes. The reference VDP1 decodes RGB dots by
+  their top two bits: 01 is an end code and, without SPD, 00 is transparent.
+  HSS still stops end codes from ending a row, but an end-code dot is never
+  drawn.
+- **Play with the pickup unchanged.** A title streams voice data by extending
+  a running read with Play mode bit7 set and the same start. The model sought
+  back to the start and buffered the first sectors again, so the stream
+  decoder consumed sectors out of order and produced loud noise. Mednafen's
+  `StartSeek(no_pickup_change)` leaves a playing drive reading and only takes
+  the new range and repeat count; the CD block now does the same.
+
+The web player also presents every video mode at 4:3, as on a television.
+It previously used the raw pixel ratio for modes other than 320×224, so
+640×240 and 352×224 screens changed the picture shape.
+
+| Behavior | Previous model | Implementation | Evidence |
+| --- | --- | --- | --- |
+| INTBACK collection requested outside VBlank | Waited for the next VBlank-out | `Smpc::request_collection`/`start_collection` in [smpc.rs](../src/smpc.rs) | `collection_requested_during_active_display_starts_without_waiting_for_vblank_out` in [SMPC tests](../src/smpc/tests.rs). The [boundary guest](../tests/fixtures/build_smpc_boundaries.py) now issues its active-collection BREAK probe inside VBlank, as §2.2 requires |
+| Per-dot coefficients without a bank | Transparent dots | `per_dot_coefficients` and line-start capture in [rotation.rs](../src/vdp2/rotation.rs) | `line_coefficients_hold_without_a_coefficient_bank_and_dot_reads_use_one`; FETCHG expectations are unchanged |
+| Sprite/polygon diagonal steps | No extra dot | `RasterLine::anti_alias` in [vdp1.rs](../src/vdp1.rs) | `polygon_rows_fill_diagonal_steps_but_lines_do_not` in [VDP1 anti-alias tests](../src/vdp1/anti_alias_tests.rs) |
+| RGB end code/transparency | 0x7FFF end code, 0x0000 transparent; HSS drew end codes | Top-two-bit decode in `Vdp1::draw_dot` | `rgb_character_dots_decode_end_codes_and_transparency_by_top_bits` |
+| Play mode bit7 while reading | Seek back to the start | Early range update in `CdBlock::play` in [cd.rs](../src/cd.rs) | `play_mode_bit7_extends_a_running_read_without_moving_the_pickup` in [CD vectors](../tests/cd.rs) |
+
+These rows follow a reference emulator, not a manual or hardware measurement.
+Locally, the opening movie now keeps Beetle's pace, the 3D map shows its water,
+ground and shoreline like Beetle, the voice stream decodes to Beetle's levels
+and timing, and the menus keep Beetle's scene timing. One difference remains. A
+title that erases its VDP1 frame with VBE (FCM=FCT=1) and draws nothing on rows
+184–189 keeps stale sprite rows there. Tables 4.4–4.5 give `(L - 200) * B` =
+58,812 erase words for NTSC 320×224, which stops before those rows. Mednafen
+erases one word per clock through the whole blank. Changing the
+[documented blank-erase capacity](vdp1-vbe-timing.md) needs its own decision and
+evidence update. The remaining Issue #17 criteria are unchanged.
+

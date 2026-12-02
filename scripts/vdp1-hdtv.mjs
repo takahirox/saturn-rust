@@ -19,7 +19,8 @@ export async function vdp1Hdtv(page) {
       [color,x,draw,mode].forEach((v,i)=>bytes.writeUInt16BE(v,0x100+i*2));
       const texture=[color,0x83E0,0,1,0x4001,0xFFFF,0xFC1F,0xFFE0,
         0x83FF,0xFC00,1,0,0x4001,0x801F,0xFFFF,0x83E0];
-      const words=texture.map(v=>draw&&x===0?v:0);
+      // ECD is set; without SPD, RGB dots below 0x4000 are transparent.
+      const words=texture.map(v=>draw&&x===0&&v>=0x4000?v:0);
       const expected=[...words,words.reduce((a,b)=>a+b,0),...(draw?[0xFFE0,0x83E0,0xFFE0,0x83E0]:[0,0,0,0]),
         0xABCD,0x1014,draw?2:0,draw?16:0,draw?0x2000:0,0x600D];
       const scale=width>=640?2:1;
@@ -27,9 +28,9 @@ export async function vdp1Hdtv(page) {
         [0,1,2,3,4,5,6,7,8,9,15,16,311,312,313,318,319,320,343,344,350,351]
           .filter(sx=>sx<width/scale).flatMap(sx=>Array.from({length:scale},(_,dx)=>[sx*scale+dx,y])));
       const rows=[
-        [color===0x801F?[255,0,0,255]:[0,255,0,255],[0,255,0,255],[0,0,255,255],[255,0,255,255],
+        [color===0x801F?[255,0,0,255]:[0,255,0,255],[0,255,0,255],[0,0,255,255],[0,0,255,255],
           [0,0,255,255],[255,255,255,255],[255,0,255,255],[0,255,255,255]],
-        [[255,255,0,255],[0,0,255,255],[255,0,255,255],[0,0,255,255],[0,0,255,255],
+        [[255,255,0,255],[0,0,255,255],[0,0,255,255],[0,0,255,255],[0,0,255,255],
           [255,0,0,255],[255,255,255,255],[0,255,0,255]]];
       const rgba=samples.map(([px,y])=>{
         const sx=Math.floor(px/scale);

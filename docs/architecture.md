@@ -396,7 +396,8 @@ widths, without its matrix/coefficients or framebuffer wrapping. Double-density
 drawing selects even/odd logical rows and packs them into physical framebuffer
 rows; scanout retains both historical fields. EOS/DIE/DIL latch on buffer changes. HSS/EOS selects the source X parity on
 reduced scaled/distorted sprite rows, retains normal sampling on expansion and
-disables end codes at all magnifications. Native and browser guest vectors cover
+disables end-code row termination at all magnifications (end-code dots stay
+undrawn, as on the reference VDP1). Native and browser guest vectors cover
 both parities, flips, draw polling, MODR and actual Canvas pixels.
 
 VDP2 supports NBG0–3 tile/bitmap formats, RBG0/RBG1 rotation/coefficient

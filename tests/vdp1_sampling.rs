@@ -283,7 +283,9 @@ fn selected_pixels_preserve_transparency_end_code_rules_mesh_and_gouraud() {
                         2..=4 => 255,
                         _ => 0x7fff,
                     };
-                    let raw = [0, end, 1, 2, 3, end, 0, 0];
+                    // RGB dots below 0x4000 are transparent without SPD.
+                    let base = if mode == 5 { 0x8000 } else { 0 };
+                    let raw = [0, end, base | 1, base | 2, base | 3, end, 0, 0];
                     match mode {
                         0 | 1 => {
                             word(&mut v, 0x800, 0x0F12);
@@ -316,8 +318,10 @@ fn selected_pixels_preserve_transparency_end_code_rules_mesh_and_gouraud() {
                         .iter()
                         .map(|&i| {
                             let r = raw[i as usize];
-                            if !hss && r == end {
-                                codes += 1;
+                            // HSS stops end codes from ending the row; an
+                            // end-code dot is still never drawn.
+                            if r == end {
+                                codes += u32::from(!hss);
                                 return 0;
                             }
                             if r == 0 || codes == 2 {

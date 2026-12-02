@@ -31,9 +31,11 @@ def build():
     s+='load 0x100061,r1\nstatus:\nmov.b @r1,r0\ntst #64,r0\nbt status\n'
     s+=read_byte(0x100063)+byte(0x100001,0x41)+read_byte(0x100063)
     s+=params(0,0)+byte(0x100001,0x40)+read_byte(0x100063)
+    # ST-169 §2.2: issue inside VBlank so collection waits for VBlank-out.
+    # A request during active display collects at once.
+    s+='load 0x25f80004,r1\nblank:\nmov.w @r1,r0\ntst #8,r0\nbt blank\n'
     s+=params(0,0)
-    s+=('load 0x25f80004,r1\nblank:\nmov.w @r1,r0\ntst #8,r0\nbt blank\n'
-        'active:\nmov.w @r1,r0\ntst #8,r0\nbf active\n')
+    s+='load 0x25f80004,r1\nactive:\nmov.w @r1,r0\ntst #8,r0\nbf active\n'
     s+=read_byte(0x100063)+byte(0x100001,0x40)+read_byte(0x100063)
     records=[1,0,0,1,0]
     reports=[

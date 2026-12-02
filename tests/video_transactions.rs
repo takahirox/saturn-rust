@@ -608,7 +608,14 @@ fn guest_hdtv_commands_compose_rgb_palette_transparency_priority_and_last_source
             ];
             let words: Vec<u32> = texture
                 .into_iter()
-                .map(|v| if draw != 0 && x == 0 { u32::from(v) } else { 0 })
+                // ECD is set; without SPD, RGB dots below 0x4000 are transparent.
+                .map(|v| {
+                    if draw != 0 && x == 0 && v >= 0x4000 {
+                        u32::from(v)
+                    } else {
+                        0
+                    }
+                })
                 .collect();
             let mut expected = words.clone();
             expected.push(words.iter().sum());
@@ -643,7 +650,7 @@ fn guest_hdtv_commands_compose_rgb_palette_transparency_priority_and_last_source
                         first,
                         [0, 255, 0, 255],
                         [0, 0, 255, 255],
-                        [255, 0, 255, 255],
+                        [0, 0, 255, 255],
                         [0, 0, 255, 255],
                         [255; 4],
                         [255, 0, 255, 255],
@@ -652,7 +659,7 @@ fn guest_hdtv_commands_compose_rgb_palette_transparency_priority_and_last_source
                     [
                         [255, 255, 0, 255],
                         [0, 0, 255, 255],
-                        [255, 0, 255, 255],
+                        [0, 0, 255, 255],
                         [0, 0, 255, 255],
                         [0, 0, 255, 255],
                         [255, 0, 0, 255],

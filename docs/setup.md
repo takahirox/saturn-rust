@@ -201,7 +201,8 @@ ports. Focus loss releases held input. Hiding the tab suspends running playback,
 which resumes when you return. On coarse-pointer screens, the Player 1 touch
 controller provides the same thirteen digital controls. Slide across its D-pad for
 diagonals. Touch, keyboard and physical gamepad can be held together. Standard
-320×224 pixels are presented at 4:3 and other modes update the display ratio.
+Every video mode is presented at 4:3, as on a television; resolution changes
+do not resize the picture.
 
 Under the player, **Debug** reveals CPU R0–R15 and special registers,
 retired instructions, exceptions, pending delay target, machine state, Step,

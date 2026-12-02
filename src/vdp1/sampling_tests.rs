@@ -25,6 +25,8 @@ fn incremental_texture_coordinates_match_division_at_every_phase_and_live_parity
                                 last: steps,
                                 end_codes: 0,
                                 texture: None,
+                                anti_alias: false,
+                                anti_aliased: false,
                             };
                             let mut texture = TextureLine::new(&c, &line);
                             while line.dot <= line.last {

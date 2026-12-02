@@ -965,6 +965,54 @@ fn scan_from_play_attenuates_audio_but_scan_from_pause_is_muted() {
 }
 
 #[test]
+fn play_mode_bit7_extends_a_running_read_without_moving_the_pickup() {
+    // ST-162 §8.2.2: play mode bit7 keeps the pickup. A running read takes
+    // the new range and continues; it must not seek back and buffer the
+    // already-read sectors again (reference CD block: Mednafen/Beetle
+    // Saturn). Code R streams voice data this way.
+    let bytes: Vec<u8> = (0..2048 * 40).map(|i| (i / 2048) as u8).collect();
+    for (mode, expected) in [(0xFF80, (0..20).collect::<Vec<u8>>()), (0x7F80, vec![])] {
+        let mut cd = CdBlock::default();
+        cd.mount(Media::iso(&bytes).unwrap());
+        issue(&mut cd, [0x3000, 0, 0, 0]);
+        issue(&mut cd, [0x1080, 150, 0x0080, 5]);
+        cd.advance(800_000);
+        let before = issue(&mut cd, [0x5100, 0, 0, 0])[3];
+        assert!((2..5).contains(&before), "{before}");
+        let report = issue(&mut cd, [0x1080, 150, mode, 20]);
+        if mode == 0xFF80 {
+            assert_eq!(report[0] >> 8, 3, "still playing, no seek");
+        } else {
+            assert_eq!(
+                (report[0] >> 8, report[3]),
+                (4, 150),
+                "seek back to the start"
+            );
+        }
+        cd.advance(8_000_000);
+        let count = issue(&mut cd, [0x5100, 0, 0, 0])[3];
+        issue(&mut cd, [0x6100, 0, 0, count]);
+        let data: Vec<u8> = read(&cd, 2048 * usize::from(count))
+            .chunks(2048)
+            .map(|sector| sector[0])
+            .collect();
+        if mode == 0xFF80 {
+            assert_eq!(data, expected);
+        } else {
+            assert_eq!(
+                &data[..usize::from(before)],
+                &(0..before as u8).collect::<Vec<_>>()[..]
+            );
+            assert_eq!(
+                data[usize::from(before)],
+                0,
+                "a moved pickup rereads the start"
+            );
+        }
+    }
+}
+
+#[test]
 fn full_sector_pool_pauses_and_freed_partition_resumes_at_same_pickup() {
     // ST-162 §4.2: buffer-full pause is reversible, without rereading or
     // dropping the blocked sector, and BFUL remains software-acknowledged.

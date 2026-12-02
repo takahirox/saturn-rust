@@ -83,8 +83,8 @@ fn normal_sprite_dimensions_flip_transparency_end_codes_and_all_texture_formats(
                 .copy_from_slice(&[0, 1, 255, 2, 255, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]),
             _ => {
                 for (i, word) in [
-                    0, 0x801F, 0x7FFF, 0x83E0, 0x7FFF, 0xFC00, 0x8000, 0xFFFF, 1, 2, 3, 4, 5, 6, 7,
-                    8,
+                    0, 0x801F, 0x7FFF, 0x83E0, 0x7FFF, 0xFC00, 0x8000, 0xFFFF, 0x8001, 0x8002,
+                    0x8003, 0x8004, 0x8005, 0x8006, 0x8007, 0x8008,
                 ]
                 .iter()
                 .enumerate()
@@ -723,7 +723,8 @@ fn high_speed_shrink_selects_original_x_parity_and_ignores_end_codes() {
         draw(&mut v);
         assert_eq!(pixel(&v, 10, 20), 0x8000);
         assert_eq!(pixel(&v, end_x as usize, 20), 0x8007);
-        assert!((10..=end_x as usize).any(|x| pixel(&v, x, 20) == 0x7fff));
+        // End codes do not end the row, but their dots are not drawn.
+        assert!(!(10..=end_x as usize).any(|x| pixel(&v, x, 20) == 0x7fff));
     }
     // EOS/DIE/DIL are real readable MODR fields; DIL alone is prohibited.
     let mut v = setup();
