@@ -308,8 +308,11 @@ impl File {
             return None;
         }
         if size != 0 {
+            // A record may name a CD-DA track: Saturn discs list their audio
+            // tracks in the root directory (for example `CDDA2;1`). Only the
+            // extent bounds are checked; Mednafen's CD block checks none.
             let track = media.track(fad)?;
-            if track.mode == TrackMode::Audio || fad < track.start || end > track.end {
+            if fad < track.start || end > track.end {
                 return None;
             }
         }

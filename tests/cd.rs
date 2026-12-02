@@ -1194,6 +1194,41 @@ fn runtime_directory_checks_volume_extent_and_invalidates_failed_acquisition() {
 }
 
 #[test]
+fn runtime_directory_lists_files_in_cdda_tracks() {
+    // Saturn discs name their CD-DA tracks in the root directory (for example
+    // `CDDA2;1`). Such a record is a valid file, not a malformed directory.
+    let mut iso = include_bytes!("../web/star-collector.iso").to_vec();
+    let audio = vec![0; saturn_rust::media::RAW_SECTOR * 4];
+    let sectors = (iso.len() / 2048) as u32;
+    let dual32 = |image: &mut [u8], at: usize, value: u32| {
+        image[at..at + 4].copy_from_slice(&value.to_le_bytes());
+        image[at + 4..at + 8].copy_from_slice(&value.to_be_bytes());
+    };
+    dual32(&mut iso, 16 * 2048 + 80, sectors + 4);
+    let record = 20 * 2048 + 68;
+    dual32(&mut iso, record + 2, sectors);
+    dual32(&mut iso, record + 10, 4 * 2048);
+    let media = Media::cue(
+        "FILE \"d\" BINARY\nTRACK 01 MODE1/2048\nINDEX 01 00:00:00\n\
+         FILE \"a\" BINARY\nTRACK 02 AUDIO\nINDEX 01 00:00:00",
+        &[("d", &iso), ("a", &audio)],
+    )
+    .unwrap();
+    assert_eq!(media.tracks()[1].start, sectors + 150);
+    let mut cd = CdBlock::default();
+    cd.mount(media);
+    assert!(directory(&mut cd, [0x7000, 0, 0xFF, 0xFFFF]));
+    assert_eq!(issue(&mut cd, [0x7200, 0, 0, 0])[1], 2);
+    issue(&mut cd, [0x7300, 0, 0, 2]);
+    let file = read(&cd, 12);
+    assert_eq!(
+        u32::from_be_bytes(file[..4].try_into().unwrap()),
+        sectors + 150
+    );
+    assert_eq!(u32::from_be_bytes(file[4..8].try_into().unwrap()), 4 * 2048);
+}
+
+#[test]
 fn cdda_pause_resume_preserves_sample_and_filter_history_and_explicit_seek_restarts() {
     let mut audio = vec![0; 2352 * 2];
     for (index, frame) in audio.as_chunks_mut::<4>().0.iter_mut().enumerate() {

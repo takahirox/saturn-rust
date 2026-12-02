@@ -131,6 +131,15 @@ fn vram_aliases_endianness_alignment_register_boundaries_and_read_only_status() 
     assert!(bus.write32(VDP2 + 0x14, 0xEEEE8888).is_err());
     assert_eq!(bus.read32(VDP2 + 0x14), Ok(1)); // atomic rejection of both words
     assert!(bus.read8(VDP2).is_err());
+    // A byte write replaces its lane of the register halfword, as for CRAM;
+    // the merged halfword is validated like a word write.
+    bus.write16(VDP2 + 0x2A, 0x1234).unwrap();
+    bus.write8(VDP2 + 0x2A, 0x56).unwrap();
+    assert_eq!(bus.read16(VDP2 + 0x2A), Ok(0x5634));
+    bus.write8(VDP2 + 0x2B, 0x78).unwrap();
+    assert_eq!(bus.read16(VDP2 + 0x2A), Ok(0x5678));
+    assert!(bus.write8(VDP2 + 0x17, 8).is_err()); // merged 0x0008: reserved command 8
+    assert_eq!(bus.read16(VDP2 + 0x16), Ok(1));
 }
 
 #[test]

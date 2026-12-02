@@ -495,9 +495,19 @@ impl Cache {
             ways &= ways - 1;
         }
     }
+    /// Address-space partition (A31–A29) after folding mirrors: partition 4
+    /// decodes as the data array (6) and partition 5 as associative purge
+    /// (2), as in Mednafen's SH7095 memory map.
+    pub(crate) fn partition(address: u32) -> u32 {
+        match address >> 29 {
+            4 => 6,
+            5 => 2,
+            partition => partition,
+        }
+    }
     pub fn array_read<const N: usize>(&self, address: u32) -> Result<Option<[u8; N]>, BusError> {
         let mut bytes = [0; N];
-        match address >> 29 {
+        match Self::partition(address) {
             3 => {
                 if N != 4 {
                     return Err(BusError::UnsupportedDevice { address, width: N });
@@ -522,7 +532,7 @@ impl Cache {
         bytes: [u8; N],
     ) -> Result<bool, BusError> {
         let (set, tag, offset) = Self::parts(address);
-        match address >> 29 {
+        match Self::partition(address) {
             2 => {
                 if N != 4 {
                     return Err(BusError::UnsupportedDevice { address, width: N });

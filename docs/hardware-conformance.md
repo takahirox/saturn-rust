@@ -4405,3 +4405,50 @@ builders. Locally (private BIOS and media are not published), the Machi wipe
 now matches the reference within the noise of static fields. Elsewhere on that
 route, and for the BIOS animation, select-screen fades and Keima scene, fields
 are unchanged. The remaining VDP2 and Issue #17 criteria are unchanged.
+
+## Retail disc boot: CD-DA directory records and undefined SH-2 accesses (2026-12-02)
+
+Related to #17. Five local retail CHD images did not start. Two fell back to
+the BIOS CD player screen, and three stopped with a bus fault shortly after the
+game took over. A cue/bin extracted from one of the CHDs failed in the same way, so
+the CHD reader was not the cause. Beetle Saturn (Mednafen) boots all of them.
+
+The CD player fallback came from the root directory. Saturn discs list each
+CD-DA track as a file (for example `CDDA2;1`). The core rejected a record whose
+extent lies in an audio track, so the directory read failed. The BIOS's
+Get File System Scope (0x72) then got a reject, and it returned to the CD player.
+
+The faults were accesses that the [SH7604][H] manual leaves undefined. Games
+make them on Mednafen too, where they complete without error.
+
+- The appendix register map lists H'FFFFFF18–H'FFFFFF3F as unassigned. A game
+  divided 0 by 0 and read the quotient at H'FFFFFF1C. Mednafen and Yabause hold
+  copies of the last remainder and quotient at offsets 0x18 and 0x1C
+  (`DVDNTUH`/`DVDNTUL` in Yabause), and mirror 0x00–0x1F at 0x20–0x3F.
+- Table 7.3 marks H'80000000–H'BFFFFFFF as reserved. The same game used the
+  saturated quotient as an index and read H'86009296. Mednafen decodes A31–A29
+  = 100 as the data array (110) and 101 as associative purge (010).
+- Table 8.1 gives CCR as a byte register. A game wrote it with `MOV.W`.
+  Mednafen keeps the low byte and returns the byte in both lanes of a word read.
+
+An SCU DMA two-byte fringe to a VDP2 register is two byte writes under the
+existing [FRINGE](#scu-byte-fringes-and-separate-b-bus-halfwords-fringe)
+contract. The VDP2 register decode rejected byte writes. It now merges the byte
+into its lane, as CRAM writes already did. The two bytes leave the same
+halfword that Mednafen writes as one 16-bit unit.
+
+| Behavior | Previous model | Implementation | Evidence |
+| --- | --- | --- | --- |
+| Directory record in a CD-DA track | Rejected; the whole directory read failed | `File::from_record` in [cd.rs](../src/cd.rs) checks only the extent bounds | `runtime_directory_lists_files_in_cdda_tracks` in [CD vectors](../tests/cd.rs) lists the file and its FAD; it fails on the previous model |
+| DIVU offsets 0x18–0x3F | Unmapped | [`Division`](../src/onchip/divu.rs) latches remainder/quotient copies at completion and decodes offsets modulo 0x20 | `division_result_copies_and_upper_mirror` in [peripheral tests](../src/onchip/peripheral_tests.rs) |
+| Partitions 100 and 101 | Unmapped external access | `Cache::partition` in [cache.rs](../src/cache.rs) folds them onto the data array and associative purge | `ccr_word_access_and_cache_array_partition_mirrors` in [bus.rs](../src/bus.rs) |
+| CCR word access | Unmapped | Word write keeps the low byte; word read repeats it | Same test, for both CPUs |
+| VDP2 register byte write | Rejected | Lane merge, then the halfword validation of word writes | Register vectors in [devices](../tests/devices.rs) and [BIOS startup](../tests/bios_startup.rs) |
+
+The SH-2 and VDP2 rows follow a reference emulator, not a manual or hardware
+measurement. Locally (private BIOS and media are not published), all five discs
+now get past the BIOS without faults in both scheduling modes. They reach
+gameplay or a menu in relaxed mode. One title runs far below
+real time in exact mode because of the private polling detector. It runs at
+full speed in relaxed mode, the player default. The remaining Issue #17
+criteria are unchanged.

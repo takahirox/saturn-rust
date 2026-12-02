@@ -600,9 +600,9 @@ impl ScheduledMemory<'_> {
                     && if write {
                         // CpuBus applies CCR control/purge writes immediately,
                         // just like cache-array writes: wait until MA completes.
-                        address == CCR || matches!(address >> 29, 2 | 3 | 6)
+                        address == CCR || matches!(Cache::partition(address), 2 | 3 | 6)
                     } else {
-                        matches!(address >> 29, 3 | 6)
+                        matches!(Cache::partition(address), 3 | 6)
                             || self.0.bus.cache[self.0.processor as usize]
                                 .borrow()
                                 .read_hit(address)

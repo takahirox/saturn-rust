@@ -26,6 +26,8 @@ pub const VCRA: u32 = 0xFFFF_FE62;
 pub const VCRB: u32 = 0xFFFF_FE64;
 pub const VCRWDT: u32 = 0xFFFF_FEE4;
 pub const DIVU: u32 = 0xFFFF_FF00;
+/// DIVU decodes 64 bytes; the upper 32 mirror the lower 32.
+const DIVU_SIZE: u32 = 0x40;
 pub const DMAC: u32 = 0xFFFF_FF80;
 
 pub const FRT: u32 = 0xFFFF_FE10;
@@ -183,7 +185,7 @@ impl OnChip {
             || (FRT..FRT + 10).contains(&address)
             || (SCI..SCI + 6).contains(&address)
             || (WDT..WDT + 4).contains(&address)
-            || (DIVU..DIVU + 0x18).contains(&address)
+            || (DIVU..DIVU + DIVU_SIZE).contains(&address)
             || (DMAC..DMAC + 0x34).contains(&address)
             || matches!(
                 address & !1,
@@ -342,7 +344,7 @@ impl OnChip {
             return self.ubc.borrow().read(address, 2).map(|v| v as u16);
         }
         if matches!(
-            address,
+            address & !0x20,
             0xFFFF_FF08 | 0xFFFF_FF0A | 0xFFFF_FF0C | 0xFFFF_FF0E
         ) {
             let value = self.read32(address & !3)?;
@@ -370,7 +372,7 @@ impl OnChip {
             return Ok(());
         }
         if matches!(
-            address,
+            address & !0x20,
             0xFFFF_FF08 | 0xFFFF_FF0A | 0xFFFF_FF0C | 0xFFFF_FF0E
         ) {
             // This is a write strobe, not an architectural read. In particular
@@ -604,7 +606,7 @@ impl OnChip {
         already_read: bool,
     ) -> Option<(u32, u32)> {
         let offset = address.checked_sub(DIVU)?;
-        if offset >= 0x18 || offset & 3 != 0 || self.module_stop & 4 != 0 {
+        if offset >= DIVU_SIZE || offset & 3 != 0 || self.module_stop & 4 != 0 {
             return None;
         }
         let division = self.division.borrow();
@@ -631,8 +633,12 @@ impl OnChip {
         // H §10.4: the internal bus remains busy until DIVU completes.
         // Scheduled CPU accesses must let hardware time elapse, rather than
         // forcing the quotient/OVF/IRQ early and charging waits afterwards.
-        let valid = (width == 4 && address & 3 == 0 && (DIVU..DIVU + 0x18).contains(&address))
-            || (width == 2 && matches!(address, 0xFFFFFF08 | 0xFFFFFF0A | 0xFFFFFF0C | 0xFFFFFF0E));
+        let valid = (width == 4 && address & 3 == 0 && (DIVU..DIVU + DIVU_SIZE).contains(&address))
+            || (width == 2
+                && matches!(
+                    address & !0x20,
+                    0xFFFFFF08 | 0xFFFFFF0A | 0xFFFFFF0C | 0xFFFFFF0E
+                ));
         if !valid || self.module_stop & 4 != 0 {
             return 0;
         }
@@ -647,14 +653,14 @@ impl OnChip {
             .max(u32::from(consecutive))
     }
     pub(crate) fn dma_wait_clocks(&self, address: u32, width: usize) -> u32 {
-        if width == 4 && (DIVU..DIVU + 0x18).contains(&address) && self.module_stop & 4 == 0 {
+        if width == 4 && (DIVU..DIVU + DIVU_SIZE).contains(&address) && self.module_stop & 4 == 0 {
             self.division.borrow().remaining()
         } else {
             0
         }
     }
     pub(crate) fn dma_read32(&self, address: u32) -> Result<u32, BusError> {
-        if address & 3 == 0 && (DIVU..DIVU + 0x18).contains(&address) {
+        if address & 3 == 0 && (DIVU..DIVU + DIVU_SIZE).contains(&address) {
             // The scheduled internal phase already waited for DIVU. A DMAC
             // access neither consumes the CPU's consecutive-instruction epoch
             // nor charges its wait accumulator (H §§9.3.5/10.4).
@@ -671,7 +677,7 @@ impl OnChip {
     }
     pub(crate) fn dma_write32(&mut self, address: u32, value: u32) -> Result<(), BusError> {
         self.peripheral_deadline.set(None);
-        if address & 3 == 0 && (DIVU..DIVU + 0x18).contains(&address) {
+        if address & 3 == 0 && (DIVU..DIVU + DIVU_SIZE).contains(&address) {
             if self.module_stop & 4 == 0 && self.division.get_mut().write(address - DIVU, value) {
                 return Ok(());
             }
@@ -690,7 +696,7 @@ impl OnChip {
         if (ubc::BASE..ubc::BASE + 0x3C).contains(&address) {
             return self.ubc.borrow().read(address, 4);
         }
-        if (DIVU..DIVU + 0x18).contains(&address) {
+        if (DIVU..DIVU + DIVU_SIZE).contains(&address) {
             let mut div = self.division.borrow_mut();
             if self.module_stop & 4 != 0 && div.busy() {
                 return Err(Self::unsupported(address, 4));
@@ -732,7 +738,7 @@ impl OnChip {
         if (ubc::BASE..ubc::BASE + 0x3C).contains(&address) {
             return self.ubc.get_mut().write(address, 4, value);
         }
-        if (DIVU..DIVU + 0x18).contains(&address) {
+        if (DIVU..DIVU + DIVU_SIZE).contains(&address) {
             if self.module_stop & 4 != 0 {
                 return Err(Self::unsupported(address, 4));
             }
