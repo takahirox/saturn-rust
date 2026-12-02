@@ -196,6 +196,33 @@ fn division_overflow_latency_sticky_flag_and_interrupt_mask() {
 }
 
 #[test]
+fn division_result_copies_and_upper_mirror() {
+    // Mednafen sh7095.inc / Yabause DVDNTUH-DVDNTUL: offsets 0x18/0x1C keep
+    // the remainder/quotient of the last division; 0x20-0x3F mirror 0x00-0x1F.
+    let mut chip = OnChip::default();
+    chip.write32(DIVU + 0x20, 7).unwrap();
+    chip.write32(DIVU + 0x24, 100).unwrap();
+    assert_eq!(chip.read32(DIVU + 0x18), Ok(2));
+    assert_eq!(chip.read32(DIVU + 0x1C), Ok(14));
+    assert_eq!(chip.read32(DIVU + 0x38), Ok(2));
+    assert_eq!(chip.read32(DIVU + 0x3C), Ok(14));
+    assert_eq!(chip.read32(DIVU), Ok(7));
+    // Writing a copy changes only the copy and starts no division.
+    chip.write32(DIVU + 0x1C, 0x1234).unwrap();
+    assert_eq!(chip.read32(DIVU + 0x1C), Ok(0x1234));
+    assert_eq!(chip.read32(DIVU + 0x14), Ok(14));
+    assert!(!chip.division.borrow().busy());
+    // Overflow (division by zero) copies the saturated quotient.
+    chip.write32(DIVU, 0).unwrap();
+    chip.write32(DIVU + 0x10, 0).unwrap();
+    chip.write32(DIVU + 0x14, 0).unwrap();
+    assert_eq!(chip.read32(DIVU + 0x1C), Ok(0x7FFF_FFFF));
+    // Word access reaches the mirrored control and vector registers.
+    chip.write16(DIVU + 0x2E, 0x45).unwrap();
+    assert_eq!(chip.read16(DIVU + 0x0E), Ok(0x45));
+}
+
+#[test]
 fn division_overflow_partial_results_both_widths_controls_and_interlocks() {
     // H §10.3.3/table10.2, three signed division steps after setup.
     // Zero divisor shifts the dividend left three and appends 111 for positive

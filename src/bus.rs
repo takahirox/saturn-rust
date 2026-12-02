@@ -2390,9 +2390,17 @@ impl Bus {
             return Ok(());
         }
         if (VDP2..VDP2 + 0x120).contains(&address) {
-            if N != 2 && N != 4 {
-                return Err(BusError::UnsupportedDevice { address, width: N });
-            }
+            // A byte write replaces its lane of the register halfword, as for
+            // CRAM. An SCU DMA two-byte fringe (ST-097 fig.2.1) thus leaves
+            // the halfword that Mednafen writes as one 16-bit unit.
+            let (address, bytes) = if N == 1 {
+                let even = address & !1;
+                let mut pair = self.vdp2.register_word(even).to_be_bytes();
+                pair[(address & 1) as usize] = bytes[0];
+                (even, pair.to_vec())
+            } else {
+                (address, bytes.to_vec())
+            };
             // Validate the entire access before mutating either halfword.
             for (i, pair) in bytes.as_chunks::<2>().0.iter().enumerate() {
                 let target = address + i as u32 * 2;
@@ -2433,6 +2441,12 @@ impl Bus {
     }
 }
 
+/// CCR is a byte register. A word write takes the low byte and a word read
+/// returns it in both lanes (Mednafen `sh7095.inc` CCR handling).
+fn ccr_word(control: u8) -> u16 {
+    u16::from_be_bytes([control, control])
+}
+
 impl Memory for Bus {
     fn check_exception_access(&self, address: u32, write: Option<u32>) -> Result<(), BusError> {
         self.check_smpc_width(address, 4, write)
@@ -2447,6 +2461,9 @@ impl Memory for Bus {
         Ok(self.read::<1>(address)?[0])
     }
     fn read16(&self, address: u32) -> Result<u16, BusError> {
+        if address == CCR {
+            return Ok(ccr_word(self.cache[0].borrow().control()));
+        }
         if address >= 0xFFFF_FE00 {
             return self.onchip[0].read16(address);
         }
@@ -2469,6 +2486,10 @@ impl Memory for Bus {
         self.write(address, [value])
     }
     fn write16(&mut self, address: u32, value: u16) -> Result<(), BusError> {
+        if address == CCR {
+            self.cache[0].get_mut().set_control(value as u8);
+            return Ok(());
+        }
         if address >= 0xFFFF_FE00 {
             return self.onchip[0].write16(address, value);
         }
@@ -2494,7 +2515,7 @@ impl CpuBus<'_> {
             && (physical < BIOS_SIZE as u32
                 || (LOW_WRAM..LOW_WRAM + WRAM_SIZE as u32).contains(&physical)
                 || (HIGH_WRAM..HIGH_WRAM + WRAM_SIZE as u32).contains(&physical)
-                || address >> 29 == 6)
+                || Cache::partition(address) == 6)
     }
     fn fetch_instruction_word(
         &self,
@@ -2907,6 +2928,10 @@ impl Memory for CpuBus<'_> {
         Ok(value)
     }
     fn read16(&self, address: u32) -> Result<u16, BusError> {
+        if address == CCR && self.cached {
+            let control = self.bus.cache[self.processor as usize].borrow().control();
+            return Ok(ccr_word(control));
+        }
         if address >= 0xFFFF_FE00 {
             if !self.cached && address >= 0xFFFF_FF40 {
                 return Err(BusError::UnsupportedDevice { address, width: 2 });
@@ -2994,6 +3019,12 @@ impl Memory for CpuBus<'_> {
                     .set(self.bus.cpu_bus_clocks[i].get().saturating_add(states));
             }
             self.observe(address, 2, u32::from(value), true);
+            return Ok(());
+        }
+        if address == CCR && self.cached {
+            self.bus.cache[self.processor as usize]
+                .get_mut()
+                .set_control(value as u8);
             return Ok(());
         }
         if address >= 0xFFFF_FE00 {
@@ -3126,6 +3157,31 @@ mod scu_timing_tests {
                     .unwrap();
                 assert_eq!(b.onchip[1].interrupt(), Some((15, 12)));
             }
+        }
+    }
+    #[test]
+    fn ccr_word_access_and_cache_array_partition_mirrors() {
+        // Mednafen sh7095.inc: a CCR word write takes the low byte and a word
+        // read repeats it; partition 4 decodes as the data array (6) and
+        // partition 5 as associative purge (2).
+        let mut b = Bus::default();
+        for processor in [Processor::Master, Processor::Slave] {
+            let mut cpu = b.for_cpu(processor);
+            cpu.write16(CCR, 0x0011).unwrap();
+            assert_eq!(cpu.read8(CCR), Ok(0x01));
+            assert_eq!(cpu.read16(CCR), Ok(0x0101));
+            cpu.write16(CCR, 0x0008).unwrap();
+            assert_eq!(cpu.read8(CCR), Ok(0x08));
+            cpu.write32(0xC000_0010, 0x1234_5678).unwrap();
+            assert_eq!(cpu.read32(0x8000_0010), Ok(0x1234_5678));
+            assert_eq!(cpu.read16(0x8600_0012), Ok(0x5678));
+            cpu.write16(0x8000_0014, 0xABCD).unwrap();
+            assert_eq!(cpu.read16(0xC000_0014), Ok(0xABCD));
+            // Way 0 of set 0 gets a valid HIGH_WRAM tag via the address array.
+            cpu.write32(0x6000_0000 | HIGH_WRAM | 4, 0).unwrap();
+            assert_eq!(cpu.read32(0x6000_0000).map(|tag| tag & 4), Ok(4));
+            cpu.write32(0xA000_0000 | HIGH_WRAM, 0).unwrap();
+            assert_eq!(cpu.read32(0x6000_0000).map(|tag| tag & 4), Ok(0));
         }
     }
     #[test]

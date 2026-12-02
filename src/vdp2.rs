@@ -190,6 +190,10 @@ impl Vdp2 {
     fn word(&self, offset: usize) -> u16 {
         u16::from_be_bytes([self.registers[offset], self.registers[offset + 1]])
     }
+    /// The stored value of the register halfword at `address`.
+    pub(crate) fn register_word(&self, address: u32) -> u16 {
+        self.word((address - VDP2) as usize)
+    }
     fn long(&self, offset: usize) -> u32 {
         u32::from(self.word(offset)) << 16 | u32::from(self.word(offset + 2))
     }

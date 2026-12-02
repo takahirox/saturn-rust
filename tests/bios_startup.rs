@@ -68,6 +68,9 @@ fn vram_size_version_reserved_words_and_neighboring_restrictions() {
             assert_eq!(b.read16(base + offset), Ok(before));
         }
         assert!(b.write16(base + 0x120, 0).is_err());
-        assert!(b.write8(base + 6, 0).is_err());
+        // A byte write merges into its lane and is validated as a halfword.
+        assert!(b.write8(base + 6, 0x80).is_err());
+        b.write8(base + 6, 0).unwrap();
+        assert_eq!(b.read16(base + 6), Ok(0));
     }
 }

@@ -1,28 +1,37 @@
 //! SH7604 §10, signed 32/32 and 64/32 division with 39/6-clock completion.
+//!
+//! The unit decodes a 64-byte window: offsets 0x20–0x3F mirror 0x00–0x1F.
+//! Offsets 0x18/0x1C hold copies of the remainder/quotient latched at
+//! completion and are otherwise plain storage (Mednafen `sh7095.inc`,
+//! Yabause `DVDNTUH`/`DVDNTUL`).
 #[derive(Clone, Default)]
 pub(super) struct Division {
     divisor: u32,
     high: u32,
     low: u32,
+    high_copy: u32,
+    low_copy: u32,
     pub control: u32,
     pub vector: u32,
     pending: Option<(u32, u32, u32, bool)>,
 }
 impl Division {
     pub fn read(&self, offset: u32) -> Option<u32> {
-        Some(match offset {
+        Some(match offset & 0x1F {
             0 => self.divisor,
             4 | 0x14 => self.low,
             8 => self.control,
             0xC => self.vector,
             0x10 => self.high,
+            0x18 => self.high_copy,
+            0x1C => self.low_copy,
             _ => return None,
         })
     }
     pub fn write(&mut self, offset: u32, value: u32) -> bool {
         // Bus accesses during an active divide interlock until its completion.
         self.finish();
-        match offset {
+        match offset & 0x1F {
             0 => self.divisor = value,
             4 => {
                 self.high = if (value as i32) < 0 { u32::MAX } else { 0 };
@@ -36,6 +45,8 @@ impl Division {
                 self.low = value;
                 self.start();
             }
+            0x18 => self.high_copy = value,
+            0x1C => self.low_copy = value,
             _ => return false,
         }
         true
@@ -106,6 +117,8 @@ impl Division {
         if let Some((_, q, r, overflow)) = self.pending.take() {
             self.low = q;
             self.high = r;
+            self.low_copy = q;
+            self.high_copy = r;
             self.control |= u32::from(overflow);
         }
     }
