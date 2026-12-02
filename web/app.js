@@ -279,9 +279,10 @@ function deliverAudio({ pcm }) {
   if (audio.start(samples, stretch)) queuedAudio = [];
 }
 
-function setDisplayRatio(width, height) {
-  const ratio = width === 320 && height === 224 ? "4 / 3" : `${width} / ${height}`;
-  $("player-shell").style.setProperty("--display-ratio", ratio);
+// A Saturn drives a 4:3 television in every resolution: high-resolution and
+// interlaced modes change the dot clock and line count, not the picture shape.
+function setDisplayRatio() {
+  $("player-shell").style.setProperty("--display-ratio", "4 / 3");
 }
 
 function presentFrame({ pixels, width, height }) {
@@ -290,7 +291,7 @@ function presentFrame({ pixels, width, height }) {
   if (screen.width !== width || screen.height !== height) {
     screen.width = width;
     screen.height = height;
-    setDisplayRatio(width, height);
+    setDisplayRatio();
   }
   // The transferred frame remains owned by this page. ImageData can use the
   // same storage for the raw display and the optional shader upload.
@@ -603,7 +604,7 @@ async function reset({ clearMedia = false } = {}) {
     resetting = false;
     screen.width = emulator.state.width;
     screen.height = emulator.state.height;
-    setDisplayRatio(screen.width, screen.height);
+    setDisplayRatio();
   }
 }
 

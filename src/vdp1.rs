@@ -106,6 +106,10 @@ struct RasterLine {
     last: i32,
     end_codes: u8,
     texture: Option<TextureLine>,
+    /// Sprite and polygon rows fill each diagonal step with one extra dot.
+    anti_alias: bool,
+    /// The extra dot before `dot` has been drawn.
+    anti_aliased: bool,
 }
 
 /// Exact quotient/remainder stepping of the existing texture formula. The
@@ -1337,6 +1341,8 @@ impl Vdp1 {
             last: a.distance(b),
             end_codes: 0,
             texture: None,
+            anti_alias: kind <= 4,
+            anti_aliased: false,
         };
         if let Some(clip) = draw.clip {
             line.preclip(clip);
@@ -1413,11 +1419,36 @@ impl Vdp1 {
         } = *line;
         let steps = a.distance(b);
         let n = line.dot;
+        // Sprite and polygon rows are drawn with anti-aliasing: a step that
+        // moves both X and Y first plots one extra dot, sharing the next
+        // dot's color, so adjacent rows leave no gaps. The extra dot
+        // follows the reference VDP1 (Mednafen/Beetle Saturn `aa_xy_inc`):
+        // it takes the X step first when X and Y advance in the same
+        // direction, and the Y step first otherwise. It costs one dot clock.
+        let mut point = a.lerp(b, n, steps);
+        let mut extra = false;
+        if line.anti_alias && n > 0 && !line.anti_aliased {
+            let previous = a.lerp(b, n - 1, steps);
+            if previous.x != point.x && previous.y != point.y {
+                point = if (b.x - a.x).signum() == (b.y - a.y).signum() {
+                    Point {
+                        x: point.x,
+                        y: previous.y,
+                    }
+                } else {
+                    Point {
+                        x: previous.x,
+                        y: point.y,
+                    }
+                };
+                extra = true;
+            }
+        }
+        line.anti_aliased = extra;
         // The cursor advances even for transparent, clipped or mesh pixels.
         // Character data comes from the retained physical word; publication
         // uses the independent framebuffer port.
         (|| {
-            let point = a.lerp(b, n, steps);
             let mut color = c[3];
             if textured {
                 // ST-013 §6.3/fig.6.5: HSS samples only the selected
@@ -1428,13 +1459,28 @@ impl Vdp1 {
                 let mode = c[2] >> 3 & 7;
                 let word =
                     texture.expect("texture data must be fetched before the framebuffer phase");
+                // An RGB character dot is decoded by its top two bits, as on
+                // the reference VDP1 (Mednafen/Beetle Saturn `TexFetch`):
+                // 01 is an end code and, without SPD, 00 is transparent.
                 let (raw, end) = match mode {
-                    0 | 1 => (word >> ((3 - pixel % 4) * 4) & 15, 15),
-                    2..=4 => (word >> ((1 - pixel % 2) * 8) & 255, 255),
-                    _ => (word, 0x7FFF),
+                    0 | 1 => {
+                        let raw = word >> ((3 - pixel % 4) * 4) & 15;
+                        (raw, raw == 15)
+                    }
+                    2..=4 => {
+                        let raw = word >> ((1 - pixel % 2) * 8) & 255;
+                        (raw, raw == 255)
+                    }
+                    _ => (word, word & 0xC000 == 0x4000),
                 };
-                // HSS ignores end codes at every magnification (§6.3).
-                if raw == end && c[2] & 0x80 == 0 && !high_speed {
+                // An end-code dot is never drawn. HSS ignores end codes for
+                // row termination at every magnification (§6.3) but still
+                // leaves the dot transparent (reference VDP1). The dot
+                // itself counts an end code, not its extra dot.
+                if end && c[2] & 0x80 == 0 {
+                    if extra || high_speed {
+                        return;
+                    }
                     line.end_codes += 1;
                     if line.end_codes == 2 {
                         line.dot = line.last;
@@ -1446,7 +1492,8 @@ impl Vdp1 {
                 } else {
                     raw
                 };
-                if raw == 0 && c[2] & 0x40 == 0 {
+                let transparent = if mode == 5 { raw < 0x4000 } else { raw == 0 };
+                if transparent && c[2] & 0x40 == 0 {
                     return;
                 }
                 color = match mode {
@@ -1459,6 +1506,9 @@ impl Vdp1 {
             let shade = std::array::from_fn(|ch| lerp(shade0[ch], shade1[ch], n, steps));
             self.plot(point, color, c[2], shade);
         })();
+        if extra {
+            return false;
+        }
         line.dot += 1;
         if let Some(texture) = &mut line.texture {
             texture.advance();
@@ -1550,6 +1600,8 @@ impl Vdp1 {
     }
 }
 
+#[cfg(test)]
+mod anti_alias_tests;
 #[cfg(test)]
 mod display_journal_tests;
 #[cfg(test)]

@@ -1592,6 +1592,28 @@ impl CdBlock {
         {
             return false;
         }
+        let repeat = if c[2] >> 8 & 0x7F == 0x7F {
+            self.repeat
+        } else {
+            (c[2] >> 8 & 15) as u8
+        };
+        // ST-162 §8.2.2 play mode bit7 leaves the pickup where it is. A
+        // drive already reading sectors only takes the new range and repeat
+        // count; it neither seeks back nor rereads buffered sectors (reference
+        // CD block: Mednafen/Beetle Saturn `StartSeek` no_pickup_change). Games
+        // extend a running read this way while consuming its sectors.
+        if c[2] & 0x8000 != 0 && self.playing && self.seeking == 0 && self.scan.is_none() {
+            if self.rw_active {
+                self.rw.set_end(end);
+            }
+            if field1 != 0xFF_FFFF {
+                self.play_start = start;
+            }
+            self.end = end;
+            self.repeat = repeat;
+            self.repeats = 0;
+            return true;
+        }
         self.software_tray_open = false;
         self.scan = None;
         self.buffer_paused = false;
@@ -1604,11 +1626,6 @@ impl CdBlock {
             self.stop_rw();
         }
         self.at_home = false;
-        let repeat = if c[2] >> 8 & 0x7F == 0x7F {
-            self.repeat
-        } else {
-            (c[2] >> 8 & 15) as u8
-        };
         if (field1 != 0xFF_FFFF && start != self.play_start)
             || end != self.end
             || repeat != self.repeat

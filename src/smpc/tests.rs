@@ -452,6 +452,7 @@ fn fast_clock_optimized_intback_uses_its_own_raster_deadline() {
     issue(&mut s, 0x0E);
     s.advance_clocks(Smpc::SYSTEM_RESET_CLOCKS);
     for cycle in 0..2 {
+        s.vblank_in();
         input(&mut s, &[0, 8, 0xF0]);
         issue(&mut s, 0x10);
         s.vblank_out();
@@ -651,6 +652,7 @@ fn optimized_intback_uses_selected_display_interval_and_reset_cancels_it() {
         s.vblank_out_after(active);
         assert_eq!(s.advance_clocks(8600), Some(0x10));
         assert!(s.take_irq());
+        s.vblank_in();
         input(&mut s, &[0, 8, 0xF0]);
         issue(&mut s, 0x10);
         s.vblank_out_after(active);
@@ -659,6 +661,7 @@ fn optimized_intback_uses_selected_display_interval_and_reset_cancels_it() {
         assert!(!s.take_irq());
         assert_eq!(s.advance_clocks(1), Some(0x10));
         assert!(s.take_irq());
+        s.vblank_in();
         input(&mut s, &[0, 8, 0xF0]);
         issue(&mut s, 0x10);
         s.vblank_out_after(active);
@@ -666,6 +669,49 @@ fn optimized_intback_uses_selected_display_interval_and_reset_cancels_it() {
         assert_eq!(s.advance_clocks(active), None);
         assert!(!s.take_irq());
         assert!(!s.busy());
+    }
+}
+
+#[test]
+fn collection_requested_during_active_display_starts_without_waiting_for_vblank_out() {
+    // ST-169 §2.2 asks for INTBACK inside VBlank. A request during active
+    // display collects at once (Mednafen `JR_WAIT(!vb)` is already met)
+    // instead of keeping SF set through the next field.
+    let active = 224 * 1708;
+    for continued in [false, true] {
+        let mut s = Smpc::default();
+        s.vblank_out_after(active);
+        s.advance_clocks(50_000);
+        if continued {
+            input(&mut s, &[1, 8, 0xF0]);
+            issue(&mut s, 0x10);
+            s.advance_clocks(8600);
+            assert!(s.take_irq());
+            s.write(SMPC + 1, 0x81).unwrap();
+        } else {
+            input(&mut s, &[0, 8, 0xF0]);
+            issue(&mut s, 0x10);
+        }
+        // First (measured) collection: the status bound, no VBlank-out wait.
+        assert_eq!(s.clocks_to_event(), 8600);
+        assert_eq!(s.advance_clocks(8600), Some(0x10));
+        assert!(s.take_irq() && !s.sf && !s.busy());
+        // Optimized: ready one millisecond before VBlank-in, counted from
+        // VBlank-out rather than from the request.
+        input(&mut s, &[0, 8, 0xF0]);
+        issue(&mut s, 0x10);
+        let elapsed = if continued { 67_200 } else { 58_600 };
+        assert_eq!(s.clocks_to_event(), active - 26875 - elapsed);
+        // A request after that point collects at once; VBlank-in still
+        // cuts it off and clears SF without a packet or IRQ.
+        s.advance_clocks(active - 26875 - elapsed);
+        assert!(s.take_irq());
+        s.advance_clocks(20_000);
+        input(&mut s, &[0, 8, 0xF0]);
+        issue(&mut s, 0x10);
+        assert_eq!(s.clocks_to_event(), 8600);
+        s.vblank_in();
+        assert!(!s.sf && !s.busy() && !s.take_irq());
     }
 }
 

@@ -197,13 +197,14 @@ override normal cycle commands; vertical cell-scroll reads require the early
 NBG0/NBG1 slots. ZMCTL is implemented and its reserved encoding is rejected.
 Line-scroll intervals, windows, back/line colors, all rotation-parameter words
 and per-line coefficients retain their fetched values. Per-dot coefficients
-read live data through a dedicated coefficient bank or CRAM. Palette and
+read live data through a coefficient bank or CRAM; without either, the
+line-start coefficient holds for the line (reference VDP2). Palette and
 color-offset changes remain live independently of those table reads.
 
 The original MIT FETCHG synthetic BIOS writes every control/table/pixel itself.
 Native and production Wasm/Canvas compare bandwidth starvation/recovery,
 misbanked grants, split A0/A1, 8/16-bit formats, current/next-line windows,
-held per-line coefficients and per-dot coefficient-bank removal/recovery.
+held per-line coefficients and per-dot coefficient-bank assignment/removal.
 Both cold resets and five mutated guest color literals retain independent
 expectations. The expanded ROM hash is
 `74ffd46da1859432343b8c62d27c68499461511f2989f3d7678e89c133208419`.
@@ -2362,7 +2363,8 @@ raster-time table/window/reload behavior and VRAM-cycle arbitration remain requi
 
 VDP1 HSS/EOS now samples the selected original X parity on reduced scaled and
 distorted sprite rows, after flip, while unchanged/enlarged rows retain ordinary
-sampling. HSS ignores end codes at every magnification. Independent pixel vectors
+sampling. HSS ignores end codes for row termination at every magnification;
+end-code dots are not drawn. Independent pixel vectors
 cover these cases, plus MODR and invalid controls. The original MIT HSSG BIOS
 executes seven real draws and polls CEF, then records 28 framebuffer words and
 MODR. Native/Wasm/Canvas assert exact results and restart; clearing only its six

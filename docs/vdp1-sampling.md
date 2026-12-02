@@ -27,7 +27,10 @@ coverage or physical drawing bandwidth.
   This also agrees with ST-013-R3 p.81. The expansion/ECD=0 row of the
   [ECD summary table](https://www.infochunk.com/saturn/segahtml_en/hard/vdp1/hon/p06_34.htm)
   conflicts with that explicit rule and is not used to override it. ECD=1
-  disables end codes independently; transparency still follows SPD.
+  disables end codes independently; transparency still follows SPD. RGB dots
+  are decoded by their top two bits as on the reference VDP1: 01 is an end
+  code and, without SPD, 00 is transparent. Under HSS an end-code dot does not
+  end the row and is not drawn.
 - [ST-013-SP1-052794](https://github.com/luckyseoul/saturn-docs/blob/main/files/ST-013-SP1-052794.pdf),
   introduction and §§1.1–1.2, explains that version 0 lacks HSS/EOS/Pclp. It
   does not remove these version-1 functions or provide another stepping rule.

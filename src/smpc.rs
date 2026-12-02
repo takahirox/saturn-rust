@@ -248,6 +248,11 @@ pub struct Smpc {
     irq: bool,
     measured_collection: bool,
     clock_352: bool,
+    // Raster position as seen by the SMPC: VBlank state, reference clocks
+    // since the last VBlank-out and the length of that display interval.
+    in_vblank: bool,
+    since_vblank_out: u32,
+    active_interval: u32,
 }
 impl Default for Smpc {
     fn default() -> Self {
@@ -286,6 +291,9 @@ impl Default for Smpc {
             irq: false,
             measured_collection: false,
             clock_352: false,
+            in_vblank: true,
+            since_vblank_out: 0,
+            active_interval: 0,
         }
     }
 }
@@ -389,12 +397,17 @@ impl Smpc {
         let buttons = self.buttons;
         let analog = self.analog;
         let th = self.th;
+        let (in_vblank, since_vblank_out, active_interval) =
+            (self.in_vblank, self.since_vblank_out, self.active_interval);
         *self = Self {
             region,
             battery,
             buttons,
             analog,
             th,
+            in_vblank,
+            since_vblank_out,
+            active_interval,
             #[cfg(any(test, feature = "kernel-experiment"))]
             quiet_interval_enabled: self.quiet_interval_enabled,
             #[cfg(any(test, feature = "kernel-experiment"))]
@@ -407,9 +420,14 @@ impl Smpc {
         self.settle_quiet_interval();
         let region = self.region;
         let battery = self.battery.clone();
+        let (in_vblank, since_vblank_out, active_interval) =
+            (self.in_vblank, self.since_vblank_out, self.active_interval);
         *self = Self {
             region,
             battery,
+            in_vblank,
+            since_vblank_out,
+            active_interval,
             #[cfg(any(test, feature = "kernel-experiment"))]
             quiet_interval_enabled: self.quiet_interval_enabled,
             #[cfg(any(test, feature = "kernel-experiment"))]
@@ -423,6 +441,8 @@ impl Smpc {
         request
     }
     pub(crate) fn vblank_in(&mut self) {
+        self.settle_quiet_interval();
+        self.in_vblank = true;
         self.latched_reset_button = self.reset_button;
         if self.peripheral_phase && self.pending.is_some_and(|(command, _)| command == 0x10) {
             self.settle_quiet_interval();
@@ -446,17 +466,41 @@ impl Smpc {
         self.vblank_out_after(active);
     }
     pub(crate) fn vblank_out_after(&mut self, active_clocks: u32) {
+        self.settle_quiet_interval();
+        self.in_vblank = false;
+        self.since_vblank_out = 0;
+        self.active_interval = active_clocks;
         if self.await_vblank {
-            self.settle_quiet_interval();
-            self.await_vblank = false;
-            // ST-169 §3.2: first measure collection; optimization then places
-            // readiness one millisecond before the selected VBlank-in deadline.
-            let clocks = if self.measured_collection && self.input[1] & 2 == 0 {
-                active_clocks.saturating_sub(26_875)
-            } else {
-                Self::STATUS_CLOCKS
-            };
-            self.pending = Some((0x10, clocks));
+            self.start_collection();
+        }
+    }
+    /// Begin peripheral collection now, outside VBlank. ST-169 §3.2: the
+    /// first request is measured; optimization then places readiness one
+    /// millisecond before the selected VBlank-in deadline. A request made
+    /// after that point collects at once and VBlank-in may still cut it off.
+    fn start_collection(&mut self) {
+        self.await_vblank = false;
+        let clocks = if self.measured_collection && self.input[1] & 2 == 0 {
+            self.active_interval
+                .saturating_sub(26_875)
+                .saturating_sub(self.since_vblank_out)
+                .max(Self::STATUS_CLOCKS)
+        } else {
+            Self::STATUS_CLOCKS
+        };
+        self.pending = Some((0x10, clocks));
+    }
+    /// Collection waits for VBlank-out when requested during VBlank, as
+    /// ST-169 §2.2 prescribes. The manual does not define a request made
+    /// during active display; like the reference SMPC (Mednafen/Beetle
+    /// Saturn `JR_WAIT(!vb)`), collection then starts immediately instead
+    /// of holding SF for a whole extra field.
+    fn request_collection(&mut self) {
+        self.peripheral_phase = true;
+        if self.in_vblank {
+            self.await_vblank = true;
+        } else {
+            self.start_collection();
         }
     }
     pub(crate) fn advance_clocks(&mut self, clocks: u32) -> Option<u8> {
@@ -510,6 +554,7 @@ impl Smpc {
     }
 
     fn advance_exact(&mut self, clocks: u32) -> Option<u8> {
+        self.since_vblank_out = self.since_vblank_out.saturating_add(clocks);
         for port in &mut self.digital {
             port.advance(clocks);
         }
@@ -745,6 +790,7 @@ impl Smpc {
         match address - SMPC {
             offset @ 1..=0x0D if offset & 1 != 0 => {
                 let i = ((offset - 1) / 2) as usize;
+                let mut collect = false;
                 if i == 0
                     && self.command == 0x10
                     && self.busy()
@@ -756,8 +802,7 @@ impl Smpc {
                         self.end_peripherals();
                     } else if self.await_continue && (value ^ self.input[0]) & 0x80 != 0 {
                         self.await_continue = false;
-                        self.await_vblank = true;
-                        self.peripheral_phase = true;
+                        collect = true;
                     }
                 } else if self.busy() {
                     return Err(self.access_fault(
@@ -768,6 +813,9 @@ impl Smpc {
                     ));
                 }
                 self.input[i] = value;
+                if collect {
+                    self.request_collection();
+                }
             }
             0x63 if value == 1 => self.sf = true,
             0x63 => {
@@ -843,8 +891,7 @@ impl Smpc {
                 self.command = value;
                 self.output[31] = value;
                 if value == 0x10 && self.input[0] == 0 {
-                    self.peripheral_phase = true;
-                    self.await_vblank = true;
+                    self.request_collection();
                 } else {
                     self.pending = Some((value, clocks));
                 }

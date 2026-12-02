@@ -144,19 +144,13 @@ impl Vdp2 {
         self.registers[0xB3] &= !7;
         self.rotation_read.previous = Some(y);
         self.rotation_read.line = Some(y);
+        // The line-start coefficient is read whatever the bank roles. It
+        // serves the whole line unless per-dot reads are possible.
         for parameter in 0..2 {
             self.rotation_read.coefficients[parameter] =
-                if self.rotation_long(parameter, 0x5C) & 0x03FFFFC0 == 0 {
-                    self.read_coefficient(parameter, 0, y, false)
-                } else {
-                    None
-                };
+                self.read_coefficient(parameter, 0, y, false, false);
             self.rotation_read.single_coefficients[parameter] =
-                if self.rotation_long(parameter, 0x5C) & 0x03FFFFC0 == 0 {
-                    self.read_coefficient(parameter, 0, y, true)
-                } else {
-                    None
-                };
+                self.read_coefficient(parameter, 0, y, true, false);
         }
     }
     fn rotation_delta(&self, parameter: usize, index: usize) -> i64 {
@@ -291,14 +285,29 @@ impl Vdp2 {
         y: usize,
         single: bool,
     ) -> Option<Coefficient> {
-        if self.beam_rendering && self.rotation_long(parameter, 0x5C) & 0x03FFFFC0 == 0 {
-            return if single {
-                self.rotation_read.single_coefficients[parameter]
-            } else {
-                self.rotation_read.coefficients[parameter]
-            };
+        let line = if single {
+            self.rotation_read.single_coefficients[parameter]
+        } else {
+            self.rotation_read.coefficients[parameter]
+        };
+        if self.beam_rendering
+            && (self.rotation_long(parameter, 0x5C) & 0x03FFFFC0 == 0
+                || !self.per_dot_coefficients())
+        {
+            return line;
         }
-        self.read_coefficient(parameter, x, y, single)
+        self.read_coefficient(parameter, x, y, single, true)
+    }
+    /// Per-dot coefficient reads need CRKTE or a VRAM bank assigned to the
+    /// coefficient table. Without either, ST-058 §6.4 leaves the table
+    /// unreadable during display; as on the reference VDP2 (Mednafen/Beetle
+    /// Saturn `perdot_mask`), the line-start coefficient then holds for the
+    /// whole line and the per-dot increment has no effect.
+    fn per_dot_coefficients(&self) -> bool {
+        self.word(0xE) & 0x8000 != 0
+            || [0, 0x20000, 0x40000, 0x60000]
+                .into_iter()
+                .any(|address| self.rotation_access(4, address, 1))
     }
     fn read_coefficient(
         &self,
@@ -306,6 +315,7 @@ impl Vdp2 {
         x: usize,
         y: usize,
         single: bool,
+        per_dot: bool,
     ) -> Option<Coefficient> {
         let control = self.word(0xB4) >> (parameter * 8);
         if control & 1 == 0 {
@@ -320,18 +330,20 @@ impl Vdp2 {
         let address = (bank * 0x10000)
             .wrapping_add(index as usize)
             .wrapping_mul(if short { 2 } else { 4 });
-        // §6.2/6.4: per-line coefficients can come from any bank. Per-dot
-        // coefficients need a dedicated rotation coefficient bank, or CRAM.
-        if self.beam_rendering
+        // §6.2/6.4: per-line coefficients can come from any bank. A per-dot
+        // read outside the coefficient banks returns zero data, as on the
+        // reference VDP2 (Mednafen/Beetle Saturn): coefficient zero, MSB
+        // clear and line color zero.
+        if per_dot
+            && self.beam_rendering
             && self.word(0xE) & 0x8000 == 0
-            && self.rotation_long(parameter, 0x5C) & 0x03FFFFC0 != 0
             && !self.rotation_access(4, address, 1)
         {
             return Some(Coefficient {
-                transparent: true,
+                transparent: false,
                 value: 0,
                 mode,
-                line_color: None,
+                line_color: (!short && control & 0x10 != 0).then_some(0),
             });
         }
         // ST-058 §6.4 pp.163/167: CRKTE uses the latter 2 KiB of CRAM,
@@ -1133,7 +1145,7 @@ mod tests {
         assert_eq!(v.rotation_read.starts, [[0; 3]; 2]);
     }
     #[test]
-    fn line_coefficients_are_captured_but_dot_coefficients_require_their_own_bank() {
+    fn line_coefficients_hold_without_a_coefficient_bank_and_dot_reads_use_one() {
         let mut v = Vdp2::default();
         for (at, value) in [
             (0, 0x8000),
@@ -1160,7 +1172,18 @@ mod tests {
         v.beam_rendering = false;
         v.begin_scanline(2);
         v.beam_rendering = true;
-        assert!(v.coefficient(0, 2, 2, false).unwrap().transparent); // no coefficient port in B0
+        // No coefficient bank or CRKTE: per-dot reads are impossible and the
+        // line-start coefficient holds across the line.
+        let held = v.coefficient(0, 2, 2, false).unwrap();
+        assert!(!held.transparent);
+        assert_eq!(held.value, v.rotation_read.coefficients[0].unwrap().value);
+        assert_eq!(v.coefficient(0, 7, 2, false).unwrap().value, held.value);
+        // A coefficient bank elsewhere (A0) enables per-dot reads; B0 then
+        // supplies zero data rather than a transparent dot.
+        v.write16(VDP2 + 0xE, 0x301).unwrap();
+        let zero = v.coefficient(0, 2, 2, false).unwrap();
+        assert!(!zero.transparent);
+        assert_eq!(zero.value, 0);
         v.write16(VDP2 + 0xE, 0x310).unwrap();
         let coefficient = v.coefficient(0, 2, 2, false).unwrap();
         assert!(!coefficient.transparent);
