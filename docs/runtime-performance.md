@@ -6,6 +6,9 @@ the next experiment priorities, see [Web optimization research](web-optimization
 Related to #17. BIOS initialization correctness and real-time throughput are
 separate requirements. This local follow-up does not close the hardware tracker.
 
+The desktop WebGPU experiment compares VDP2 color calculation against the
+production software renderer. [Issue #280 experiment](gpu-rendering-issue-280.md)
+
 ## Problem and expected outcome
 
 At upstream `e69250e`, a release native run of 60 fields of authorized local

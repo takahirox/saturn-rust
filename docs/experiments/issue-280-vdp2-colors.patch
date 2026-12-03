@@ -1,0 +1,952 @@
+diff --git a/scripts/benchmark-player.mjs b/scripts/benchmark-player.mjs
+index 206075f..71a8441 100644
+--- a/scripts/benchmark-player.mjs
++++ b/scripts/benchmark-player.mjs
+@@ -2 +2 @@ import assert from "node:assert/strict";
+-import { readFile } from "node:fs/promises";
++import { readFile, writeFile } from "node:fs/promises";
+@@ -18,0 +19,2 @@ const {values} = parseArgs({options:{
++  profile:{type:"string"},timing:{type:"string",default:"relaxed"},
++  "field-latency":{type:"boolean",default:false}, "gpu-colors":{type:"string"},
+@@ -24,0 +27 @@ assert(values["display-filter"] === undefined || ["clean", "composite", "s-video
++assert(["relaxed", "exact"].includes(values.timing));
+@@ -47,3 +50,26 @@ const assets = new Map(), hashes = {};
+-for (const file of ["index.html", "style.css", "app.js", "bios-library.js", "crt-display.js", "audio.js", "audio-worklet.js", "video-render-client.js", "video-worker.js", "worker-emulator.js", "playback-client.js", "playback-worker.js", "console-saves.js", "sound-client.js", "sound-worker.js"]) {
+-  try { const bytes = await readFile(web + "/" + file); assets.set("/" + file, bytes); hashes[file] = createHash("sha256").update(bytes).digest("hex"); }
+-  catch (error) { if (error.code !== "ENOENT" || !["bios-library.js", "crt-display.js", "worker-emulator.js", "playback-client.js", "playback-worker.js", "console-saves.js", "sound-client.js", "sound-worker.js"].includes(file)) throw error; }
++for (const file of ["index.html", "style.css", "app.js", "bios-library.js", "disc-library.js", "crt-display.js", "audio.js", "audio-worklet.js", "video-render-client.js", "video-worker.js", "worker-emulator.js", "playback-client.js", "playback-worker.js", "console-saves.js", "sound-client.js", "sound-worker.js", ...(values["gpu-colors"] ? ["vdp2-gpu-colors.js"] : [])]) {
++  try {
++    let bytes = await readFile(web + "/" + file);
++    if (file === "playback-worker.js" && values["field-latency"]) {
++      const source = bytes.toString();
++      const instrumented = source
++        .replace("  const beforeField = Number(machine.frames());", "  const benchStarted = performance.timeOrigin + performance.now();\n  const beforeField = Number(machine.frames());")
++        .replace("const identity = { sequence:", "const identity = { benchStarted, sequence:")
++        .replace('type: "frame", sequence: id,', 'type: "frame", benchStarted, sequence: id,');
++      assert(instrumented.includes("const identity = { benchStarted, sequence:") && instrumented.includes('type: "frame", benchStarted, sequence: id,'));
++      bytes = Buffer.from(instrumented);
++    }
++    if (file === "video-worker.js" && values["field-latency"]) {
++      const source = bytes.toString();
++      const instrumented = source
++        .replace(/let chain = init\(\).then\((async )?\(\) => \{/, (_, async = "") =>
++          `let benchWasm, benchReplayMs = 0;\nlet chain = init().then(${async}(wasm) => {\n  benchWasm = wasm;`)
++        .replace("renderer.replay(data.bytes);", "const replay = performance.now();\n      renderer.replay(data.bytes);\n      benchReplayMs += performance.now() - replay;")
++        .replace("presentationPort.postMessage({ ...data.presentation,", "const benchRenderer = { replayMs: benchReplayMs, wasmBytes: benchWasm.memory.buffer.byteLength };\n      benchReplayMs = 0;\n      presentationPort.postMessage({ ...data.presentation, benchRenderer,");
++      assert(instrumented.includes("benchWasm = wasm;") && instrumented.includes("{ ...data.presentation, benchRenderer,"));
++      bytes = Buffer.from(instrumented);
++    }
++    assets.set("/" + file, bytes);
++    hashes[file] = createHash("sha256").update(bytes).digest("hex");
++  }
++  catch (error) { if (error.code !== "ENOENT" || !["bios-library.js", "disc-library.js", "crt-display.js", "worker-emulator.js", "playback-client.js", "playback-worker.js", "console-saves.js", "sound-client.js", "sound-worker.js"].includes(file)) throw error; }
+@@ -77 +103,4 @@ try {
+-  await page.goto(origin);
++  const params = new URLSearchParams({ timing: values.timing });
++  if (values["gpu-colors"]) params.set("gpu-colors", values["gpu-colors"]);
++  const started = performance.now();
++  await page.goto(`${origin}/?${params}`);
+@@ -79,0 +109 @@ try {
++  const readyMs = performance.now() - started;
+@@ -93 +123 @@ try {
+-      draws:0, events:[], ticks:0, gaps:[], submissions:[], lastDraw:null,
++      draws:0, events:[], ticks:0, gaps:[], latencies:[], submissions:[], colors:[], renderer:[], lastDraw:null,
+@@ -131,0 +162,3 @@ try {
++        if (packet.benchStarted) state.latencies.push(performance.timeOrigin + performance.now() - packet.benchStarted);
++        state.colors.push(packet.colors);
++        state.renderer.push(packet.benchRenderer);
+@@ -139,0 +173 @@ try {
++  const playStarted = performance.now();
+@@ -141,0 +176,2 @@ try {
++  await page.waitForFunction(() => playbackMeasurement.draws > 0);
++  const firstFieldMs = performance.now() - playStarted;
+@@ -150,0 +187,7 @@ try {
++  const cdp = await page.context().newCDPSession(page);
++  if (values.profile) {
++    await cdp.send("Tracing.start", {
++      categories: "v8,disabled-by-default-v8.cpu_profiler,devtools.timeline",
++      transferMode: "ReturnAsStream",
++    });
++  }
+@@ -155 +198 @@ try {
+-      fields:s.fields(),draws:s.draws,ticks:s.ticks,gaps:s.gaps.length,submissions:s.submissions.length,
++      fields:s.fields(),draws:s.draws,ticks:s.ticks,gaps:s.gaps.length,latencies:s.latencies.length,submissions:s.submissions.length,colors:s.colors.length,
+@@ -170,0 +214 @@ try {
++    const latencies = s.latencies.slice(before.latencies).sort((a,b)=>a-b);
+@@ -172 +216,8 @@ try {
+-    const p95 = samples => samples[Math.ceil(samples.length * .95) - 1];
++    const colors = s.colors.slice(before.colors).filter(Boolean);
++    const renderer = s.renderer.slice(before.colors).filter(Boolean);
++    const gpuFields = colors.filter(field => field.backend === "webgpu");
++    const percentile = (samples, q) => samples[Math.ceil(samples.length * q) - 1];
++    const distribution = samples => ({
++      p50:percentile(samples,.50), p95:percentile(samples,.95), p99:percentile(samples,.99),
++      max:samples.at(-1), over50ms:samples.filter(time=>time > 50).length,
++    });
+@@ -174 +225,17 @@ try {
+-      p95:p95(gaps),p99:gaps[Math.ceil(gaps.length*.99)-1],submissionP95:p95(submissions),
++      p95:percentile(gaps,.95),p99:percentile(gaps,.99),submissionP95:percentile(submissions,.95),
++      gaps:distribution(gaps), latency:distribution(latencies), latencySamples:latencies.length,
++      renderer:renderer.length ? {
++        fields:renderer.length, wasmBytes:Math.max(...renderer.map(field=>field.wasmBytes)),
++        replayMs:distribution(renderer.map(field=>field.replayMs).sort((a,b)=>a-b)),
++      } : null,
++      gpuColors:gpuFields.length ? {
++        fields:gpuFields.length, adapter:gpuFields[0].adapter, bufferBytes:Math.max(...gpuFields.map(field=>field.bufferBytes)),
++        uploadBytes:gpuFields.reduce((sum, field)=>sum + field.uploadBytes, 0),
++        readbackBytes:gpuFields.reduce((sum, field)=>sum + field.readbackBytes, 0),
++        ...Object.fromEntries(["inputsMs","prepareMs","uploadMs","submitMs","syncAndMapMs","readbackCopyMs","computeMs","totalMs"].map(name =>
++          [name, distribution(gpuFields.map(field=>field[name]).filter(value=>value !== null).sort((a,b)=>a-b))])),
++      } : null,
++      colorFallbacks:colors.filter(field=>field.backend !== "webgpu").reduce((counts,field) => {
++        counts[field.reason] = (counts[field.reason] ?? 0) + 1;
++        return counts;
++      }, {}),
+@@ -177 +244,2 @@ try {
+-      audioBefore:audio,audioAfter:{...s.app.audio.stats},fps:(s.fields()-before.fields)*1000/elapsed };
++      audioBefore:audio,audioAfter:{...s.app.audio.stats},audioContext:s.app.audio.context?.state,
++      fps:(s.fields()-before.fields)*1000/elapsed };
+@@ -178,0 +247,15 @@ try {
++  if (values.profile) {
++    const completed = once(cdp, "Tracing.tracingComplete");
++    await cdp.send("Tracing.end");
++    const [{ stream }] = await completed;
++    const chunks = [];
++    try {
++      for (;;) {
++        const chunk = await cdp.send("IO.read", { handle: stream });
++        chunks.push(Buffer.from(chunk.data, chunk.base64Encoded ? "base64" : "utf8"));
++        if (chunk.eof) break;
++      }
++    } finally { await cdp.send("IO.close", { handle: stream }); }
++    await writeFile(resolve(values.profile), Buffer.concat(chunks));
++  }
++  const mainPageHeap = await cdp.send("Runtime.getHeapUsage");
+@@ -201,0 +285,4 @@ try {
++  if (values["field-latency"]) assert(windows.every(window => window.fields === window.latencySamples));
++  if (["on", "timestamps"].includes(values["gpu-colors"])) {
++    assert(windows.every(window => window.fields === window.gpuColors?.fields), "every measured field must use hardware WebGPU");
++  }
+@@ -208 +295,2 @@ try {
+-    browser:browser.version(),displayFilter:values["display-filter"] ?? "default",hashes,warmup,fixedFields,inputEvents:events.length,windows,final,errors,
++    browser:browser.version(),displayFilter:values["display-filter"] ?? "default",timing:values.timing,hashes,warmup,fixedFields,inputEvents:events.length,windows,final,errors,
++    startup:{readyMs,firstFieldMs},mainPageHeap,
+diff --git a/scripts/benchmark-vdp2-colors.mjs b/scripts/benchmark-vdp2-colors.mjs
+new file mode 100644
+index 0000000..fed0056
+--- /dev/null
++++ b/scripts/benchmark-vdp2-colors.mjs
+@@ -0,0 +1,150 @@
++// Issue #280 fixed-work comparison. Real renderer Workers and Canvas on both
++// sides. PCM is drained in full. Use benchmark-player.mjs for real-time audio.
++import assert from "node:assert/strict";
++import { createHash } from "node:crypto";
++import { once } from "node:events";
++import { readFile } from "node:fs/promises";
++import { createServer } from "node:http";
++import { join } from "node:path";
++import { parseArgs } from "node:util";
++import { chromium } from "playwright";
++
++const { values } = parseArgs({ options: {
++  baseline: { type: "string" }, candidate: { type: "string" },
++  guest: { type: "string", default: "hardware-lab" },
++  warmup: { type: "string", default: "180" }, fields: { type: "string", default: "360" },
++  order: { type: "string", default: "ABBAAB" }, exact: { type: "boolean", default: false },
++} });
++assert(values.baseline && values.candidate, "Give frozen web roots as --baseline and --candidate");
++assert(["hardware-lab", "prism-courier"].includes(values.guest));
++const warmup = Number(values.warmup), fields = Number(values.fields);
++assert(Number.isSafeInteger(warmup) && warmup >= 0);
++assert(Number.isSafeInteger(fields) && fields > 0);
++assert(/^[AB]+$/.test(values.order) && values.order.includes("A") && values.order.includes("B"));
++
++const files = new Map(), hashes = {};
++async function add(url, path) {
++  const bytes = await readFile(path);
++  files.set(url, bytes);
++  hashes[url] = createHash("sha256").update(bytes).digest("hex");
++}
++for (const [variant, root] of [["A", values.baseline], ["B", values.candidate]]) {
++  for (const name of ["pkg/saturn_rust.js", "pkg/saturn_rust_bg.wasm", "pkg/saturn_rust_compatible_bg.wasm",
++    "video-worker.js", "video-render-client.js", ...(variant === "B" ? ["vdp2-gpu-colors.js"] : [])]) {
++    await add(`/${variant}/${name}`, join(root, name));
++  }
++}
++for (const name of values.guest === "hardware-lab" ? ["hardware-lab.cue", "hardware-lab.iso", "hardware-lab-audio.bin"] : ["prism-courier.iso"]) {
++  await add(`/guest/${name}`, join("web", name));
++}
++const server = createServer((req, res) => {
++  const path = new URL(req.url, "http://localhost").pathname;
++  if (req.method !== "GET") { res.writeHead(405).end(); return; }
++  if (path === "/") {
++    res.setHeader("Content-Type", "text/html");
++    res.end("<!doctype html><title>VDP2 color benchmark</title><canvas></canvas>");
++    return;
++  }
++  const bytes = files.get(path);
++  if (!bytes) { res.writeHead(404).end(); return; }
++  res.setHeader("Content-Type", path.endsWith(".wasm") ? "application/wasm" : path.endsWith(".js") ? "text/javascript" : "application/octet-stream");
++  res.end(bytes);
++});
++
++let browser;
++try {
++  server.listen(0, "127.0.0.1");
++  await once(server, "listening");
++  const origin = `http://127.0.0.1:${server.address().port}`;
++  const runs = [];
++  for (const variant of values.order) {
++    browser = await chromium.launch({ headless: true, channel: process.env.BROWSER_CHANNEL, args: ["--enable-gpu"] });
++    const version = browser.version();
++    const page = await browser.newPage();
++    await page.route("**/*", route => route.request().url().startsWith(origin + "/") && route.request().method() === "GET" ? route.continue() : route.abort());
++    await page.goto(origin + (variant === "B" ? "/?gpu-colors=on" : "/"));
++    const run = await page.evaluate(async ({ variant, guest, warmup, fields, exact }) => {
++      const { default: init, Emulator } = await import(`/${variant}/pkg/saturn_rust.js`);
++      const { VideoRenderClient } = await import(`/${variant}/video-render-client.js`);
++      const start = performance.now();
++      await init();
++      const machine = new Emulator();
++      const client = new VideoRenderClient();
++      const fetchBytes = async name => new Uint8Array(await (await fetch("/guest/" + name)).arrayBuffer());
++      try {
++        const disc = await fetchBytes(guest + ".iso");
++        if (guest === "hardware-lab") {
++          const cue = await (await fetch("/guest/hardware-lab.cue")).text();
++          const audio = await fetchBytes("hardware-lab-audio.bin");
++          const bytes = new Uint8Array(disc.length + audio.length);
++          bytes.set(disc);
++          bytes.set(audio, disc.length);
++          machine.reset_cue(cue, "hardware-lab.iso\0hardware-lab-audio.bin",
++            Uint32Array.of(disc.length, audio.length), bytes);
++        } else machine.reset_disc(disc);
++        machine.set_fast_mode(!exact);
++        await client.ready;
++        client.activate();
++        if (!machine.enable_video_transport(true)) throw new Error("Video transport failed to start");
++        const readyMs = performance.now() - start;
++        const canvas = document.querySelector("canvas");
++        const context = canvas.getContext("2d");
++        const pending = [], pcm = [], latencies = [];
++        let lastPixels, gpuFields = 0, measuredFields = 0;
++        async function present(item, measured) {
++          const { pixels, width, height, frames, colors } = await item.receipt;
++          if (frames !== item.fields) throw new Error("Field order changed");
++          if (canvas.width !== width || canvas.height !== height) {
++            canvas.width = width;
++            canvas.height = height;
++          }
++          context.putImageData(new ImageData(new Uint8ClampedArray(pixels.buffer), width, height), 0, 0);
++          if (measured) {
++            measuredFields++;
++            if (colors?.backend === "webgpu") gpuFields++;
++            latencies.push(performance.now() - item.start);
++            lastPixels = pixels;
++          }
++        }
++        async function advance(count, measured) {
++          for (let i = 0; i < count; i++) {
++            await client.waitForCapacity();
++            const start = performance.now(), fields = Number(machine.frames()) + 1;
++            machine.advance_video_field();
++            if (Number(machine.frames()) !== fields) throw new Error("Guest field count changed");
++            const samples = machine.audio_samples(8192);
++            if (measured) pcm.push(samples);
++            pending.push({ receipt:client.submit(fields), start, fields });
++            if (pending.length === 2) await present(pending.shift(), measured);
++          }
++          while (pending.length) await present(pending.shift(), measured);
++        }
++        await advance(warmup, false);
++        const began = performance.now();
++        await advance(fields, true);
++        const elapsedMs = performance.now() - began;
++        if (measuredFields !== fields || (variant === "B" && gpuFields !== fields)) throw new Error("Missing measured field or GPU result");
++        const digest = async bytes => Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)),
++          value => value.toString(16).padStart(2, "0")).join("");
++        const allSamples = await new Blob(pcm).arrayBuffer();
++        latencies.sort((a,b)=>a-b);
++        const q = fraction => latencies[Math.ceil(latencies.length * fraction) - 1];
++        return { measuredFields, gpuFields, elapsedMs, fps:fields*1000/elapsedMs, readyMs,
++          latencyMs: { p50:q(.5), p95:q(.95), p99:q(.99), max:latencies.at(-1) },
++          clocks:machine.peripheral_clocks().toString(), audioFrames:allSamples.byteLength / 4,
++          audioDropped:machine.audio_dropped(), imageHash:await digest(lastPixels), pcmHash:await digest(allSamples) };
++      } finally { client.close(); machine.free(); }
++    }, { variant, guest: values.guest, warmup, fields, exact: values.exact });
++    runs.push({ variant, browser:version, ...run });
++    await browser.close();
++    browser = null;
++  }
++  for (const run of runs) for (const key of ["measuredFields", "clocks", "audioFrames", "audioDropped", "imageHash", "pcmHash"]) {
++    assert.equal(run[key], runs[0][key], `Mismatch in ${key}`);
++  }
++  console.log(JSON.stringify({ guest:values.guest, order:values.order, timing:values.exact ? "exact" : "relaxed",
++    warmup, fields, hashes, runs }, null, 2));
++} finally {
++  await browser?.close();
++  await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
++}
+diff --git a/scripts/verify-video-worker.mjs b/scripts/verify-video-worker.mjs
+index 6bcbaef..5ac42f9 100644
+--- a/scripts/verify-video-worker.mjs
++++ b/scripts/verify-video-worker.mjs
+@@ -12 +12,10 @@ import { chromium } from "playwright";
+-const { values } = parseArgs({ options: { pkg: { type: "string", default: "web/pkg" } } });
++const { values } = parseArgs({ options: {
++  web: { type: "string", default: "web" },
++  pkg: { type: "string" },
++  "reference-pkg": { type: "string" },
++  "gpu-colors": { type: "string" },
++} });
++const mode = values["gpu-colors"];
++assert(mode === undefined || ["on", "unavailable", "lose", "timestamps"].includes(mode));
++if (mode) assert(values["reference-pkg"], "GPU modes require a software reference package");
++const pkg = values.pkg ?? resolve(values.web, "pkg");
+@@ -15,3 +24,6 @@ for (const [url, file] of [
+-  ["/pkg/saturn_rust.js", resolve(values.pkg, "saturn_rust.js")],
+-  ["/pkg/saturn_rust_bg.wasm", resolve(values.pkg, "saturn_rust_bg.wasm")],
+-  ...["video-worker.js", "video-render-client.js"].map(name => ["/" + name, resolve("web", name)]),
++  ["/pkg/saturn_rust.js", resolve(pkg, "saturn_rust.js")],
++  ["/pkg/saturn_rust_bg.wasm", resolve(pkg, "saturn_rust_bg.wasm")],
++  ...((values["reference-pkg"] ? ["saturn_rust.js", "saturn_rust_bg.wasm"] : [])
++    .map(name => ["/reference/" + name, resolve(values["reference-pkg"], name)])),
++  ...["video-worker.js", "video-render-client.js", ...(mode ? ["vdp2-gpu-colors.js"] : [])]
++    .map(name => ["/" + name, resolve(values.web, name)]),
+@@ -24,2 +36,5 @@ const fixtures = [];
+-for (const [name, marker] of [["rotation-fetch-tile", 0x0600DC0C], ["rotation-fetch-rbg1", 0x0600DC0C],
+-  ["sprite-rotation16", 0x0600DE18], ["sprite-interlace", 0x0600DF34]]) {
++const guests = [["rotation-fetch-tile", 0x0600DC0C], ["rotation-fetch-rbg1", 0x0600DC0C],
++  ["sprite-rotation16", 0x0600DE18], ["sprite-interlace", 0x0600DF34]];
++if (mode) guests.push(["gradation", 0x0600A400], ["line-color", 0x0600A200],
++  ["sprite-effects", 0x0600B000], ["effects", 0x0600A000], ["rotation-hi-coefficient", 0x0600DE1C]);
++for (const [name, marker] of guests) {
+@@ -32 +47 @@ for (const [name, marker] of [["rotation-fetch-tile", 0x0600DC0C], ["rotation-fe
+-  fixtures.push({ name, marker, rom: [...bytes] });
++  fixtures.push({ name, marker, rom: bytes.toString("base64"), sha256: createHash("sha256").update(bytes).digest("hex") });
+@@ -46 +61 @@ try {
+-  browser = await chromium.launch({ headless: true, channel: process.env.BROWSER_CHANNEL });
++  browser = await chromium.launch({ headless: true, channel: process.env.BROWSER_CHANNEL, args: mode ? ["--enable-gpu"] : [] });
+@@ -50,2 +65,2 @@ try {
+-  await page.goto(origin + "/");
+-  const result = await page.evaluate(async fixtures => {
++  await page.goto(origin + "/" + (mode ? `?gpu-colors=${mode}` : ""));
++  const result = await page.evaluate(async ({ fixtures, frozenReference }) => {
+@@ -54,0 +70,6 @@ try {
++    let SoftwareEmulator = Emulator;
++    if (frozenReference) {
++      const { default: initReference, Emulator: Reference } = await import("./reference/saturn_rust.js");
++      await initReference();
++      SoftwareEmulator = Reference;
++    }
+@@ -55,0 +77,4 @@ try {
++    if (typeof SoftwareEmulator.prototype.loop_state_hashes !== "function" ||
++        typeof Emulator.prototype.loop_state_hashes !== "function") {
++      throw new Error("Build both Wasm packages with --features kernel-experiment to verify full device state");
++    }
+@@ -60,2 +85,2 @@ try {
+-    for (const { name, marker, rom } of fixtures) {
+-      const reference = new Emulator(), producer = new Emulator(), client = new VideoRenderClient();
++    for (const { name, marker, rom, sha256 } of fixtures) {
++      const reference = new SoftwareEmulator(), producer = new Emulator(), client = new VideoRenderClient();
+@@ -62,0 +88 @@ try {
++      const backends = {}, geometry = new Set();
+@@ -67 +93,2 @@ try {
+-          reference.reset_bios(Uint8Array.from(rom)); producer.reset_bios(Uint8Array.from(rom));
++          reference.reset_bios(Uint8Array.fromBase64(rom)); producer.reset_bios(Uint8Array.fromBase64(rom));
++          reference.set_fast_mode(false); producer.set_fast_mode(false);
+@@ -74,0 +102,3 @@ try {
++            geometry.add(`${receipt.width}x${receipt.height}`);
++            const backend = receipt.colors?.reason ?? receipt.colors?.backend ?? "unconfigured";
++            backends[backend] = (backends[backend] ?? 0) + 1;
+@@ -79 +109,3 @@ try {
+-            same([...reference.loop_state_hashes()], [...producer.loop_state_hashes()], "Full device state changed");
++            const referenceHashes = reference.loop_state_hashes(), producerHashes = producer.loop_state_hashes();
++            if (referenceHashes.length !== 22 || producerHashes.length !== 22) throw new Error("Full device hash coverage missing");
++            same(referenceHashes, producerHashes, "Full device state changed");
+@@ -96 +128,3 @@ try {
+-        results.push({ name, fields, pixels, chunks: client.chunkSequence, bytes: client.postedBytes,
++        results.push({ name, sha256, fields, pixels, geometry:[...geometry], backends,
++          fullDeviceHash: true,
++          chunks: client.chunkSequence, bytes: client.postedBytes,
+@@ -101 +135 @@ try {
+-  }, fixtures);
++  }, { fixtures, frozenReference: Boolean(values["reference-pkg"]) });
+@@ -102,0 +137,46 @@ try {
++  for (const fixture of result) {
++    if (mode === "on" || mode === "timestamps") {
++      assert.equal(fixture.backends.webgpu, fixture.fields, fixture.name);
++    } else if (mode === "unavailable") {
++      assert.equal(fixture.backends.unavailable, fixture.fields, fixture.name);
++    } else if (mode === "lose") {
++      assert.equal(fixture.backends.webgpu, 1, fixture.name);
++      assert.equal(fixture.backends["dispatch failure"], fixture.fields - 1, fixture.name);
++    }
++  }
++  const shaderVectors = mode === "on" ? await page.evaluate(async () => {
++    const { Vdp2GpuColors } = await import("./vdp2-gpu-colors.js");
++    const gpu = await Vdp2GpuColors.create({ timestamps: true, loseSecondDispatch: false });
++    if (!gpu) throw new Error("Hardware WebGPU required for shader vectors");
++    const channels = [[0, 255, 127], [255, 0, 128], [251, 131, 128], [5, 1, 240]];
++    const deltas = [[0, 0, 0], [-256, 255, -1], [255, -256, 1], [-7, 68, -239]];
++    const words = [], expected = [];
++    const rgb = ([r, g, b]) => r | (g << 8) | (b << 16);
++    for (let blend = 0; blend < 3; blend++) {
++      for (let shade = 0; shade < 2; shade++) {
++        for (let ratio = 0; ratio < 32; ratio++) {
++          for (const top of channels) for (const lower of channels) for (const offset of deltas) {
++            words.push(rgb(top), rgb(lower) | ((ratio + 32 * blend + 128 * shade) << 24),
++              (offset[0] & 511) | ((offset[1] & 511) << 9) | ((offset[2] & 511) << 18));
++            for (let ch = 0; ch < 3; ch++) {
++              let value = top[ch];
++              if (blend === 1) value = Math.floor((top[ch] * (31 - ratio) + lower[ch] * (ratio + 1)) / 32);
++              if (blend === 2) value = Math.min(255, top[ch] + lower[ch]);
++              expected.push(Math.floor(Math.max(0, Math.min(255, value + offset[ch])) / (shade ? 2 : 1)));
++            }
++            expected.push(255);
++          }
++        }
++      }
++    }
++    // Partial final workgroup exercises the storage buffer bounds.
++    words.push(0, 0, 0);
++    expected.push(0, 0, 0, 255);
++    try {
++      const { pixels, colors } = await gpu.paint(new Uint8Array(Uint32Array.from(words).buffer), 1, expected.length / 4);
++      if (pixels.length !== expected.length || pixels.some((byte, i) => byte !== expected[i])) {
++        throw new Error("GPU integer color math changed");
++      }
++      return { count: expected.length / 4, colors };
++    } finally { gpu.close(); }
++  }) : null;
+@@ -134 +214 @@ try {
+-    contract: "original RBG/VDP1/interlace guests, two cold boots, full CPU/device/PCM and every-frame bytes; bounded two-field transport", sha256, badOrder, failedStartup, results: result }, null, 2));
++    contract: "original RBG/VDP1/interlace guests, two cold boots, full CPU/device/PCM and every-field bytes; bounded two-field transport", sha256, mode, shaderVectors, badOrder, failedStartup, results: result }, null, 2));
+diff --git a/src/bus/video_queue.rs b/src/bus/video_queue.rs
+index 50a47ea..db87245 100644
+--- a/src/bus/video_queue.rs
++++ b/src/bus/video_queue.rs
+@@ -87,0 +88,6 @@ impl Renderer {
++    pub fn set_deferred_colors(&mut self, enabled: bool) {
++        self.video.set_deferred_colors(enabled);
++    }
++    pub fn color_operands(&self) -> &[u8] {
++        self.video.color_operands()
++    }
+@@ -236,0 +243 @@ impl Renderer {
++                let deferred = self.video.deferred_colors();
+@@ -237,0 +245 @@ impl Renderer {
++                self.video.set_deferred_colors(deferred);
+@@ -247,0 +256 @@ impl Renderer {
++                let deferred = self.video.deferred_colors();
+@@ -248,0 +258 @@ impl Renderer {
++                self.video.set_deferred_colors(deferred);
+diff --git a/src/vdp2.rs b/src/vdp2.rs
+index e0013dd..14adfb6 100644
+--- a/src/vdp2.rs
++++ b/src/vdp2.rs
+@@ -6,0 +7 @@ mod access;
++mod color_math;
+@@ -35,0 +37 @@ pub struct Vdp2 {
++    deferred_colors: bool,
+@@ -67,0 +70 @@ impl Default for Vdp2 {
++            deferred_colors: false,
+@@ -298,3 +301,21 @@ impl Vdp2 {
+-        self.completed
+-            .clone()
+-            .unwrap_or_else(|| self.composite(sprites))
++        match &self.completed {
++            Some(Ok(operands)) if self.deferred_colors => Ok(color_math::resolve_field(operands)),
++            Some(result) => result.clone(),
++            None => self.composite(sprites),
++        }
++    }
++    #[cfg(feature = "video-worker")]
++    pub(crate) fn set_deferred_colors(&mut self, enabled: bool) {
++        assert_eq!(self.scan_size, (0, 0));
++        self.deferred_colors = enabled;
++    }
++    #[cfg(feature = "video-worker")]
++    pub(crate) fn deferred_colors(&self) -> bool {
++        self.deferred_colors
++    }
++    #[cfg(feature = "video-worker")]
++    pub(crate) fn color_operands(&self) -> &[u8] {
++        match &self.completed {
++            Some(Ok(bytes)) if self.deferred_colors => bytes,
++            _ => &[],
++        }
+@@ -327,0 +349,5 @@ impl Vdp2 {
++        let stride = if self.deferred_colors {
++            color_math::STRIDE
++        } else {
++            4
++        };
+@@ -332,3 +358,5 @@ impl Vdp2 {
+-            self.scanning = vec![0; size.0 * size.1 * 4];
+-            for pixel in self.scanning.as_chunks_mut::<4>().0 {
+-                pixel[3] = 255;
++            self.scanning = vec![0; size.0 * size.1 * stride];
++            if !self.deferred_colors {
++                for pixel in self.scanning.as_chunks_mut::<4>().0 {
++                    pixel[3] = 255;
++                }
+@@ -364,8 +392,20 @@ impl Vdp2 {
+-        let result = self.render_region_into::<true>(
+-            Some(sprites),
+-            y,
+-            y + 1,
+-            first..end,
+-            &mut history,
+-            &mut scanning[(y * size.0 + first) * 4..(y * size.0 + end) * 4],
+-        );
++        let row = &mut scanning[(y * size.0 + first) * stride..(y * size.0 + end) * stride];
++        let result = if self.deferred_colors {
++            self.render_region_into::<true, true>(
++                Some(sprites),
++                y,
++                y + 1,
++                first..end,
++                &mut history,
++                row,
++            )
++        } else {
++            self.render_region_into::<true, false>(
++                Some(sprites),
++                y,
++                y + 1,
++                first..end,
++                &mut history,
++                row,
++            )
++        };
+@@ -518,3 +558,3 @@ impl Vdp2 {
+-    fn offset(&self, mut rgb: [u8; 3], id: usize) -> [u8; 3] {
+-        if self.word(0x110) & (1 << id) != 0 {
+-            let base = if self.word(0x112) & (1 << id) == 0 {
++    fn offset_base(&self, id: usize) -> Option<usize> {
++        (self.word(0x110) & (1 << id) != 0).then(|| {
++            if self.word(0x112) & (1 << id) == 0 {
+@@ -524 +564,5 @@ impl Vdp2 {
+-            };
++            }
++        })
++    }
++    fn offset(&self, mut rgb: [u8; 3], id: usize) -> [u8; 3] {
++        if let Some(base) = self.offset_base(id) {
+@@ -971 +1015,8 @@ impl Vdp2 {
+-        self.render_region_into::<LIMITED>(sprites, first, end, columns, history, &mut pixels)?;
++        self.render_region_into::<LIMITED, false>(
++            sprites,
++            first,
++            end,
++            columns,
++            history,
++            &mut pixels,
++        )?;
+@@ -975 +1026 @@ impl Vdp2 {
+-    fn render_region_into<const LIMITED: bool>(
++    fn render_region_into<const LIMITED: bool, const DEFERRED: bool>(
+@@ -985,0 +1037 @@ impl Vdp2 {
++        let stride = if DEFERRED { color_math::STRIDE } else { 4 };
+@@ -992,2 +1044,6 @@ impl Vdp2 {
+-            for p in pixels.as_chunks_mut::<4>().0 {
+-                *p = [0, 0, 0, 255];
++            if DEFERRED {
++                pixels.fill(0);
++            } else {
++                for p in pixels.as_chunks_mut::<4>().0 {
++                    *p = [0, 0, 0, 255];
++                }
+@@ -1065,0 +1122,2 @@ impl Vdp2 {
++                let start = ((y - first) * width + x - columns.start) * stride;
++                let p = &mut pixels[start..][..stride];
+@@ -1068,2 +1126,7 @@ impl Vdp2 {
+-                    pixels[((y - first) * width + x - columns.start) * 4..][..4]
+-                        .copy_from_slice(&[rgb555(back)[0], rgb555(back)[1], rgb555(back)[2], 255]);
++                    let [r, g, b] = rgb555(back);
++                    if DEFERRED {
++                        p.fill(0);
++                        p[..3].copy_from_slice(&[r, g, b]);
++                    } else {
++                        p.copy_from_slice(&[r, g, b, 255]);
++                    }
+@@ -1175,8 +1238,21 @@ impl Vdp2 {
+-                if top.calculate && !self.window(self.word(0xD6) >> 8, x, y, sprite_window) {
+-                    if gradation.is_none() && self.word(0xEC) & 0x400 != 0 {
+-                        second.rgb = self.extended_color(second, third, fourth, inserted);
+-                    }
+-                    // §12.1: CCRTMD chooses the ratio of the second image;
+-                    // calculation enable always belongs to the top image.
+-                    let ratio = if self.word(0xEC) & 0x200 != 0 {
+-                        second.ratio
++                let calculate =
++                    top.calculate && !self.window(self.word(0xD6) >> 8, x, y, sprite_window);
++                // Resolve extended lower screens before either final color path.
++                if calculate && gradation.is_none() && self.word(0xEC) & 0x400 != 0 {
++                    second.rgb = self.extended_color(second, third, fourth, inserted);
++                }
++
++                let shade = (sprite.shade_sprite && top.id == 6)
++                    || (sprite.shadow_priority.is_some_and(|p| p >= top.priority)
++                        && self.word(0xE2) & (1 << top.id) != 0);
++                let ccctl = self.word(0xEC);
++                let ratio = if ccctl & 0x200 != 0 {
++                    second.ratio
++                } else {
++                    top.ratio
++                };
++                if DEFERRED {
++                    let blend = if !calculate {
++                        0
++                    } else if ccctl & 0x100 != 0 {
++                        2
+@@ -1184 +1260 @@ impl Vdp2 {
+-                        top.ratio
++                        1
+@@ -1185,0 +1262,11 @@ impl Vdp2 {
++                    let offset = self.offset_base(top.id).map_or(0, |base| {
++                        (0..3).fold(0, |packed, ch| {
++                            packed | (u32::from(self.word(base + ch * 2) & 511) << (ch * 9))
++                        })
++                    });
++                    color_math::encode(p, rgb, second.rgb, ratio, blend, shade, offset);
++                    continue;
++                }
++                if calculate {
++                    // §12.1: CCRTMD chooses the ratio of the second image;
++                    // calculation enable always belongs to the top image.
+@@ -1187 +1274 @@ impl Vdp2 {
+-                        *value = if self.word(0xEC) & 0x100 != 0 {
++                        *value = if ccctl & 0x100 != 0 {
+@@ -1198 +1284,0 @@ impl Vdp2 {
+-                let p = &mut pixels[((y - first) * width + x - columns.start) * 4..][..4];
+@@ -1202,4 +1288 @@ impl Vdp2 {
+-                if (sprite.shade_sprite && top.id == 6)
+-                    || (sprite.shadow_priority.is_some_and(|p| p >= top.priority)
+-                        && self.word(0xE2) & (1 << top.id) != 0)
+-                {
++                if shade {
+diff --git a/src/vdp2/color_math.rs b/src/vdp2/color_math.rs
+new file mode 100644
+index 0000000..a3efcd0
+--- /dev/null
++++ b/src/vdp2/color_math.rs
+@@ -0,0 +1,46 @@
++//! Per-dot final color inputs captured after CPU-side layer resolution.
++//! Three little-endian words: RGB, lower RGB with ratio/blend/shadow in
++//! its high byte, then three packed signed nine-bit color offsets.
++pub(super) const STRIDE: usize = 12;
++
++pub(super) fn encode(
++    out: &mut [u8],
++    top: [u8; 3],
++    lower: [u8; 3],
++    ratio: u16,
++    blend: u8,
++    shade: bool,
++    offsets: u32,
++) {
++    let [r, g, b] = top;
++    out[..4].copy_from_slice(&[r, g, b, 0]);
++    let [r, g, b] = lower;
++    out[4..8].copy_from_slice(&[r, g, b, ratio as u8 | (blend << 5) | (u8::from(shade) << 7)]);
++    out[8..].copy_from_slice(&offsets.to_le_bytes());
++}
++
++pub(super) fn resolve_field(operands: &[u8]) -> Vec<u8> {
++    let mut rgba = vec![255; operands.len() / STRIDE * 4];
++    for (input, output) in operands
++        .as_chunks::<STRIDE>()
++        .0
++        .iter()
++        .zip(rgba.as_chunks_mut::<4>().0)
++    {
++        let flags = input[7];
++        let ratio = u16::from(flags & 31);
++        let offsets = u32::from_le_bytes(input[8..].try_into().unwrap());
++        for channel in 0..3 {
++            let top = u16::from(input[channel]);
++            let lower = u16::from(input[channel + 4]);
++            let mixed = match (flags >> 5) & 3 {
++                1 => (top * (31 - ratio) + lower * (ratio + 1)) >> 5,
++                2 => (top + lower).min(255),
++                _ => top,
++            };
++            let offset = ((offsets >> (channel * 9) & 511) as i16) << 7 >> 7;
++            output[channel] = ((mixed as i16 + offset).clamp(0, 255) as u8) >> (flags >> 7);
++        }
++    }
++    rgba
++}
+diff --git a/src/vdp2/composition_tests.rs b/src/vdp2/composition_tests.rs
+index 7050272..278d4ec 100644
+--- a/src/vdp2/composition_tests.rs
++++ b/src/vdp2/composition_tests.rs
+@@ -117,0 +118 @@ fn limited_stacks_preserve_ties_blending_line_color_gradation_offsets_and_sprite
++                            let mut deferred_history = fast_history;
+@@ -140,0 +142,12 @@ fn limited_stacks_preserve_ties_blending_line_color_gradation_offsets_and_sprite
++                            let mut operands = [0; 4 * 16 * color_math::STRIDE];
++                            v.render_region_into::<true, true>(
++                                Some(&sprites),
++                                0,
++                                4,
++                                3..19,
++                                &mut deferred_history,
++                                &mut operands,
++                            )
++                            .unwrap();
++                            assert_eq!(color_math::resolve_field(&operands), literal);
++                            assert_eq!(deferred_history, literal_history);
+diff --git a/src/wasm.rs b/src/wasm.rs
+index 83ce230..ee52336 100644
+--- a/src/wasm.rs
++++ b/src/wasm.rs
+@@ -499,0 +500,6 @@ impl VideoRenderer {
++    pub fn enable_deferred_colors(&mut self) {
++        self.inner.set_deferred_colors(true);
++    }
++    pub fn color_operands(&self) -> Vec<u8> {
++        self.inner.color_operands().to_vec()
++    }
+diff --git a/web/playback-client.js b/web/playback-client.js
+index 1daa786..ed0e7e7 100644
+--- a/web/playback-client.js
++++ b/web/playback-client.js
+@@ -11 +11,4 @@ export class PlaybackClient {
+-    this.worker = new Worker(new URL("./playback-worker.js", import.meta.url), { type: "module" });
++    const workerUrl = new URL("./playback-worker.js", import.meta.url);
++    const colorMode = new URLSearchParams(globalThis.location?.search).get("gpu-colors");
++    if (colorMode) workerUrl.searchParams.set("gpu-colors", colorMode);
++    this.worker = new Worker(workerUrl, { type: "module" });
+diff --git a/web/playback-worker.js b/web/playback-worker.js
+index b5dfda6..7636771 100644
+--- a/web/playback-worker.js
++++ b/web/playback-worker.js
+@@ -116 +116 @@ async function produce(automatic = false) {
+-      width: receipt.width, height: receipt.height, pixels: receipt.pixels, view: identity.view }, [receipt.pixels.buffer]);
++      width: receipt.width, height: receipt.height, pixels: receipt.pixels, colors: receipt.colors, view: identity.view }, [receipt.pixels.buffer]);
+diff --git a/web/vdp2-gpu-colors.js b/web/vdp2-gpu-colors.js
+new file mode 100644
+index 0000000..af91ea7
+--- /dev/null
++++ b/web/vdp2-gpu-colors.js
+@@ -0,0 +1,150 @@
++// Issue #280 experiment. The raster supplies frozen per-dot operands.
++const shader = `
++@group(0) @binding(0) var<storage, read> input: array<u32>;
++@group(0) @binding(1) var<storage, read_write> output: array<u32>;
++
++@compute @workgroup_size(128)
++fn main(@builtin(global_invocation_id) invocation: vec3u) {
++  let i = invocation.x;
++  if (i >= arrayLength(&output)) { return; }
++  let top = input[3u * i];
++  let lower = input[3u * i + 1u];
++  let offsets = input[3u * i + 2u];
++  let flags = lower >> 24u;
++  let ratio = flags & 31u;
++  let blend = (flags >> 5u) & 3u;
++  var rgba = 0xff000000u;
++  for (var ch = 0u; ch < 3u; ch++) {
++    let a = (top >> (8u * ch)) & 255u;
++    let b = (lower >> (8u * ch)) & 255u;
++    var mixed = a;
++    if (blend == 1u) {
++      mixed = (a * (31u - ratio) + b * (ratio + 1u)) >> 5u;
++    } else if (blend == 2u) {
++      mixed = min(255u, a + b);
++    }
++    let offset = bitcast<i32>(((offsets >> (9u * ch)) & 511u) << 23u) >> 23u;
++    let result = u32(clamp(i32(mixed) + offset, 0, 255)) >> (flags >> 7u);
++    rgba |= result << (8u * ch);
++  }
++  output[i] = rgba;
++}`;
++
++export class Vdp2GpuColors {
++  static async create({ timestamps, loseSecondDispatch }) {
++    const adapter = await navigator.gpu?.requestAdapter();
++    if (!adapter || adapter.info.isFallbackAdapter) return null;
++    const requiredFeatures = timestamps && adapter.features.has("timestamp-query") ? ["timestamp-query"] : [];
++    const device = await adapter.requestDevice({ requiredFeatures });
++    try {
++      const pipeline = await device.createComputePipelineAsync({
++        layout: "auto", compute: { module: device.createShaderModule({ code: shader }), entryPoint: "main" },
++      });
++      return new Vdp2GpuColors(device, pipeline, adapter.info, loseSecondDispatch);
++    } catch (error) {
++      device.destroy();
++      throw error;
++    }
++  }
++
++  constructor(device, pipeline, { vendor, architecture }, loseSecondDispatch) {
++    this.device = device;
++    this.pipeline = pipeline;
++    this.adapter = { vendor, architecture };
++    this.submissions = 0;
++    this.loseSecondDispatch = loseSecondDispatch;
++    this.failure = null;
++    this.abort = null;
++    const failed = message => {
++      this.failure = new Error(message);
++      this.abort?.(this.failure);
++    };
++    device.lost.then(info => failed(info.message || "WebGPU device lost"));
++    device.addEventListener("uncapturederror", event => failed(event.error.message));
++    if (device.features.has("timestamp-query")) {
++      this.queries = device.createQuerySet({ type: "timestamp", count: 2 });
++      this.timestamps = device.createBuffer({
++        size: 16, usage: GPUBufferUsage.QUERY_RESOLVE | GPUBufferUsage.COPY_SRC,
++      });
++    }
++  }
++
++  resize(size) {
++    if (this.output?.size === size) return;
++    for (const buffer of [this.input, this.output, this.staging]) buffer?.destroy();
++    const allocate = (size, usage) => this.device.createBuffer({ size, usage });
++    this.input = allocate(size * 3, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_DST);
++    this.output = allocate(size, GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC);
++    this.staging = allocate(size + (this.queries ? 16 : 0), GPUBufferUsage.MAP_READ | GPUBufferUsage.COPY_DST);
++    this.binding = this.device.createBindGroup({
++      layout: this.pipeline.getBindGroupLayout(0),
++      entries: [
++        { binding: 0, resource: { buffer: this.input } },
++        { binding: 1, resource: { buffer: this.output } },
++      ],
++    });
++  }
++
++  async paint(input, width, height) {
++    if (this.failure) throw this.failure;
++    const size = width * height * 4;
++    if (!size || input.byteLength !== size * 3) throw new Error("Unexpected VDP2 color input size");
++    const start = performance.now();
++    this.resize(size);
++    const upload = performance.now();
++    this.device.queue.writeBuffer(this.input, 0, input);
++    const encode = performance.now();
++    const encoder = this.device.createCommandEncoder();
++    const pass = encoder.beginComputePass(this.queries ? {
++      timestampWrites: { querySet: this.queries, beginningOfPassWriteIndex: 0, endOfPassWriteIndex: 1 },
++    } : {});
++    pass.setPipeline(this.pipeline);
++    pass.setBindGroup(0, this.binding);
++    pass.dispatchWorkgroups(Math.ceil(width * height / 128));
++    pass.end();
++    encoder.copyBufferToBuffer(this.output, 0, this.staging, 0, size);
++    if (this.queries) {
++      encoder.resolveQuerySet(this.queries, 0, 2, this.timestamps, 0);
++      encoder.copyBufferToBuffer(this.timestamps, 0, this.staging, size, 16);
++    }
++    this.device.queue.submit([encoder.finish()]);
++    if (++this.submissions === 2 && this.loseSecondDispatch) this.device.destroy();
++    const submitted = performance.now();
++    let timer;
++    try {
++      await Promise.race([
++        this.staging.mapAsync(GPUMapMode.READ),
++        new Promise((_, reject) => {
++          this.abort = reject;
++          timer = setTimeout(() => reject(new Error("WebGPU readback timed out")), 1000);
++        }),
++      ]);
++    } finally {
++      this.abort = null;
++      clearTimeout(timer);
++    }
++    const mapped = performance.now();
++    try {
++      if (this.failure) throw this.failure;
++      const range = this.staging.getMappedRange();
++      const pixels = new Uint8Array(range, 0, size).slice();
++      const times = this.queries ? new DataView(range, size) : null;
++      return {
++        pixels,
++        colors: {
++          backend: "webgpu", adapter: this.adapter, uploadBytes: input.byteLength, readbackBytes: size,
++          bufferBytes: this.input.size + this.output.size + this.staging.size + (this.timestamps?.size ?? 0),
++          prepareMs: upload - start, uploadMs: encode - upload, submitMs: submitted - encode,
++          syncAndMapMs: mapped - submitted, readbackCopyMs: performance.now() - mapped,
++          computeMs: times ? Number(times.getBigUint64(8, true) - times.getBigUint64(0, true)) / 1e6 : null,
++        },
++      };
++    } finally {
++      this.staging.unmap();
++    }
++  }
++
++  close() {
++    this.device.destroy();
++  }
++}
+diff --git a/web/video-render-client.js b/web/video-render-client.js
+index a58e77f..75bd8ab 100644
+--- a/web/video-render-client.js
++++ b/web/video-render-client.js
+@@ -27 +27,4 @@ export class VideoRenderClient {
+-    this.worker = new Worker(new URL("./video-worker.js", import.meta.url), { type: "module" });
++    const workerUrl = new URL("./video-worker.js", import.meta.url);
++    const colorMode = new URLSearchParams(location.search).get("gpu-colors");
++    if (colorMode) workerUrl.searchParams.set("gpu-colors", colorMode);
++    this.worker = new Worker(workerUrl, { type: "module" });
+diff --git a/web/video-worker.js b/web/video-worker.js
+index 4f1fbef..870ddc7 100644
+--- a/web/video-worker.js
++++ b/web/video-worker.js
+@@ -5,0 +6,2 @@ let renderer, presentationPort;
++const colorMode = new URL(self.location.href).searchParams.get("gpu-colors");
++let gpuColors, colorFallback;
+@@ -14 +16 @@ function reportError(error) {
+-let chain = init().then(() => {
++let chain = init().then(async () => {
+@@ -15,0 +18,13 @@ let chain = init().then(() => {
++  if (colorMode && colorMode !== "unavailable") {
++    try {
++      const { Vdp2GpuColors } = await import("./vdp2-gpu-colors.js");
++      gpuColors = await Vdp2GpuColors.create({
++        timestamps: colorMode === "timestamps",
++        loseSecondDispatch: colorMode === "lose",
++      });
++      if (gpuColors) renderer.enable_deferred_colors();
++    } catch (error) {
++      colorFallback = "startup failure";
++    }
++  }
++  if (colorMode && !gpuColors) colorFallback ??= "unavailable";
+@@ -20 +35 @@ self.onmessage = ({ data }) => {
+-  chain = chain.then(() => {
++  chain = chain.then(async () => {
+@@ -40 +55,23 @@ self.onmessage = ({ data }) => {
+-    const pixels = data.capture ? renderer.framebuffer() : undefined;
++    let pixels, colors;
++    if (data.capture) {
++      const start = performance.now();
++      if (gpuColors) {
++        const operands = renderer.color_operands();
++        const inputsMs = performance.now() - start;
++        if (operands.byteLength) {
++          try {
++            ({ pixels, colors } = await gpuColors.paint(operands, width, height));
++            colors.inputsMs = inputsMs;
++          } catch (error) {
++            colorFallback = "dispatch failure";
++            gpuColors.close();
++            gpuColors = null;
++          }
++        }
++      }
++      if (!pixels) {
++        pixels = renderer.framebuffer();
++        if (colorMode) colors = { backend: "software", reason: colorFallback ?? "no completed scanout" };
++      }
++      if (colors) colors.totalMs = performance.now() - start;
++    }
+@@ -44 +81 @@ self.onmessage = ({ data }) => {
+-      presentationPort.postMessage({ ...data.presentation, type: "frame", width, height, pixels }, [pixels.buffer]);
++      presentationPort.postMessage({ ...data.presentation, type: "frame", width, height, pixels, colors }, [pixels.buffer]);
+@@ -47 +84 @@ self.onmessage = ({ data }) => {
+-      chunks: nextChunk, bytes: receivedBytes, pixels: direct ? undefined : pixels }, pixels && !direct ? [pixels.buffer] : []);
++      chunks: nextChunk, bytes: receivedBytes, pixels: direct ? undefined : pixels, colors: direct ? undefined : colors }, pixels && !direct ? [pixels.buffer] : []);
