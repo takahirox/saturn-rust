@@ -8,8 +8,9 @@ import { chromium } from "playwright";
 import { checkProjectionWindow } from "./measurement.mjs";
 
 const [baselineWeb, baselinePkg, candidatePkg, guests, benchmark] = process.argv.slice(2);
-assert(guests && [undefined, "--bench", "--ablate"].includes(benchmark),
-  "Usage: verify.mjs BASELINE_WEB BASELINE_PKG CANDIDATE_PKG GUESTS [--bench|--ablate]");
+const videoTiming = benchmark === "--video";
+assert(guests && [undefined, "--bench", "--ablate", "--video"].includes(benchmark),
+  "Usage: verify.mjs BASELINE_WEB BASELINE_PKG CANDIDATE_PKG GUESTS [--bench|--ablate|--video]");
 const assets = new Map();
 for (const [variant, web, pkg] of [["base", baselineWeb, baselinePkg], ["candidate", "web", candidatePkg]]) {
   const names = ["playback-client.js", "playback-worker.js", "console-saves.js", "video-render-client.js",
@@ -18,6 +19,39 @@ for (const [variant, web, pkg] of [["base", baselineWeb, baselinePkg], ["candida
   for (const name of names) assets.set(`/${variant}/${name}`, await readFile(`${web}/${name}`));
   for (const name of ["saturn_rust.js", "saturn_rust_bg.wasm", "saturn_rust_compatible_bg.wasm"])
     assets.set(`/${variant}/pkg/${name}`, await readFile(`${pkg}/${name}`));
+}
+if (videoTiming) {
+  // Instrument only the copies this benchmark serves. Worker time origins
+  // differ, so put the sender and receiver timestamps on the same timeline.
+  function instrument(name, replacements) {
+    const path = `/candidate/${name}`;
+    let source = assets.get(path).toString();
+    for (const [original, replacement] of replacements) {
+      assert(source.includes(original), `Video timing hook missing in ${name}: ${original}`);
+      source = source.replace(original, replacement);
+    }
+    assets.set(path, Buffer.from(source));
+  }
+  instrument("video-render-client.js", [
+    ["bytes: owned },", "bytes: owned, postedAt: performance.timeOrigin + performance.now() },"],
+    ["fields, capture, presentation });", "fields, capture, presentation, postedAt: performance.timeOrigin + performance.now() });"],
+  ]);
+  instrument("video-worker.js", [
+    ["let receivedBytes = 0;", `let receivedBytes = 0;
+let serviceMs = 0, maxQueueMs = 0, lastChunks = 0, lastBytes = 0;`],
+    ['    if (data.type === "chunk") {', `    const start = performance.now();
+    maxQueueMs = Math.max(maxQueueMs, performance.timeOrigin + start - data.postedAt);
+    if (data.type === "chunk") {`],
+    ["      renderer.replay(data.bytes);", `      renderer.replay(data.bytes);
+      serviceMs += performance.now() - start;`],
+    ["    const direct = Boolean(presentationPort && data.presentation);", `    const direct = Boolean(presentationPort && data.presentation);
+    const videoTiming = { serviceMs: serviceMs + (performance.now() - start),
+      maxQueueMs, chunks: nextChunk - lastChunks, bytes: receivedBytes - lastBytes };
+    serviceMs = maxQueueMs = 0;
+    lastChunks = nextChunk;
+    lastBytes = receivedBytes;`],
+    ['{ ...data.presentation, type: "frame"', '{ ...data.presentation, videoTiming, type: "frame"'],
+  ]);
 }
 const workerPath = "/candidate/sh2-projection-worker.js";
 const clientPath = "/candidate/sh2-projection-client.js";
@@ -116,10 +150,10 @@ try {
       if (mode) url.searchParams.set("sh2-worker", mode);
       await page.goto(url.href);
       const encoded = (await readFile(`${guests}/${guest}.bin`)).toString("base64");
-      const output = await page.evaluate(async ({encoded, exact, fields, reset, timed}) => {
+      const output = await page.evaluate(async ({encoded, exact, fields, reset, timed, videoTiming}) => {
         const { PlaybackClient } = await import("./playback-client.js");
         const hash = values => values.reduce((h, x) => Math.imul(h ^ x, 16777619) >>> 0, 2166136261);
-        const trace = [], failures = [], now = [], projection = [];
+        const trace = [], failures = [], now = [], projection = [], video = [];
         let pcmFrames = 0;
         const rom = Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
         const client = new PlaybackClient({
@@ -132,6 +166,10 @@ try {
             if (timed) {
               now.push(performance.now());
               if (f.sh2Transport) projection[f.fields] = f.sh2Transport;
+              if (videoTiming && f.fields > 24) {
+                const {serviceMs, maxQueueMs, chunks, bytes} = f.videoTiming;
+                video.push({serviceMs, maxQueueMs, chunks, bytes, width:f.width, height:f.height, clocks:f.clocks});
+              }
             }
             else trace.push(["frame", f.sequence, f.fields, f.clocks, f.width, f.height, hash(f.pixels)]);
           },
@@ -154,7 +192,7 @@ try {
             const gaps = now.slice(24).map((at, i) => at - now[23+i]).sort((a,b) => a-b);
             return {ms, fps:fields*1000/ms, fields:now.length-24, pcmFrames:pcmFrames-warmupPcm,
               p50:gaps[Math.ceil(fields*.50)-1], p95:gaps[Math.ceil(fields*.95)-1], p99:gaps[Math.ceil(fields*.99)-1],
-              stalls50:gaps.filter(x=>x>=50).length, sh2Transport, projection, state, failures, isolated:crossOriginIsolated};
+              stalls50:gaps.filter(x=>x>=50).length, sh2Transport, projection, video, state, failures, isolated:crossOriginIsolated};
           }
           const checkpoints = [];
           for (let boot = 0; boot < (reset ? 2 : 1); boot++) {
@@ -170,7 +208,7 @@ try {
           }
           return {trace, checkpoints, failures, isolated:crossOriginIsolated};
         } finally { client.close(); }
-      }, {encoded, exact, fields, reset, timed});
+      }, {encoded, exact, fields, reset, timed, videoTiming});
       assert.deepEqual(errors, []);
       assert.deepEqual(output.failures, []);
       assert.equal(output.isolated, !plain);
@@ -202,21 +240,54 @@ try {
         sh2Transport, soundTransport}));
     }
   }
-  if (benchmark === "--bench" || benchmark === "--ablate") {
-    const ablate = benchmark === "--ablate";
-    for (const guest of ablate ? ["cpu-single", "mixed-single"] : ["cpu-single", "cpu-dual", "mixed-single", "mixed-dual"]) {
-      let reference;
+  function checkIdleHelper({sh2Transport, projection}, enabled) {
+    if (enabled) {
+      assert.equal(sh2Transport?.status, "ready", "Inactive-slave trial requires a ready SH-2 helper");
+      assert.equal(sh2Transport.jobs, 0);
+      assert.equal(sh2Transport.timeouts, 0);
+    } else {
+      assert.equal(sh2Transport, undefined, "Disabled trial must have no SH-2 transport");
+      assert.equal(projection.length, 0);
+    }
+  }
+  function videoPercentiles(video, metric) {
+    const values = video.map(sample => sample[metric]).sort((a, b) => a - b);
+    assert(values.every(value => Number.isFinite(value) && value >= 0));
+    return [0.50, 0.95, 0.99].map(p => values[Math.ceil(values.length * p) - 1]);
+  }
+  if (benchmark) {
+    const workloads = {
+      "--bench": ["cpu-single", "cpu-dual", "mixed-single", "mixed-dual"],
+      "--ablate": ["cpu-single", "mixed-single"],
+      "--video": ["mixed-single", "mixed-dual"],
+    };
+    for (const guest of workloads[benchmark]) {
+      let reference, referenceVideo;
       for (const trial of ["A1", "B1", "B2", "A2"]) {
-        const candidate = trial.startsWith("B");
-        const { projection, ...result } = await run(candidate || ablate ? "candidate" : "base", guest,
-          {mode:candidate ? "on" : "", timed:true, fields:120});
+        const enabled = trial.startsWith("B");
+        const variant = enabled || benchmark !== "--bench" ? "candidate" : "base";
+        const { projection, video, ...result } = await run(variant, guest,
+          {mode:enabled ? "on" : "", timed:true, fields:120});
         const {soundTransport, ...state} = result.state;
         if (!reference) reference = state;
         else assert.deepEqual(state, reference);
-        if (candidate && guest.endsWith("-dual")) {
+        if (enabled && guest.endsWith("-dual")) {
           result.sh2Projection = checkProjectionWindow(projection, 24, 144);
           assert.equal(result.sh2Transport.status, "ready");
           assert.equal(result.sh2Transport.timeouts, 0);
+        } else checkIdleHelper({sh2Transport:result.sh2Transport, projection}, enabled);
+        if (videoTiming) {
+          assert.equal(video.length, result.fields);
+          const work = video.map(({chunks, bytes, width, height, clocks}) => ({chunks, bytes, width, height, clocks}));
+          const endpoint = { work, pcmFrames: result.pcmFrames, soundJobs: soundTransport.jobs };
+          if (!referenceVideo) referenceVideo = endpoint;
+          else assert.deepEqual(endpoint, referenceVideo, `${guest} video or Sound workload changed`);
+          result.videoTiming = {
+            chunks: work.reduce((sum, field) => sum + field.chunks, 0),
+            bytes: work.reduce((sum, field) => sum + field.bytes, 0),
+            serviceMs: videoPercentiles(video, "serviceMs"),
+            maxQueueMs: videoPercentiles(video, "maxQueueMs"),
+          };
         }
         console.log(JSON.stringify({guest, trial, ...result}));
       }
@@ -238,6 +309,10 @@ try {
     assert.equal(sh2Transport.timeouts, 1);
     assert.throws(() => checkProjectionWindow(projection, 24, 72), /SH-2 transport at field \d+:.*timeout/);
     console.log(JSON.stringify({case:"mid-window timeout rejected", sh2Transport}));
+    const failedStartup = await run("no-memory", "cpu-single", {mode:"on", timed:true, fields:48});
+    assert.equal(failedStartup.sh2Transport.status, "startup-failed");
+    assert.throws(() => checkIdleHelper(failedStartup, true), /Inactive-slave trial requires a ready SH-2 helper/);
+    console.log(JSON.stringify({case:"inactive-slave ablation rejects failed startup", sh2Transport:failedStartup.sh2Transport}));
     await check("cpu-single", [["candidate", "on", "ready", false]]);
     await check("mixed-dual", [["candidate", "on", "ready", true]], {reset:true});
     for (const guest of ["dual-sh2", "dual-poll", "slave-raster", "sh7604"])

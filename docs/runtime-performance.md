@@ -6772,6 +6772,6 @@ production adoption. See the [evaluation, correctness checks and reproduction st
 
 The [Issue #281 experiment](sh2-worker-experiment.md) evaluated parallel slave
 register execution with a shared Wasm mailbox. In the normal player, the mixed
-dual-CPU guest fell from 58.09 to 17.81 presented fields/s on desktop Chrome.
+dual-CPU guest fell from 59.81 to 19.97 presented fields/s on desktop Chrome.
 The findings, differential controls and reproduction patch are archived with
 the report. Related to #138 and #17.

@@ -202,9 +202,10 @@ pressure penalty undetermined. A separate
 exact-timing mixed guest activated the main player's own Sound Worker and
 reported zero SH-2 transport jobs.
 
-Both inactive-slave guests sent zero mailbox requests. In the uncapped
-ablation, the candidate package with its added Worker disabled or enabled
-measured 101.44/100.48 fields/s for CPU single and 86.59/87.08 for mixed single.
+Both inactive-slave guests sent zero mailbox requests. In the guarded
+uncapped ablation rerun, the candidate package with its added Worker disabled
+or enabled measured 101.70/98.94 fields/s for CPU single and 87.68/87.69 for
+mixed single.
 The inactive-slave loss also occurs without a running SH-2 helper, consistent
 with a cost in the candidate's compiled serial path. The experiment did not
 isolate the responsible code generation. Real-time pacing and the audio
@@ -218,6 +219,39 @@ plus the 65,536-byte shared mailbox, including with an inactive slave. The
 primary Wasm download grows by 39,206 bytes. These measurements describe
 additional linear allocation and package size. Browser process RSS was
 outside the measurement.
+
+### Video Worker timing
+
+A follow-up compared helper off (A) and on (B) in the same frozen candidate
+package on the same Chrome host. The mixed single and dual guests each ran
+A1, B1, B2, A2 with 24 warmup fields and 120 uncapped fields per trial.
+Each trial rendered every field through the Video Worker, replayed 120
+chunks totaling 32,217,360 bytes and delivered 88,456 PCM frames. The
+harness checked matching per-field video work, field clocks and guest
+endpoints within each guest. The relaxed scheduler kept Sound on the
+playback Worker for all trials. The enabled helper was ready with zero jobs
+on the single-CPU guest and applied projections on every measured field on
+the dual-CPU guest. No enabled trial timed out.
+
+The harness times the sum of chunk replay and frame capture work per field
+inside the Video Worker. For dispatch delay, it takes the longest time
+from sending a chunk or field marker to the start of its handler in that
+Worker. Dispatch delay includes message transfer, scheduling and time
+behind earlier chunks. Each percentile is reported as the range across the
+two trials per setting.
+
+| Guest | Helper | Fields/s | Replay and capture p50 / p95 / p99 (ms) | Dispatch delay p50 / p95 / p99 (ms) |
+| --- | --- | ---: | --- | --- |
+| Mixed single | Off | 86.76–89.75 | 3.54–3.61 / 3.67–3.90 / 3.72–4.23 | 3.51–3.57 / 3.64–3.88 / 3.71–4.20 |
+| Mixed single | On | 86.48–87.15 | 3.53–3.56 / 4.06–4.07 / 4.18–4.23 | 3.51–3.53 / 4.04 / 4.15–4.21 |
+| Mixed dual | Off | 49.06–49.37 | 3.51–3.58 / 3.75–3.84 / 3.91–3.96 | 3.49–3.56 / 3.73–3.82 / 3.90–3.94 |
+| Mixed dual | On | 20.02–20.06 | 3.72–3.73 / 4.16–4.23 / 4.31–4.33 | 3.69–3.71 / 4.11–4.21 / 4.28 |
+
+The single-CPU medians differed by less than 0.1 ms and the p99 ranges
+overlapped. Both dual-CPU trials with the helper enabled raised p95 video
+timings by about 0.3–0.5 ms, while fixed work took about 30 ms longer per
+field overall. The timing includes contention at the observed submission
+cadence, which changed as the dual-CPU producer slowed down.
 
 ## Verification and decision
 
@@ -239,6 +273,11 @@ reference across two boots. The original client failed the same test with
 status `timeout`. A separate test stalled the helper after warmup. Both
 benchmark guards rejected the run despite 18,132,727 applied projections.
 The production guard located the failure at field 43.
+
+The inactive-slave ablation requires the enabled helper to be ready with
+zero jobs and timeouts and verifies that disabled trials expose no SH-2
+transport. A forced shared-memory creation failure reported
+`startup-failed` and was rejected by the enabled-trial guard.
 
 Focused fallback checks passed with a dormant slave, real non-isolated
 responses, forced shared-memory construction failure, a stalled Worker, an
@@ -310,7 +349,8 @@ BROWSER_CHANNEL=chrome node experiments/sh2-workers/verify.mjs \
 ```
 
 Append `--bench` to the last command for the uncapped fixed-work comparison
-or `--ablate` for the inactive-slave controls. Use
+or `--ablate` for the inactive-slave controls. Append `--video` for the
+same-package Video Worker timing comparison. Use
 `scripts/benchmark-runtime.mjs --fast --draw --skip 24 --frames 30 --runs 1`
 with a generated dual ROM via `--bios`, baseline package via `--candidate`
 and output path via `--profile` for the separate profiles. The prototype's
