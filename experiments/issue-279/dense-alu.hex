@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: MIT
+# License text: ../../tests/fixtures/LICENSE.
+# Original issue #279 guest. Set CCR.CE and run an eight-ALU-instruction
+# cache line, followed by a backward BRA and an observable ADD delay slot.
+00000000 0000 0200 060F F000
+00000200 D10B E001 2100 A003 0009
+00000210 7001 6203 322C 220A 4210 0129 7203 0018
+00000220 AFF6 7301
+00000230 FFFF FE92
