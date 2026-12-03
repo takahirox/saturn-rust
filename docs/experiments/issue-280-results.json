@@ -1,0 +1,2088 @@
+{
+  "baseRevision": "8248825c460492e6cd24bc5d8a5d23f4e1e75d61",
+  "upstreamNode": "fc111e6fc3731e358916dc9a6455ca6daead46d1",
+  "environment": {
+    "host": "Mac16,5 Apple M4 Max 64 GiB on AC power",
+    "os": "macOS 27.2.1 (26B131)",
+    "browser": "158.0.8127.89",
+    "browserMode": "headless Chrome, --enable-gpu",
+    "node": "26.12.1",
+    "playwright": "1.58.2",
+    "rust": "1.100.0 (0ef1bc386059596dada8fb65b50425aab2ea637a)",
+    "llvm": "23.1.5",
+    "bindgen": "0.2.129",
+    "binaryen": "127"
+  },
+  "artifacts": {
+    "baseline": {
+      "pkg/saturn_rust.js": "95bd08ef2216619a813120b6092fa255e00abd34afcc1ddd1fb2019f6f63bffd",
+      "pkg/saturn_rust_bg.wasm": "12a0e04f41626bf63788fa86490271fe3c02b1b27743bbc892f71b98cde168e1",
+      "pkg/saturn_rust_compatible_bg.wasm": "408e6eab7dab296d69bd927e67e05955f7217e552dd7e3d838e99d5793a29ee4",
+      "playback-client.js": "61c0580b7cc478506afbc9642449a209685399e2de25d1488caa4bf8d8e09668",
+      "playback-worker.js": "e107425ae089120de08fbbfc83ee552bcc74b3bfc5d212215a442046b71d8b9b",
+      "video-render-client.js": "cc1af6008ba47a1edfcda8b16fbd999de8fd5fcd634e9927cf07161c8c7948a5",
+      "video-worker.js": "1b74728c9f633285822f0b21cb44cb6c54125717e1f616906894582d673dc109"
+    },
+    "candidate": {
+      "pkg/saturn_rust.js": "194157a6a675f1b35d52b88689bdfa70dfa4043a7d7191b49003a72d899037aa",
+      "pkg/saturn_rust_bg.wasm": "43a8904fc6ff8e0f58b8a47a0da57aea53a9d5a4e82c03674c2a37ed40231b3a",
+      "pkg/saturn_rust_compatible_bg.wasm": "74ecd628344f787a245c3a5989d895f7b3fe2e40882915df2b953910e7630478",
+      "playback-client.js": "9314db2fc3f05ceb496493128a9b12876af6701353968c1db04f77a0e8347d07",
+      "playback-worker.js": "fe281e53a5560b8f3a8102f925cebccf02795f76d83e50c3ba9c35d95f143f5b",
+      "vdp2-gpu-colors.js": "fb4cb197751ccf544513076c027edc4a68acedd91be28d0627405ad77ccb4ed2",
+      "video-render-client.js": "5d4309424f24466d567eccb8b6cfd7659efd64089b4d39fd24640a034d1b5c4f",
+      "video-worker.js": "1e9bf5538b5ecc2f4354efc2e8627b5da0118e49b3ddf020f4c7618722b49806"
+    }
+  },
+  "servedPacedAssets": {
+    "baseline": {
+      "index.html": "6bedf0c39ee66006e7d3207bc4ad4e48b9780c47ee1172257ab26cf316e852b8",
+      "style.css": "4560db3bfae34e26a34f7f94fd4d412b51539c6c24598f4a251e16596f796171",
+      "app.js": "c740c0e68f1dc6e638a5503cbb2f5f4527af5325eb9b478c88b3a3caa5b7d530",
+      "bios-library.js": "6d7744664ee1d52e3efd9dc6ca26b8293502a4440c30f770dcf2cbbac336cf5a",
+      "disc-library.js": "551026008be7001cc4561299546991179781e70df5870b9fdea3fec1d82dd075",
+      "crt-display.js": "871cc2f743274f53bdb9f2b8150b7dfb72c89033cb6e5e72b7f8ccaec11ec1d6",
+      "audio.js": "3c3021b062b476a5fb2d51dff390b5df900988b58f4f1217faa815e214ebf259",
+      "audio-worklet.js": "0c22457ce9962325425f559e3bc4ef6bf1b6ff625e9d1bf00c09a5d06801c1b5",
+      "video-render-client.js": "cc1af6008ba47a1edfcda8b16fbd999de8fd5fcd634e9927cf07161c8c7948a5",
+      "video-worker.js": "4a1b6249d35d84e06b19bb60ead02439de351b6141e35c8e5c5479f1f2333724",
+      "worker-emulator.js": "949825003256cab10a7a84e57496ba574441b2ea80e3f8b15774c5d2afbbb36d",
+      "playback-client.js": "61c0580b7cc478506afbc9642449a209685399e2de25d1488caa4bf8d8e09668",
+      "playback-worker.js": "9227884e4ff19c3e7589ab30b8090c7aa18327f35a0317d283d16af71914a333",
+      "console-saves.js": "f609f1fa76ff46afb1c659efc3509d51ff405f5d61d08c94fd6929986f65fdd6",
+      "sound-client.js": "74abc36ff313bf4ef134bb7ca72f1c85e27950229643c44788f5fa9512455997",
+      "sound-worker.js": "d601a97d93f7a224c6ba6bee0c730a84595c028a506095034a2c3f40e3e9ca89",
+      "saturn_rust.js": "95bd08ef2216619a813120b6092fa255e00abd34afcc1ddd1fb2019f6f63bffd",
+      "saturn_rust_bg.wasm": "12a0e04f41626bf63788fa86490271fe3c02b1b27743bbc892f71b98cde168e1",
+      "saturn_rust_compatible_bg.wasm": "408e6eab7dab296d69bd927e67e05955f7217e552dd7e3d838e99d5793a29ee4"
+    },
+    "candidate": {
+      "index.html": "6bedf0c39ee66006e7d3207bc4ad4e48b9780c47ee1172257ab26cf316e852b8",
+      "style.css": "4560db3bfae34e26a34f7f94fd4d412b51539c6c24598f4a251e16596f796171",
+      "app.js": "c740c0e68f1dc6e638a5503cbb2f5f4527af5325eb9b478c88b3a3caa5b7d530",
+      "bios-library.js": "6d7744664ee1d52e3efd9dc6ca26b8293502a4440c30f770dcf2cbbac336cf5a",
+      "disc-library.js": "551026008be7001cc4561299546991179781e70df5870b9fdea3fec1d82dd075",
+      "crt-display.js": "871cc2f743274f53bdb9f2b8150b7dfb72c89033cb6e5e72b7f8ccaec11ec1d6",
+      "audio.js": "3c3021b062b476a5fb2d51dff390b5df900988b58f4f1217faa815e214ebf259",
+      "audio-worklet.js": "0c22457ce9962325425f559e3bc4ef6bf1b6ff625e9d1bf00c09a5d06801c1b5",
+      "video-render-client.js": "5d4309424f24466d567eccb8b6cfd7659efd64089b4d39fd24640a034d1b5c4f",
+      "video-worker.js": "a79ef326db3af99512bc4100a29874128358cb81a7b24e8650e0e2dce9bad243",
+      "worker-emulator.js": "949825003256cab10a7a84e57496ba574441b2ea80e3f8b15774c5d2afbbb36d",
+      "playback-client.js": "9314db2fc3f05ceb496493128a9b12876af6701353968c1db04f77a0e8347d07",
+      "playback-worker.js": "6a64d837c055cca71ad99ddaeb1d77125dc98bd4fe3a851038380f958b0b3dda",
+      "console-saves.js": "f609f1fa76ff46afb1c659efc3509d51ff405f5d61d08c94fd6929986f65fdd6",
+      "sound-client.js": "74abc36ff313bf4ef134bb7ca72f1c85e27950229643c44788f5fa9512455997",
+      "sound-worker.js": "d601a97d93f7a224c6ba6bee0c730a84595c028a506095034a2c3f40e3e9ca89",
+      "vdp2-gpu-colors.js": "fb4cb197751ccf544513076c027edc4a68acedd91be28d0627405ad77ccb4ed2",
+      "saturn_rust.js": "194157a6a675f1b35d52b88689bdfa70dfa4043a7d7191b49003a72d899037aa",
+      "saturn_rust_bg.wasm": "43a8904fc6ff8e0f58b8a47a0da57aea53a9d5a4e82c03674c2a37ed40231b3a",
+      "saturn_rust_compatible_bg.wasm": "74ecd628344f787a245c3a5989d895f7b3fe2e40882915df2b953910e7630478"
+    }
+  },
+  "guests": {
+    "hardware-lab.cue": "398e70e871f8b3ed6db6033bb9c34f08c9cd62dd59f87195cdb81e4ec3433f7e",
+    "hardware-lab.iso": "88cef498f85ac02722aea4c70b19488ee2be0db8aa45a4e647659cb800d72d1b",
+    "hardware-lab-audio.bin": "1c86e2d495e7d745dbfe1e4369afa104fb75eae9f042abb61e8fe56d8c67fd1d",
+    "prism-courier.iso": "8427b45677d5fb9b7f401ebc58f6975b689d77c9741745489a3bc660e2d91137"
+  },
+  "profile": {
+    "hardware-lab": {
+      "machineWorker": {
+        "samples": 48650,
+        "active": 8574,
+        "namedVdp1Inclusive": 9
+      },
+      "videoWorker": {
+        "samples": 47103,
+        "active": 5084,
+        "composeSelf": 3002,
+        "composeInclusive": 4596,
+        "hotSelf": [
+          [
+            "<vdp2::Vdp2>::render_region_into::<true>",
+            3002
+          ],
+          [
+            "<vdp2::Vdp2>::background",
+            1022
+          ],
+          [
+            "<vdp2::Vdp2>::rotation_screen",
+            782
+          ],
+          [
+            "framebuffer",
+            49
+          ],
+          [
+            "videorenderer_replay multivalue shim",
+            40
+          ],
+          [
+            "<vdp2::Vdp2>::read_line_tables",
+            37
+          ],
+          [
+            "<bus::video_queue::Renderer>::apply",
+            33
+          ]
+        ]
+      }
+    },
+    "prism-courier": {
+      "machineWorker": {
+        "samples": 48669,
+        "active": 5422,
+        "namedVdp1Inclusive": 28
+      },
+      "videoWorker": {
+        "samples": 47172,
+        "active": 9618,
+        "composeSelf": 2971,
+        "composeInclusive": 8279,
+        "hotSelf": [
+          [
+            "<vdp2::Vdp2>::render_region_into::<true>",
+            2971
+          ],
+          [
+            "<vdp2::Vdp2>::background",
+            1796
+          ],
+          [
+            "<vdp2::Vdp2>::normal_sample",
+            1790
+          ],
+          [
+            "<vdp2::Vdp2>::long",
+            1316
+          ],
+          [
+            "<vdp2::Vdp2>::color",
+            958
+          ],
+          [
+            "<vdp2::Vdp2>::character_access",
+            426
+          ],
+          [
+            "framebuffer",
+            64
+          ]
+        ]
+      }
+    }
+  },
+  "workloads": {
+    "hardware-lab": {
+      "timing": "relaxed",
+      "warmupFields": 180,
+      "order": "ABBAAB",
+      "input": "no controller changes",
+      "pacedWindowSeconds": 8,
+      "fixedFields": 360,
+      "fixed": [
+        {
+          "variant": "A",
+          "browser": "158.0.8127.89",
+          "measuredFields": 360,
+          "gpuFields": 0,
+          "elapsedMs": 1049.4000000953674,
+          "fps": 343.0531732106765,
+          "readyMs": 22.200000047683716,
+          "latencyMs": {
+            "p50": 5.700000047683716,
+            "p95": 6.400000095367432,
+            "p99": 6.700000047683716,
+            "max": 6.900000095367432
+          },
+          "clocks": "242570240",
+          "audioFrames": 265370,
+          "audioDropped": "0",
+          "imageHash": "c4925ee5104db1d622dc2a4824fdd9bec84d1d94720cac4c8bd55cfb1df6ea69",
+          "pcmHash": "944acdad6fb4340ab1c3293138eb6ba7c0eccd9cf20fbd177ead2773df2c7206"
+        },
+        {
+          "variant": "B",
+          "browser": "158.0.8127.89",
+          "measuredFields": 360,
+          "gpuFields": 360,
+          "elapsedMs": 1042,
+          "fps": 345.489443378119,
+          "readyMs": 76.79999995231628,
+          "latencyMs": {
+            "p50": 5.700000047683716,
+            "p95": 6,
+            "p99": 6.700000047683716,
+            "max": 7.099999904632568
+          },
+          "clocks": "242570240",
+          "audioFrames": 265370,
+          "audioDropped": "0",
+          "imageHash": "c4925ee5104db1d622dc2a4824fdd9bec84d1d94720cac4c8bd55cfb1df6ea69",
+          "pcmHash": "944acdad6fb4340ab1c3293138eb6ba7c0eccd9cf20fbd177ead2773df2c7206"
+        },
+        {
+          "variant": "B",
+          "browser": "158.0.8127.89",
+          "measuredFields": 360,
+          "gpuFields": 360,
+          "elapsedMs": 1035.8000001907349,
+          "fps": 347.5574434579153,
+          "readyMs": 22.799999952316284,
+          "latencyMs": {
+            "p50": 5.700000047683716,
+            "p95": 6,
+            "p99": 6.599999904632568,
+            "max": 7.5
+          },
+          "clocks": "242570240",
+          "audioFrames": 265370,
+          "audioDropped": "0",
+          "imageHash": "c4925ee5104db1d622dc2a4824fdd9bec84d1d94720cac4c8bd55cfb1df6ea69",
+          "pcmHash": "944acdad6fb4340ab1c3293138eb6ba7c0eccd9cf20fbd177ead2773df2c7206"
+        },
+        {
+          "variant": "A",
+          "browser": "158.0.8127.89",
+          "measuredFields": 360,
+          "gpuFields": 0,
+          "elapsedMs": 1057,
+          "fps": 340.58656575212865,
+          "readyMs": 19.799999952316284,
+          "latencyMs": {
+            "p50": 5.799999952316284,
+            "p95": 6.400000095367432,
+            "p99": 6.6000001430511475,
+            "max": 6.700000047683716
+          },
+          "clocks": "242570240",
+          "audioFrames": 265370,
+          "audioDropped": "0",
+          "imageHash": "c4925ee5104db1d622dc2a4824fdd9bec84d1d94720cac4c8bd55cfb1df6ea69",
+          "pcmHash": "944acdad6fb4340ab1c3293138eb6ba7c0eccd9cf20fbd177ead2773df2c7206"
+        },
+        {
+          "variant": "A",
+          "browser": "158.0.8127.89",
+          "measuredFields": 360,
+          "gpuFields": 0,
+          "elapsedMs": 1071.7999999523163,
+          "fps": 335.88356038068315,
+          "readyMs": 18.799999952316284,
+          "latencyMs": {
+            "p50": 5.800000190734863,
+            "p95": 6.5,
+            "p99": 7,
+            "max": 7.200000047683716
+          },
+          "clocks": "242570240",
+          "audioFrames": 265370,
+          "audioDropped": "0",
+          "imageHash": "c4925ee5104db1d622dc2a4824fdd9bec84d1d94720cac4c8bd55cfb1df6ea69",
+          "pcmHash": "944acdad6fb4340ab1c3293138eb6ba7c0eccd9cf20fbd177ead2773df2c7206"
+        },
+        {
+          "variant": "B",
+          "browser": "158.0.8127.89",
+          "measuredFields": 360,
+          "gpuFields": 360,
+          "elapsedMs": 1032,
+          "fps": 348.83720930232556,
+          "readyMs": 21.700000047683716,
+          "latencyMs": {
+            "p50": 5.700000047683716,
+            "p95": 6,
+            "p99": 6.599999904632568,
+            "max": 7.200000047683716
+          },
+          "clocks": "242570240",
+          "audioFrames": 265370,
+          "audioDropped": "0",
+          "imageHash": "c4925ee5104db1d622dc2a4824fdd9bec84d1d94720cac4c8bd55cfb1df6ea69",
+          "pcmHash": "944acdad6fb4340ab1c3293138eb6ba7c0eccd9cf20fbd177ead2773df2c7206"
+        }
+      ],
+      "paced": [
+        {
+          "variant": "A",
+          "fields": 478,
+          "canvasDraws": 478,
+          "elapsedMs": 8002.100000143051,
+          "fps": 59.73431974000012,
+          "fieldLatencyMs": {
+            "p50": 4.60009765625,
+            "p95": 4.89990234375,
+            "p99": 5.999755859375,
+            "max": 7.89990234375,
+            "over50ms": 0
+          },
+          "presentationGapsMs": {
+            "p50": 16.700000047683716,
+            "p95": 18.5,
+            "p99": 19.399999856948853,
+            "max": 19.699999809265137,
+            "over50ms": 0
+          },
+          "presentationSubmissionP95Ms": 0.10000014305114746,
+          "startup": {
+            "readyMs": 77.90195900000003,
+            "firstFieldMs": 158.80279200000007
+          },
+          "mainPageUsedHeapBytes": 3151020,
+          "videoWorker": {
+            "fields": 478,
+            "wasmBytes": 6684672,
+            "replayMs": {
+              "p50": 1.6000001430511475,
+              "p95": 1.7999999523162842,
+              "p99": 1.9000000953674316,
+              "max": 3.5999999046325684,
+              "over50ms": 0
+            }
+          },
+          "gpu": null,
+          "colorFallbacks": {},
+          "audio": {
+            "received": 352352,
+            "rendered": 352256,
+            "underflow": 0,
+            "dropped": 0,
+            "context": "running",
+            "peak": 0.27734375,
+            "stretchRate": 1
+          },
+          "soundWorkerJobs": 0
+        },
+        {
+          "variant": "B",
+          "fields": 479,
+          "canvasDraws": 479,
+          "elapsedMs": 8002.700000047684,
+          "fps": 59.85479900497906,
+          "fieldLatencyMs": {
+            "p50": 5.7998046875,
+            "p95": 6.099853515625,
+            "p99": 6.199951171875,
+            "max": 6.5,
+            "over50ms": 0
+          },
+          "presentationGapsMs": {
+            "p50": 16.700000047683716,
+            "p95": 18.40000009536743,
+            "p99": 19.699999809265137,
+            "max": 19.90000009536743,
+            "over50ms": 0
+          },
+          "presentationSubmissionP95Ms": 0.10000014305114746,
+          "startup": {
+            "readyMs": 85.54829099999995,
+            "firstFieldMs": 169.77158299999996
+          },
+          "mainPageUsedHeapBytes": 3814088,
+          "videoWorker": {
+            "fields": 479,
+            "wasmBytes": 7929856,
+            "replayMs": {
+              "p50": 1.8999998569488525,
+              "p95": 2,
+              "p99": 2,
+              "max": 2.0999999046325684,
+              "over50ms": 0
+            }
+          },
+          "gpu": {
+            "fields": 479,
+            "adapter": {
+              "vendor": "apple",
+              "architecture": "metal-3"
+            },
+            "bufferBytes": 1433600,
+            "uploadBytes": 412016640,
+            "readbackBytes": 137338880,
+            "inputsMs": {
+              "p50": 0.09999990463256836,
+              "p95": 0.10000014305114746,
+              "p99": 0.20000004768371582,
+              "max": 0.20000004768371582,
+              "over50ms": 0
+            },
+            "prepareMs": {
+              "p50": 0,
+              "p95": 0,
+              "p99": 0,
+              "max": 0.09999990463256836,
+              "over50ms": 0
+            },
+            "uploadMs": {
+              "p50": 0.20000004768371582,
+              "p95": 0.3000001907348633,
+              "p99": 0.40000009536743164,
+              "max": 0.40000009536743164,
+              "over50ms": 0
+            },
+            "submitMs": {
+              "p50": 0,
+              "p95": 0.10000014305114746,
+              "p99": 0.10000014305114746,
+              "max": 0.10000014305114746,
+              "over50ms": 0
+            },
+            "syncAndMapMs": {
+              "p50": 0.6999998092651367,
+              "p95": 0.7999999523162842,
+              "p99": 0.8000001907348633,
+              "max": 0.9000000953674316,
+              "over50ms": 0
+            },
+            "readbackCopyMs": {
+              "p50": 0,
+              "p95": 0.10000014305114746,
+              "p99": 0.20000004768371582,
+              "max": 0.20000004768371582,
+              "over50ms": 0
+            },
+            "computeMs": {
+              "over50ms": 0
+            },
+            "totalMs": {
+              "p50": 1,
+              "p95": 1.1000001430511475,
+              "p99": 1.2000000476837158,
+              "max": 1.2999999523162842,
+              "over50ms": 0
+            }
+          },
+          "colorFallbacks": {},
+          "audio": {
+            "received": 351615,
+            "rendered": 352256,
+            "underflow": 0,
+            "dropped": 0,
+            "context": "running",
+            "peak": 0.27734375,
+            "stretchRate": 1
+          },
+          "soundWorkerJobs": 0
+        },
+        {
+          "variant": "B",
+          "fields": 478,
+          "canvasDraws": 478,
+          "elapsedMs": 8001,
+          "fps": 59.74253218347707,
+          "fieldLatencyMs": {
+            "p50": 5.7001953125,
+            "p95": 6.099853515625,
+            "p99": 6.300048828125,
+            "max": 7.60009765625,
+            "over50ms": 0
+          },
+          "presentationGapsMs": {
+            "p50": 16.700000047683716,
+            "p95": 18.299999952316284,
+            "p99": 19,
+            "max": 19.5,
+            "over50ms": 0
+          },
+          "presentationSubmissionP95Ms": 0.10000014305114746,
+          "startup": {
+            "readyMs": 78.19200000000001,
+            "firstFieldMs": 191.86262499999998
+          },
+          "mainPageUsedHeapBytes": 3807612,
+          "videoWorker": {
+            "fields": 478,
+            "wasmBytes": 7929856,
+            "replayMs": {
+              "p50": 1.8000001907348633,
+              "p95": 2,
+              "p99": 2,
+              "max": 2.8000001907348633,
+              "over50ms": 0
+            }
+          },
+          "gpu": {
+            "fields": 478,
+            "adapter": {
+              "vendor": "apple",
+              "architecture": "metal-3"
+            },
+            "bufferBytes": 1433600,
+            "uploadBytes": 411156480,
+            "readbackBytes": 137052160,
+            "inputsMs": {
+              "p50": 0.09999990463256836,
+              "p95": 0.10000014305114746,
+              "p99": 0.20000004768371582,
+              "max": 0.20000004768371582,
+              "over50ms": 0
+            },
+            "prepareMs": {
+              "p50": 0,
+              "p95": 0,
+              "p99": 0,
+              "max": 0.09999990463256836,
+              "over50ms": 0
+            },
+            "uploadMs": {
+              "p50": 0.20000004768371582,
+              "p95": 0.3000001907348633,
+              "p99": 0.3000001907348633,
+              "max": 0.40000009536743164,
+              "over50ms": 0
+            },
+            "submitMs": {
+              "p50": 0,
+              "p95": 0.10000014305114746,
+              "p99": 0.10000014305114746,
+              "max": 0.5,
+              "over50ms": 0
+            },
+            "syncAndMapMs": {
+              "p50": 0.6000001430511475,
+              "p95": 0.7999999523162842,
+              "p99": 0.8000001907348633,
+              "max": 0.8999998569488525,
+              "over50ms": 0
+            },
+            "readbackCopyMs": {
+              "p50": 0,
+              "p95": 0.10000014305114746,
+              "p99": 0.2999999523162842,
+              "max": 0.3000001907348633,
+              "over50ms": 0
+            },
+            "computeMs": {
+              "over50ms": 0
+            },
+            "totalMs": {
+              "p50": 1,
+              "p95": 1.1000001430511475,
+              "p99": 1.2000000476837158,
+              "max": 1.4000000953674316,
+              "over50ms": 0
+            }
+          },
+          "colorFallbacks": {},
+          "audio": {
+            "received": 354563,
+            "rendered": 354304,
+            "underflow": 0,
+            "dropped": 0,
+            "context": "running",
+            "peak": 0.27734375,
+            "stretchRate": 1
+          },
+          "soundWorkerJobs": 0
+        },
+        {
+          "variant": "A",
+          "fields": 479,
+          "canvasDraws": 479,
+          "elapsedMs": 8002.599999904633,
+          "fps": 59.855546947955446,
+          "fieldLatencyMs": {
+            "p50": 4.499755859375,
+            "p95": 5.39990234375,
+            "p99": 5.999755859375,
+            "max": 6.2998046875,
+            "over50ms": 0
+          },
+          "presentationGapsMs": {
+            "p50": 16.699999809265137,
+            "p95": 18.600000143051147,
+            "p99": 19.700000047683716,
+            "max": 20.09999990463257,
+            "over50ms": 0
+          },
+          "presentationSubmissionP95Ms": 0.10000014305114746,
+          "startup": {
+            "readyMs": 61.05124999999998,
+            "firstFieldMs": 156.7797079999999
+          },
+          "mainPageUsedHeapBytes": 3145400,
+          "videoWorker": {
+            "fields": 479,
+            "wasmBytes": 6684672,
+            "replayMs": {
+              "p50": 1.6000001430511475,
+              "p95": 1.8000001907348633,
+              "p99": 2.1000001430511475,
+              "max": 2.4000000953674316,
+              "over50ms": 0
+            }
+          },
+          "gpu": null,
+          "colorFallbacks": {},
+          "audio": {
+            "received": 351615,
+            "rendered": 352256,
+            "underflow": 0,
+            "dropped": 0,
+            "context": "running",
+            "peak": 0.27734375,
+            "stretchRate": 1
+          },
+          "soundWorkerJobs": 0
+        },
+        {
+          "variant": "A",
+          "fields": 479,
+          "canvasDraws": 479,
+          "elapsedMs": 8004.099999904633,
+          "fps": 59.84432978170028,
+          "fieldLatencyMs": {
+            "p50": 5.89990234375,
+            "p95": 6.199951171875,
+            "p99": 6.39990234375,
+            "max": 6.7998046875,
+            "over50ms": 0
+          },
+          "presentationGapsMs": {
+            "p50": 16.700000047683716,
+            "p95": 18.5,
+            "p99": 19.700000047683716,
+            "max": 20,
+            "over50ms": 0
+          },
+          "presentationSubmissionP95Ms": 0.10000014305114746,
+          "startup": {
+            "readyMs": 80.32562499999995,
+            "firstFieldMs": 155.84337500000004
+          },
+          "mainPageUsedHeapBytes": 3161136,
+          "videoWorker": {
+            "fields": 479,
+            "wasmBytes": 6684672,
+            "replayMs": {
+              "p50": 2.0999999046325684,
+              "p95": 2.200000047683716,
+              "p99": 2.299999952316284,
+              "max": 2.4000000953674316,
+              "over50ms": 0
+            }
+          },
+          "gpu": null,
+          "colorFallbacks": {},
+          "audio": {
+            "received": 352352,
+            "rendered": 352256,
+            "underflow": 0,
+            "dropped": 0,
+            "context": "running",
+            "peak": 0.27734375,
+            "stretchRate": 1
+          },
+          "soundWorkerJobs": 0
+        },
+        {
+          "variant": "B",
+          "fields": 478,
+          "canvasDraws": 478,
+          "elapsedMs": 8001.5,
+          "fps": 59.738798975192154,
+          "fieldLatencyMs": {
+            "p50": 6.2998046875,
+            "p95": 7.39990234375,
+            "p99": 7.7998046875,
+            "max": 9.800048828125,
+            "over50ms": 0
+          },
+          "presentationGapsMs": {
+            "p50": 16.700000047683716,
+            "p95": 18.699999809265137,
+            "p99": 19.600000143051147,
+            "max": 20.90000009536743,
+            "over50ms": 0
+          },
+          "presentationSubmissionP95Ms": 0.10000014305114746,
+          "startup": {
+            "readyMs": 62.33699999999999,
+            "firstFieldMs": 159.37704200000007
+          },
+          "mainPageUsedHeapBytes": 3819088,
+          "videoWorker": {
+            "fields": 478,
+            "wasmBytes": 7929856,
+            "replayMs": {
+              "p50": 2,
+              "p95": 2.4000000953674316,
+              "p99": 2.5,
+              "max": 4.3999998569488525,
+              "over50ms": 0
+            }
+          },
+          "gpu": {
+            "fields": 478,
+            "adapter": {
+              "vendor": "apple",
+              "architecture": "metal-3"
+            },
+            "bufferBytes": 1433600,
+            "uploadBytes": 411156480,
+            "readbackBytes": 137052160,
+            "inputsMs": {
+              "p50": 0.09999990463256836,
+              "p95": 0.10000014305114746,
+              "p99": 0.20000004768371582,
+              "max": 0.20000004768371582,
+              "over50ms": 0
+            },
+            "prepareMs": {
+              "p50": 0,
+              "p95": 0,
+              "p99": 0,
+              "max": 0,
+              "over50ms": 0
+            },
+            "uploadMs": {
+              "p50": 0.20000004768371582,
+              "p95": 0.3000001907348633,
+              "p99": 0.39999985694885254,
+              "max": 0.40000009536743164,
+              "over50ms": 0
+            },
+            "submitMs": {
+              "p50": 0,
+              "p95": 0.10000014305114746,
+              "p99": 0.10000014305114746,
+              "max": 0.20000004768371582,
+              "over50ms": 0
+            },
+            "syncAndMapMs": {
+              "p50": 0.6999998092651367,
+              "p95": 0.9000000953674316,
+              "p99": 1,
+              "max": 1.1000001430511475,
+              "over50ms": 0
+            },
+            "readbackCopyMs": {
+              "p50": 0,
+              "p95": 0.10000014305114746,
+              "p99": 0.20000004768371582,
+              "max": 0.2999999523162842,
+              "over50ms": 0
+            },
+            "computeMs": {
+              "over50ms": 0
+            },
+            "totalMs": {
+              "p50": 1,
+              "p95": 1.2999999523162842,
+              "p99": 1.4000000953674316,
+              "max": 1.5999999046325684,
+              "over50ms": 0
+            }
+          },
+          "colorFallbacks": {},
+          "audio": {
+            "received": 352352,
+            "rendered": 352256,
+            "underflow": 0,
+            "dropped": 0,
+            "context": "running",
+            "peak": 0.27734375,
+            "stretchRate": 1
+          },
+          "soundWorkerJobs": 0
+        }
+      ]
+    },
+    "prism-courier": {
+      "timing": "relaxed",
+      "warmupFields": 180,
+      "order": "ABBAAB",
+      "input": "no controller changes",
+      "pacedWindowSeconds": 8,
+      "fixedFields": 360,
+      "fixed": [
+        {
+          "variant": "A",
+          "browser": "158.0.8127.89",
+          "measuredFields": 360,
+          "gpuFields": 0,
+          "elapsedMs": 1145.6000001430511,
+          "fps": 314.245810016626,
+          "readyMs": 20.299999952316284,
+          "latencyMs": {
+            "p50": 6.300000190734863,
+            "p95": 6.5,
+            "p99": 7.400000095367432,
+            "max": 7.799999952316284
+          },
+          "clocks": "242570240",
+          "audioFrames": 265370,
+          "audioDropped": "0",
+          "imageHash": "c6d892af6224a14b509e6abb0ed4c6c100f35ea93f4c3a036db1b37d1f623d95",
+          "pcmHash": "c92b32a6684048450865191fa35629ee3460c70ebae0ea3436e15196cf0f5db8"
+        },
+        {
+          "variant": "B",
+          "browser": "158.0.8127.89",
+          "measuredFields": 360,
+          "gpuFields": 360,
+          "elapsedMs": 1594.8999998569489,
+          "fps": 225.7194808654395,
+          "readyMs": 28.700000047683716,
+          "latencyMs": {
+            "p50": 8.799999952316284,
+            "p95": 9.200000047683716,
+            "p99": 9.699999809265137,
+            "max": 10.099999904632568
+          },
+          "clocks": "242570240",
+          "audioFrames": 265370,
+          "audioDropped": "0",
+          "imageHash": "c6d892af6224a14b509e6abb0ed4c6c100f35ea93f4c3a036db1b37d1f623d95",
+          "pcmHash": "c92b32a6684048450865191fa35629ee3460c70ebae0ea3436e15196cf0f5db8"
+        },
+        {
+          "variant": "B",
+          "browser": "158.0.8127.89",
+          "measuredFields": 360,
+          "gpuFields": 360,
+          "elapsedMs": 1598.4000000953674,
+          "fps": 225.22522521178732,
+          "readyMs": 25.5,
+          "latencyMs": {
+            "p50": 8.899999856948853,
+            "p95": 9.299999952316284,
+            "p99": 9.700000047683716,
+            "max": 9.900000095367432
+          },
+          "clocks": "242570240",
+          "audioFrames": 265370,
+          "audioDropped": "0",
+          "imageHash": "c6d892af6224a14b509e6abb0ed4c6c100f35ea93f4c3a036db1b37d1f623d95",
+          "pcmHash": "c92b32a6684048450865191fa35629ee3460c70ebae0ea3436e15196cf0f5db8"
+        },
+        {
+          "variant": "A",
+          "browser": "158.0.8127.89",
+          "measuredFields": 360,
+          "gpuFields": 0,
+          "elapsedMs": 1157.2000000476837,
+          "fps": 311.0957483452867,
+          "readyMs": 20.899999856948853,
+          "latencyMs": {
+            "p50": 6.400000095367432,
+            "p95": 6.6000001430511475,
+            "p99": 7.3999998569488525,
+            "max": 7.700000047683716
+          },
+          "clocks": "242570240",
+          "audioFrames": 265370,
+          "audioDropped": "0",
+          "imageHash": "c6d892af6224a14b509e6abb0ed4c6c100f35ea93f4c3a036db1b37d1f623d95",
+          "pcmHash": "c92b32a6684048450865191fa35629ee3460c70ebae0ea3436e15196cf0f5db8"
+        },
+        {
+          "variant": "A",
+          "browser": "158.0.8127.89",
+          "measuredFields": 360,
+          "gpuFields": 0,
+          "elapsedMs": 1145.2999999523163,
+          "fps": 314.32812364881545,
+          "readyMs": 23.700000047683716,
+          "latencyMs": {
+            "p50": 6.299999952316284,
+            "p95": 6.5,
+            "p99": 7,
+            "max": 7.700000047683716
+          },
+          "clocks": "242570240",
+          "audioFrames": 265370,
+          "audioDropped": "0",
+          "imageHash": "c6d892af6224a14b509e6abb0ed4c6c100f35ea93f4c3a036db1b37d1f623d95",
+          "pcmHash": "c92b32a6684048450865191fa35629ee3460c70ebae0ea3436e15196cf0f5db8"
+        },
+        {
+          "variant": "B",
+          "browser": "158.0.8127.89",
+          "measuredFields": 360,
+          "gpuFields": 360,
+          "elapsedMs": 1592.7000000476837,
+          "fps": 226.03126765192565,
+          "readyMs": 25.5,
+          "latencyMs": {
+            "p50": 8.799999952316284,
+            "p95": 9.300000190734863,
+            "p99": 9.700000047683716,
+            "max": 10.100000143051147
+          },
+          "clocks": "242570240",
+          "audioFrames": 265370,
+          "audioDropped": "0",
+          "imageHash": "c6d892af6224a14b509e6abb0ed4c6c100f35ea93f4c3a036db1b37d1f623d95",
+          "pcmHash": "c92b32a6684048450865191fa35629ee3460c70ebae0ea3436e15196cf0f5db8"
+        }
+      ],
+      "paced": [
+        {
+          "variant": "A",
+          "fields": 479,
+          "canvasDraws": 479,
+          "elapsedMs": 8002.599999904633,
+          "fps": 59.855546947955446,
+          "fieldLatencyMs": {
+            "p50": 6.199951171875,
+            "p95": 6.5,
+            "p99": 6.60009765625,
+            "max": 7.199951171875,
+            "over50ms": 0
+          },
+          "presentationGapsMs": {
+            "p50": 16.700000047683716,
+            "p95": 18.700000047683716,
+            "p99": 19.5,
+            "max": 20.299999952316284,
+            "over50ms": 0
+          },
+          "presentationSubmissionP95Ms": 0.10000014305114746,
+          "startup": {
+            "readyMs": 77.90220799999997,
+            "firstFieldMs": 157.89441699999998
+          },
+          "mainPageUsedHeapBytes": 3125284,
+          "videoWorker": {
+            "fields": 479,
+            "wasmBytes": 6684672,
+            "replayMs": {
+              "p50": 3.799999952316284,
+              "p95": 4,
+              "p99": 4.199999809265137,
+              "max": 4.5,
+              "over50ms": 0
+            }
+          },
+          "gpu": null,
+          "colorFallbacks": {},
+          "audio": {
+            "received": 352352,
+            "rendered": 352256,
+            "underflow": 0,
+            "dropped": 0,
+            "context": "running",
+            "peak": 0.25,
+            "stretchRate": 1
+          },
+          "soundWorkerJobs": 0
+        },
+        {
+          "variant": "B",
+          "fields": 479,
+          "canvasDraws": 479,
+          "elapsedMs": 8001.700000047684,
+          "fps": 59.862279265299314,
+          "fieldLatencyMs": {
+            "p50": 7.500244140625,
+            "p95": 7.900146484375,
+            "p99": 8.10009765625,
+            "max": 8.300048828125,
+            "over50ms": 0
+          },
+          "presentationGapsMs": {
+            "p50": 16.600000143051147,
+            "p95": 18.5,
+            "p99": 19.100000143051147,
+            "max": 20.199999809265137,
+            "over50ms": 0
+          },
+          "presentationSubmissionP95Ms": 0.10000014305114746,
+          "startup": {
+            "readyMs": 78.45483300000001,
+            "firstFieldMs": 172.75983400000007
+          },
+          "mainPageUsedHeapBytes": 3788420,
+          "videoWorker": {
+            "fields": 479,
+            "wasmBytes": 7929856,
+            "replayMs": {
+              "p50": 4.200000047683716,
+              "p95": 4.400000095367432,
+              "p99": 4.5,
+              "max": 4.6000001430511475,
+              "over50ms": 0
+            }
+          },
+          "gpu": {
+            "fields": 479,
+            "adapter": {
+              "vendor": "apple",
+              "architecture": "metal-3"
+            },
+            "bufferBytes": 1433600,
+            "uploadBytes": 412016640,
+            "readbackBytes": 137338880,
+            "inputsMs": {
+              "p50": 0.09999990463256836,
+              "p95": 0.10000014305114746,
+              "p99": 0.20000004768371582,
+              "max": 0.20000004768371582,
+              "over50ms": 0
+            },
+            "prepareMs": {
+              "p50": 0,
+              "p95": 0,
+              "p99": 0,
+              "max": 0.09999990463256836,
+              "over50ms": 0
+            },
+            "uploadMs": {
+              "p50": 0.2999999523162842,
+              "p95": 0.3000001907348633,
+              "p99": 0.40000009536743164,
+              "max": 0.40000009536743164,
+              "over50ms": 0
+            },
+            "submitMs": {
+              "p50": 0,
+              "p95": 0.10000014305114746,
+              "p99": 0.10000014305114746,
+              "max": 0.10000014305114746,
+              "over50ms": 0
+            },
+            "syncAndMapMs": {
+              "p50": 0.7000000476837158,
+              "p95": 0.9000000953674316,
+              "p99": 1,
+              "max": 1,
+              "over50ms": 0
+            },
+            "readbackCopyMs": {
+              "p50": 0,
+              "p95": 0.10000014305114746,
+              "p99": 0.3000001907348633,
+              "max": 0.40000009536743164,
+              "over50ms": 0
+            },
+            "computeMs": {
+              "over50ms": 0
+            },
+            "totalMs": {
+              "p50": 1,
+              "p95": 1.2999999523162842,
+              "p99": 1.4000000953674316,
+              "max": 1.5999999046325684,
+              "over50ms": 0
+            }
+          },
+          "colorFallbacks": {},
+          "audio": {
+            "received": 352352,
+            "rendered": 352256,
+            "underflow": 0,
+            "dropped": 0,
+            "context": "running",
+            "peak": 0.25,
+            "stretchRate": 1
+          },
+          "soundWorkerJobs": 0
+        },
+        {
+          "variant": "B",
+          "fields": 479,
+          "canvasDraws": 479,
+          "elapsedMs": 8002.899999856949,
+          "fps": 59.85330317866799,
+          "fieldLatencyMs": {
+            "p50": 6.400390625,
+            "p95": 6.800048828125,
+            "p99": 6.900146484375,
+            "max": 7.000244140625,
+            "over50ms": 0
+          },
+          "presentationGapsMs": {
+            "p50": 16.600000143051147,
+            "p95": 18.59999990463257,
+            "p99": 19,
+            "max": 19.100000143051147,
+            "over50ms": 0
+          },
+          "presentationSubmissionP95Ms": 0.10000014305114746,
+          "startup": {
+            "readyMs": 78.762292,
+            "firstFieldMs": 156.10699999999997
+          },
+          "mainPageUsedHeapBytes": 3802176,
+          "videoWorker": {
+            "fields": 479,
+            "wasmBytes": 7929856,
+            "replayMs": {
+              "p50": 3.5999999046325684,
+              "p95": 3.700000047683716,
+              "p99": 3.700000047683716,
+              "max": 3.799999952316284,
+              "over50ms": 0
+            }
+          },
+          "gpu": {
+            "fields": 479,
+            "adapter": {
+              "vendor": "apple",
+              "architecture": "metal-3"
+            },
+            "bufferBytes": 1433600,
+            "uploadBytes": 412016640,
+            "readbackBytes": 137338880,
+            "inputsMs": {
+              "p50": 0.09999990463256836,
+              "p95": 0.10000014305114746,
+              "p99": 0.20000004768371582,
+              "max": 0.20000004768371582,
+              "over50ms": 0
+            },
+            "prepareMs": {
+              "p50": 0,
+              "p95": 0,
+              "p99": 0,
+              "max": 0.10000014305114746,
+              "over50ms": 0
+            },
+            "uploadMs": {
+              "p50": 0.20000004768371582,
+              "p95": 0.3000001907348633,
+              "p99": 0.39999985694885254,
+              "max": 0.40000009536743164,
+              "over50ms": 0
+            },
+            "submitMs": {
+              "p50": 0,
+              "p95": 0.10000014305114746,
+              "p99": 0.10000014305114746,
+              "max": 0.20000004768371582,
+              "over50ms": 0
+            },
+            "syncAndMapMs": {
+              "p50": 0.5999999046325684,
+              "p95": 0.7999999523162842,
+              "p99": 0.8000001907348633,
+              "max": 0.9000000953674316,
+              "over50ms": 0
+            },
+            "readbackCopyMs": {
+              "p50": 0,
+              "p95": 0.10000014305114746,
+              "p99": 0.20000004768371582,
+              "max": 0.3000001907348633,
+              "over50ms": 0
+            },
+            "computeMs": {
+              "over50ms": 0
+            },
+            "totalMs": {
+              "p50": 0.9000000953674316,
+              "p95": 1.1000001430511475,
+              "p99": 1.2000000476837158,
+              "max": 1.2999999523162842,
+              "over50ms": 0
+            }
+          },
+          "colorFallbacks": {},
+          "audio": {
+            "received": 352352,
+            "rendered": 352256,
+            "underflow": 0,
+            "dropped": 0,
+            "context": "running",
+            "peak": 0.25,
+            "stretchRate": 1
+          },
+          "soundWorkerJobs": 0
+        },
+        {
+          "variant": "A",
+          "fields": 479,
+          "canvasDraws": 479,
+          "elapsedMs": 8002.300000190735,
+          "fps": 59.857790883693816,
+          "fieldLatencyMs": {
+            "p50": 5,
+            "p95": 5.400146484375,
+            "p99": 5.7998046875,
+            "max": 5.800048828125,
+            "over50ms": 0
+          },
+          "presentationGapsMs": {
+            "p50": 16.59999990463257,
+            "p95": 18.700000047683716,
+            "p99": 19.899999856948853,
+            "max": 20.200000047683716,
+            "over50ms": 0
+          },
+          "presentationSubmissionP95Ms": 0.10000014305114746,
+          "startup": {
+            "readyMs": 78.43954200000007,
+            "firstFieldMs": 159.67120799999998
+          },
+          "mainPageUsedHeapBytes": 3122016,
+          "videoWorker": {
+            "fields": 479,
+            "wasmBytes": 6684672,
+            "replayMs": {
+              "p50": 3.1999998092651367,
+              "p95": 3.4000000953674316,
+              "p99": 3.700000047683716,
+              "max": 3.700000047683716,
+              "over50ms": 0
+            }
+          },
+          "gpu": null,
+          "colorFallbacks": {},
+          "audio": {
+            "received": 352352,
+            "rendered": 352256,
+            "underflow": 0,
+            "dropped": 0,
+            "context": "running",
+            "peak": 0.25,
+            "stretchRate": 1
+          },
+          "soundWorkerJobs": 0
+        },
+        {
+          "variant": "A",
+          "fields": 478,
+          "canvasDraws": 478,
+          "elapsedMs": 8000,
+          "fps": 59.75,
+          "fieldLatencyMs": {
+            "p50": 4.999755859375,
+            "p95": 5.499755859375,
+            "p99": 5.89990234375,
+            "max": 6,
+            "over50ms": 0
+          },
+          "presentationGapsMs": {
+            "p50": 16.600000143051147,
+            "p95": 18.59999990463257,
+            "p99": 19.5,
+            "max": 20.299999952316284,
+            "over50ms": 0
+          },
+          "presentationSubmissionP95Ms": 0.10000014305114746,
+          "startup": {
+            "readyMs": 61.83254199999999,
+            "firstFieldMs": 156.70408399999997
+          },
+          "mainPageUsedHeapBytes": 3115472,
+          "videoWorker": {
+            "fields": 478,
+            "wasmBytes": 6684672,
+            "replayMs": {
+              "p50": 3.200000047683716,
+              "p95": 3.4000000953674316,
+              "p99": 3.700000047683716,
+              "max": 3.799999952316284,
+              "over50ms": 0
+            }
+          },
+          "gpu": null,
+          "colorFallbacks": {},
+          "audio": {
+            "received": 352352,
+            "rendered": 352256,
+            "underflow": 0,
+            "dropped": 0,
+            "context": "running",
+            "peak": 0.25,
+            "stretchRate": 1
+          },
+          "soundWorkerJobs": 0
+        },
+        {
+          "variant": "B",
+          "fields": 478,
+          "canvasDraws": 478,
+          "elapsedMs": 8004,
+          "fps": 59.72013993003498,
+          "fieldLatencyMs": {
+            "p50": 6.60009765625,
+            "p95": 7.000244140625,
+            "p99": 7.60009765625,
+            "max": 9.7001953125,
+            "over50ms": 0
+          },
+          "presentationGapsMs": {
+            "p50": 16.600000143051147,
+            "p95": 18.59999990463257,
+            "p99": 19.100000143051147,
+            "max": 19.59999990463257,
+            "over50ms": 0
+          },
+          "presentationSubmissionP95Ms": 0.10000014305114746,
+          "startup": {
+            "readyMs": 70.67937499999994,
+            "firstFieldMs": 160.19329200000004
+          },
+          "mainPageUsedHeapBytes": 3800792,
+          "videoWorker": {
+            "fields": 478,
+            "wasmBytes": 7929856,
+            "replayMs": {
+              "p50": 3.5999999046325684,
+              "p95": 3.8000001907348633,
+              "p99": 4.1000001430511475,
+              "max": 6.300000190734863,
+              "over50ms": 0
+            }
+          },
+          "gpu": {
+            "fields": 478,
+            "adapter": {
+              "vendor": "apple",
+              "architecture": "metal-3"
+            },
+            "bufferBytes": 1433600,
+            "uploadBytes": 411156480,
+            "readbackBytes": 137052160,
+            "inputsMs": {
+              "p50": 0.09999990463256836,
+              "p95": 0.10000014305114746,
+              "p99": 0.20000004768371582,
+              "max": 0.20000004768371582,
+              "over50ms": 0
+            },
+            "prepareMs": {
+              "p50": 0,
+              "p95": 0,
+              "p99": 0,
+              "max": 0.10000014305114746,
+              "over50ms": 0
+            },
+            "uploadMs": {
+              "p50": 0.20000004768371582,
+              "p95": 0.3000001907348633,
+              "p99": 0.3000001907348633,
+              "max": 0.39999985694885254,
+              "over50ms": 0
+            },
+            "submitMs": {
+              "p50": 0,
+              "p95": 0.10000014305114746,
+              "p99": 0.10000014305114746,
+              "max": 0.20000004768371582,
+              "over50ms": 0
+            },
+            "syncAndMapMs": {
+              "p50": 0.5999999046325684,
+              "p95": 0.7000000476837158,
+              "p99": 0.7999999523162842,
+              "max": 1,
+              "over50ms": 0
+            },
+            "readbackCopyMs": {
+              "p50": 0,
+              "p95": 0.10000014305114746,
+              "p99": 0.20000004768371582,
+              "max": 0.3000001907348633,
+              "over50ms": 0
+            },
+            "computeMs": {
+              "over50ms": 0
+            },
+            "totalMs": {
+              "p50": 0.9000000953674316,
+              "p95": 1.0999999046325684,
+              "p99": 1.2000000476837158,
+              "max": 1.4000000953674316,
+              "over50ms": 0
+            }
+          },
+          "colorFallbacks": {},
+          "audio": {
+            "received": 352352,
+            "rendered": 352256,
+            "underflow": 0,
+            "dropped": 0,
+            "context": "running",
+            "peak": 0.25,
+            "stretchRate": 1
+          },
+          "soundWorkerJobs": 0
+        }
+      ]
+    }
+  },
+  "timestampDiagnostic": {
+    "variant": "B",
+    "fields": 359,
+    "canvasDraws": 359,
+    "elapsedMs": 6003.5,
+    "fps": 59.79845090363954,
+    "fieldLatencyMs": {
+      "p50": 6.5,
+      "p95": 6.800048828125,
+      "p99": 6.900146484375,
+      "max": 7,
+      "over50ms": 0
+    },
+    "presentationGapsMs": {
+      "p50": 16.59999990463257,
+      "p95": 18.299999952316284,
+      "p99": 19.200000047683716,
+      "max": 20,
+      "over50ms": 0
+    },
+    "presentationSubmissionP95Ms": 0.10000014305114746,
+    "startup": {
+      "readyMs": 74.848208,
+      "firstFieldMs": 157.42379099999994
+    },
+    "mainPageUsedHeapBytes": 2945008,
+    "videoWorker": {
+      "fields": 359,
+      "wasmBytes": 7929856,
+      "replayMs": {
+        "p50": 3.5999999046325684,
+        "p95": 3.799999952316284,
+        "p99": 3.8000001907348633,
+        "max": 3.9000000953674316,
+        "over50ms": 0
+      }
+    },
+    "gpu": {
+      "fields": 359,
+      "adapter": {
+        "vendor": "apple",
+        "architecture": "metal-3"
+      },
+      "bufferBytes": 1433632,
+      "uploadBytes": 308797440,
+      "readbackBytes": 102932480,
+      "inputsMs": {
+        "p50": 0.09999990463256836,
+        "p95": 0.10000014305114746,
+        "p99": 0.20000004768371582,
+        "max": 0.20000004768371582,
+        "over50ms": 0
+      },
+      "prepareMs": {
+        "p50": 0,
+        "p95": 0,
+        "p99": 0,
+        "max": 0.09999990463256836,
+        "over50ms": 0
+      },
+      "uploadMs": {
+        "p50": 0.20000004768371582,
+        "p95": 0.3000001907348633,
+        "p99": 0.3000001907348633,
+        "max": 0.3000001907348633,
+        "over50ms": 0
+      },
+      "submitMs": {
+        "p50": 0,
+        "p95": 0.10000014305114746,
+        "p99": 0.10000014305114746,
+        "max": 0.10000014305114746,
+        "over50ms": 0
+      },
+      "syncAndMapMs": {
+        "p50": 0.7000000476837158,
+        "p95": 0.9000000953674316,
+        "p99": 1,
+        "max": 1.0999999046325684,
+        "over50ms": 0
+      },
+      "readbackCopyMs": {
+        "p50": 0,
+        "p95": 0.10000014305114746,
+        "p99": 0.20000004768371582,
+        "max": 0.3000001907348633,
+        "over50ms": 0
+      },
+      "computeMs": {
+        "p50": 0,
+        "p95": 0.065536,
+        "p99": 0.065536,
+        "max": 0.065536,
+        "over50ms": 0
+      },
+      "totalMs": {
+        "p50": 1.0999999046325684,
+        "p95": 1.2000000476837158,
+        "p99": 1.3000001907348633,
+        "max": 1.3999998569488525,
+        "over50ms": 0
+      }
+    },
+    "colorFallbacks": {},
+    "audio": {
+      "received": 263895,
+      "rendered": 264192,
+      "underflow": 0,
+      "dropped": 0,
+      "context": "running",
+      "peak": 0.25,
+      "stretchRate": 1
+    },
+    "soundWorkerJobs": 0
+  },
+  "exactBrowserOracle": {
+    "gpu": {
+      "sha256": {
+        "/pkg/saturn_rust.js": "194157a6a675f1b35d52b88689bdfa70dfa4043a7d7191b49003a72d899037aa",
+        "/pkg/saturn_rust_bg.wasm": "43a8904fc6ff8e0f58b8a47a0da57aea53a9d5a4e82c03674c2a37ed40231b3a",
+        "/reference/saturn_rust.js": "95bd08ef2216619a813120b6092fa255e00abd34afcc1ddd1fb2019f6f63bffd",
+        "/reference/saturn_rust_bg.wasm": "12a0e04f41626bf63788fa86490271fe3c02b1b27743bbc892f71b98cde168e1",
+        "/reference/saturn_rust_compatible_bg.wasm": "408e6eab7dab296d69bd927e67e05955f7217e552dd7e3d838e99d5793a29ee4",
+        "/video-worker.js": "1e9bf5538b5ecc2f4354efc2e8627b5da0118e49b3ddf020f4c7618722b49806",
+        "/video-render-client.js": "5d4309424f24466d567eccb8b6cfd7659efd64089b4d39fd24640a034d1b5c4f",
+        "/vdp2-gpu-colors.js": "fb4cb197751ccf544513076c027edc4a68acedd91be28d0627405ad77ccb4ed2"
+      },
+      "mode": "on",
+      "shaderVectors": {
+        "count": 12289,
+        "colors": {
+          "backend": "webgpu",
+          "adapter": {
+            "vendor": "apple",
+            "architecture": "metal-3"
+          },
+          "uploadBytes": 147468,
+          "readbackBytes": 49156,
+          "bufferBytes": 245812,
+          "prepareMs": 0.20000004768371582,
+          "uploadMs": 0,
+          "submitMs": 0,
+          "syncAndMapMs": 3.1000001430511475,
+          "readbackCopyMs": 0,
+          "computeMs": 0.065536
+        }
+      },
+      "badOrder": "Video chunk order changed",
+      "failedStartup": "rejected",
+      "results": [
+        {
+          "name": "rotation-fetch-tile",
+          "sha256": "13aa5efdfb2e263006bda607d628f0635ee8de6fbd344c38692919cffa3277e8",
+          "fields": 8,
+          "pixels": 2293760,
+          "geometry": [
+            "320x224"
+          ],
+          "backends": {
+            "webgpu": 8
+          },
+          "fullDeviceHash": false,
+          "chunks": 8,
+          "bytes": 2416821,
+          "peakPendingFrames": 2,
+          "peakPendingBytes": 1067355
+        },
+        {
+          "name": "rotation-fetch-rbg1",
+          "sha256": "603d4ce761126c986a78667c4d0d748970bc7caabdc277e1c988b86586319a83",
+          "fields": 8,
+          "pixels": 2293760,
+          "geometry": [
+            "320x224"
+          ],
+          "backends": {
+            "webgpu": 8
+          },
+          "fullDeviceHash": false,
+          "chunks": 8,
+          "bytes": 2416821,
+          "peakPendingFrames": 2,
+          "peakPendingBytes": 1067355
+        },
+        {
+          "name": "sprite-rotation16",
+          "sha256": "42b70aab51b17a30da8e94dcafa016465f9e40362b13e6c5b344c0ee1af8bedf",
+          "fields": 8,
+          "pixels": 2293760,
+          "geometry": [
+            "320x224"
+          ],
+          "backends": {
+            "webgpu": 8
+          },
+          "fullDeviceHash": false,
+          "chunks": 8,
+          "bytes": 1368507,
+          "peakPendingFrames": 2,
+          "peakPendingBytes": 1067502
+        },
+        {
+          "name": "sprite-interlace",
+          "sha256": "121538eac13c0fa55c347ae08f4b963fea80bc072260df3ed5a9f77e5eb98bb1",
+          "fields": 12,
+          "pixels": 6881280,
+          "geometry": [
+            "320x448"
+          ],
+          "backends": {
+            "webgpu": 12
+          },
+          "fullDeviceHash": false,
+          "chunks": 12,
+          "bytes": 2440741,
+          "peakPendingFrames": 2,
+          "peakPendingBytes": 1066689
+        },
+        {
+          "name": "gradation",
+          "sha256": "fc288888e800f4694aff81cea89849233ef5d05efc1a6c2f6fedfb4d148cc370",
+          "fields": 6,
+          "pixels": 1720320,
+          "geometry": [
+            "320x224"
+          ],
+          "backends": {
+            "webgpu": 6
+          },
+          "fullDeviceHash": false,
+          "chunks": 6,
+          "bytes": 1879903,
+          "peakPendingFrames": 2,
+          "peakPendingBytes": 1067374
+        },
+        {
+          "name": "line-color",
+          "sha256": "b07904d8aa51659930acad1adb2ddf04fbca458142d5b8243d2a252c5a6d4d2f",
+          "fields": 6,
+          "pixels": 1720320,
+          "geometry": [
+            "320x224"
+          ],
+          "backends": {
+            "webgpu": 6
+          },
+          "fullDeviceHash": false,
+          "chunks": 6,
+          "bytes": 1880659,
+          "peakPendingFrames": 2,
+          "peakPendingBytes": 1067752
+        },
+        {
+          "name": "sprite-effects",
+          "sha256": "03a2097f452fc025520014e45c0726a7fd632058d33e70e4ac1cb9e204c7a93d",
+          "fields": 6,
+          "pixels": 1720320,
+          "geometry": [
+            "320x224"
+          ],
+          "backends": {
+            "webgpu": 6
+          },
+          "fullDeviceHash": false,
+          "chunks": 6,
+          "bytes": 1355347,
+          "peakPendingFrames": 2,
+          "peakPendingBytes": 1067248
+        },
+        {
+          "name": "effects",
+          "sha256": "ff8f8930d4bda36386d7e93eeaf95ba333bab56ebf8f981f3f1394df19982a58",
+          "fields": 6,
+          "pixels": 1720320,
+          "geometry": [
+            "320x224"
+          ],
+          "backends": {
+            "webgpu": 6
+          },
+          "fullDeviceHash": false,
+          "chunks": 6,
+          "bytes": 1902135,
+          "peakPendingFrames": 2,
+          "peakPendingBytes": 1078490
+        },
+        {
+          "name": "rotation-hi-coefficient",
+          "sha256": "1a5708b27fd067729881d0d1279349592c0657cdef60b6be84ab7112e3ed1ea5",
+          "fields": 18,
+          "pixels": 7454720,
+          "geometry": [
+            "320x224",
+            "640x224"
+          ],
+          "backends": {
+            "webgpu": 18
+          },
+          "fullDeviceHash": false,
+          "chunks": 22,
+          "bytes": 5227025,
+          "peakPendingFrames": 2,
+          "peakPendingBytes": 1066609
+        }
+      ]
+    },
+    "unavailable": {
+      "sha256": {
+        "/pkg/saturn_rust.js": "194157a6a675f1b35d52b88689bdfa70dfa4043a7d7191b49003a72d899037aa",
+        "/pkg/saturn_rust_bg.wasm": "43a8904fc6ff8e0f58b8a47a0da57aea53a9d5a4e82c03674c2a37ed40231b3a",
+        "/reference/saturn_rust.js": "95bd08ef2216619a813120b6092fa255e00abd34afcc1ddd1fb2019f6f63bffd",
+        "/reference/saturn_rust_bg.wasm": "12a0e04f41626bf63788fa86490271fe3c02b1b27743bbc892f71b98cde168e1",
+        "/reference/saturn_rust_compatible_bg.wasm": "408e6eab7dab296d69bd927e67e05955f7217e552dd7e3d838e99d5793a29ee4",
+        "/video-worker.js": "1e9bf5538b5ecc2f4354efc2e8627b5da0118e49b3ddf020f4c7618722b49806",
+        "/video-render-client.js": "5d4309424f24466d567eccb8b6cfd7659efd64089b4d39fd24640a034d1b5c4f",
+        "/vdp2-gpu-colors.js": "fb4cb197751ccf544513076c027edc4a68acedd91be28d0627405ad77ccb4ed2"
+      },
+      "mode": "unavailable",
+      "shaderVectors": null,
+      "badOrder": "Video chunk order changed",
+      "failedStartup": "rejected",
+      "results": [
+        {
+          "name": "rotation-fetch-tile",
+          "sha256": "13aa5efdfb2e263006bda607d628f0635ee8de6fbd344c38692919cffa3277e8",
+          "fields": 8,
+          "pixels": 2293760,
+          "geometry": [
+            "320x224"
+          ],
+          "backends": {
+            "unavailable": 8
+          },
+          "fullDeviceHash": false,
+          "chunks": 8,
+          "bytes": 2416821,
+          "peakPendingFrames": 2,
+          "peakPendingBytes": 1067355
+        },
+        {
+          "name": "rotation-fetch-rbg1",
+          "sha256": "603d4ce761126c986a78667c4d0d748970bc7caabdc277e1c988b86586319a83",
+          "fields": 8,
+          "pixels": 2293760,
+          "geometry": [
+            "320x224"
+          ],
+          "backends": {
+            "unavailable": 8
+          },
+          "fullDeviceHash": false,
+          "chunks": 8,
+          "bytes": 2416821,
+          "peakPendingFrames": 2,
+          "peakPendingBytes": 1067355
+        },
+        {
+          "name": "sprite-rotation16",
+          "sha256": "42b70aab51b17a30da8e94dcafa016465f9e40362b13e6c5b344c0ee1af8bedf",
+          "fields": 8,
+          "pixels": 2293760,
+          "geometry": [
+            "320x224"
+          ],
+          "backends": {
+            "unavailable": 8
+          },
+          "fullDeviceHash": false,
+          "chunks": 8,
+          "bytes": 1368507,
+          "peakPendingFrames": 2,
+          "peakPendingBytes": 1067502
+        },
+        {
+          "name": "sprite-interlace",
+          "sha256": "121538eac13c0fa55c347ae08f4b963fea80bc072260df3ed5a9f77e5eb98bb1",
+          "fields": 12,
+          "pixels": 6881280,
+          "geometry": [
+            "320x448"
+          ],
+          "backends": {
+            "unavailable": 12
+          },
+          "fullDeviceHash": false,
+          "chunks": 12,
+          "bytes": 2440741,
+          "peakPendingFrames": 2,
+          "peakPendingBytes": 1066689
+        },
+        {
+          "name": "gradation",
+          "sha256": "fc288888e800f4694aff81cea89849233ef5d05efc1a6c2f6fedfb4d148cc370",
+          "fields": 6,
+          "pixels": 1720320,
+          "geometry": [
+            "320x224"
+          ],
+          "backends": {
+            "unavailable": 6
+          },
+          "fullDeviceHash": false,
+          "chunks": 6,
+          "bytes": 1879903,
+          "peakPendingFrames": 2,
+          "peakPendingBytes": 1067374
+        },
+        {
+          "name": "line-color",
+          "sha256": "b07904d8aa51659930acad1adb2ddf04fbca458142d5b8243d2a252c5a6d4d2f",
+          "fields": 6,
+          "pixels": 1720320,
+          "geometry": [
+            "320x224"
+          ],
+          "backends": {
+            "unavailable": 6
+          },
+          "fullDeviceHash": false,
+          "chunks": 6,
+          "bytes": 1880659,
+          "peakPendingFrames": 2,
+          "peakPendingBytes": 1067752
+        },
+        {
+          "name": "sprite-effects",
+          "sha256": "03a2097f452fc025520014e45c0726a7fd632058d33e70e4ac1cb9e204c7a93d",
+          "fields": 6,
+          "pixels": 1720320,
+          "geometry": [
+            "320x224"
+          ],
+          "backends": {
+            "unavailable": 6
+          },
+          "fullDeviceHash": false,
+          "chunks": 6,
+          "bytes": 1355347,
+          "peakPendingFrames": 2,
+          "peakPendingBytes": 1067248
+        },
+        {
+          "name": "effects",
+          "sha256": "ff8f8930d4bda36386d7e93eeaf95ba333bab56ebf8f981f3f1394df19982a58",
+          "fields": 6,
+          "pixels": 1720320,
+          "geometry": [
+            "320x224"
+          ],
+          "backends": {
+            "unavailable": 6
+          },
+          "fullDeviceHash": false,
+          "chunks": 6,
+          "bytes": 1902135,
+          "peakPendingFrames": 2,
+          "peakPendingBytes": 1078490
+        },
+        {
+          "name": "rotation-hi-coefficient",
+          "sha256": "1a5708b27fd067729881d0d1279349592c0657cdef60b6be84ab7112e3ed1ea5",
+          "fields": 18,
+          "pixels": 7454720,
+          "geometry": [
+            "320x224",
+            "640x224"
+          ],
+          "backends": {
+            "unavailable": 18
+          },
+          "fullDeviceHash": false,
+          "chunks": 22,
+          "bytes": 5227025,
+          "peakPendingFrames": 2,
+          "peakPendingBytes": 1066609
+        }
+      ]
+    },
+    "loss": {
+      "sha256": {
+        "/pkg/saturn_rust.js": "194157a6a675f1b35d52b88689bdfa70dfa4043a7d7191b49003a72d899037aa",
+        "/pkg/saturn_rust_bg.wasm": "43a8904fc6ff8e0f58b8a47a0da57aea53a9d5a4e82c03674c2a37ed40231b3a",
+        "/reference/saturn_rust.js": "95bd08ef2216619a813120b6092fa255e00abd34afcc1ddd1fb2019f6f63bffd",
+        "/reference/saturn_rust_bg.wasm": "12a0e04f41626bf63788fa86490271fe3c02b1b27743bbc892f71b98cde168e1",
+        "/reference/saturn_rust_compatible_bg.wasm": "408e6eab7dab296d69bd927e67e05955f7217e552dd7e3d838e99d5793a29ee4",
+        "/video-worker.js": "1e9bf5538b5ecc2f4354efc2e8627b5da0118e49b3ddf020f4c7618722b49806",
+        "/video-render-client.js": "5d4309424f24466d567eccb8b6cfd7659efd64089b4d39fd24640a034d1b5c4f",
+        "/vdp2-gpu-colors.js": "fb4cb197751ccf544513076c027edc4a68acedd91be28d0627405ad77ccb4ed2"
+      },
+      "mode": "lose",
+      "shaderVectors": null,
+      "badOrder": "Video chunk order changed",
+      "failedStartup": "rejected",
+      "results": [
+        {
+          "name": "rotation-fetch-tile",
+          "sha256": "13aa5efdfb2e263006bda607d628f0635ee8de6fbd344c38692919cffa3277e8",
+          "fields": 8,
+          "pixels": 2293760,
+          "geometry": [
+            "320x224"
+          ],
+          "backends": {
+            "webgpu": 1,
+            "dispatch failure": 7
+          },
+          "fullDeviceHash": false,
+          "chunks": 8,
+          "bytes": 2416821,
+          "peakPendingFrames": 2,
+          "peakPendingBytes": 1067355
+        },
+        {
+          "name": "rotation-fetch-rbg1",
+          "sha256": "603d4ce761126c986a78667c4d0d748970bc7caabdc277e1c988b86586319a83",
+          "fields": 8,
+          "pixels": 2293760,
+          "geometry": [
+            "320x224"
+          ],
+          "backends": {
+            "webgpu": 1,
+            "dispatch failure": 7
+          },
+          "fullDeviceHash": false,
+          "chunks": 8,
+          "bytes": 2416821,
+          "peakPendingFrames": 2,
+          "peakPendingBytes": 1067355
+        },
+        {
+          "name": "sprite-rotation16",
+          "sha256": "42b70aab51b17a30da8e94dcafa016465f9e40362b13e6c5b344c0ee1af8bedf",
+          "fields": 8,
+          "pixels": 2293760,
+          "geometry": [
+            "320x224"
+          ],
+          "backends": {
+            "webgpu": 1,
+            "dispatch failure": 7
+          },
+          "fullDeviceHash": false,
+          "chunks": 8,
+          "bytes": 1368507,
+          "peakPendingFrames": 2,
+          "peakPendingBytes": 1067502
+        },
+        {
+          "name": "sprite-interlace",
+          "sha256": "121538eac13c0fa55c347ae08f4b963fea80bc072260df3ed5a9f77e5eb98bb1",
+          "fields": 12,
+          "pixels": 6881280,
+          "geometry": [
+            "320x448"
+          ],
+          "backends": {
+            "webgpu": 1,
+            "dispatch failure": 11
+          },
+          "fullDeviceHash": false,
+          "chunks": 12,
+          "bytes": 2440741,
+          "peakPendingFrames": 2,
+          "peakPendingBytes": 1066689
+        },
+        {
+          "name": "gradation",
+          "sha256": "fc288888e800f4694aff81cea89849233ef5d05efc1a6c2f6fedfb4d148cc370",
+          "fields": 6,
+          "pixels": 1720320,
+          "geometry": [
+            "320x224"
+          ],
+          "backends": {
+            "webgpu": 1,
+            "dispatch failure": 5
+          },
+          "fullDeviceHash": false,
+          "chunks": 6,
+          "bytes": 1879903,
+          "peakPendingFrames": 2,
+          "peakPendingBytes": 1067374
+        },
+        {
+          "name": "line-color",
+          "sha256": "b07904d8aa51659930acad1adb2ddf04fbca458142d5b8243d2a252c5a6d4d2f",
+          "fields": 6,
+          "pixels": 1720320,
+          "geometry": [
+            "320x224"
+          ],
+          "backends": {
+            "webgpu": 1,
+            "dispatch failure": 5
+          },
+          "fullDeviceHash": false,
+          "chunks": 6,
+          "bytes": 1880659,
+          "peakPendingFrames": 2,
+          "peakPendingBytes": 1067752
+        },
+        {
+          "name": "sprite-effects",
+          "sha256": "03a2097f452fc025520014e45c0726a7fd632058d33e70e4ac1cb9e204c7a93d",
+          "fields": 6,
+          "pixels": 1720320,
+          "geometry": [
+            "320x224"
+          ],
+          "backends": {
+            "webgpu": 1,
+            "dispatch failure": 5
+          },
+          "fullDeviceHash": false,
+          "chunks": 6,
+          "bytes": 1355347,
+          "peakPendingFrames": 2,
+          "peakPendingBytes": 1067248
+        },
+        {
+          "name": "effects",
+          "sha256": "ff8f8930d4bda36386d7e93eeaf95ba333bab56ebf8f981f3f1394df19982a58",
+          "fields": 6,
+          "pixels": 1720320,
+          "geometry": [
+            "320x224"
+          ],
+          "backends": {
+            "webgpu": 1,
+            "dispatch failure": 5
+          },
+          "fullDeviceHash": false,
+          "chunks": 6,
+          "bytes": 1902135,
+          "peakPendingFrames": 2,
+          "peakPendingBytes": 1078490
+        },
+        {
+          "name": "rotation-hi-coefficient",
+          "sha256": "1a5708b27fd067729881d0d1279349592c0657cdef60b6be84ab7112e3ed1ea5",
+          "fields": 18,
+          "pixels": 7454720,
+          "geometry": [
+            "320x224",
+            "640x224"
+          ],
+          "backends": {
+            "webgpu": 1,
+            "dispatch failure": 17
+          },
+          "fullDeviceHash": false,
+          "chunks": 22,
+          "bytes": 5227025,
+          "peakPendingFrames": 2,
+          "peakPendingBytes": 1066609
+        }
+      ]
+    }
+  },
+  "candidatePatchSHA256": "0f6347ca1444bcfd7d35973f44d47f7b49faac998974edd138530e3b5d0acc8d",
+  "normalPlayerDeviceLoss": {
+    "fps": 59.938063997677666,
+    "fields": 180,
+    "draws": 180,
+    "elapsedMs": 3003.100000143051,
+    "fieldLatencyMs": {
+      "p50": 5.7998046875,
+      "p95": 6.099853515625,
+      "p99": 8.199951171875,
+      "max": 8.599853515625,
+      "over50ms": 0
+    },
+    "fallbacks": {
+      "dispatch failure": 180
+    },
+    "audioContext": "running",
+    "audioUnderflows": 0,
+    "audioDrops": 0
+  }
+}
