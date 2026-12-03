@@ -576,13 +576,13 @@ index 83ce23015d4abc9706e92cb9bfd1d990f35457f4..6c268733f86c50ad201b1a8a202e04f9
 +    sh2_projection::forecast(input, (limit as usize).min(sh2_projection::LIMIT))
 +}
 diff --git a/web/playback-client.js b/web/playback-client.js
-index 1daa7863de2c3e69cd468f95380e7beefd609886..e2c693c137df7f72d2b36daaa30b86334a8472bb 100644
+index 1daa7863de2c3e69cd468f95380e7beefd609886..717b07cf0d63fb18aac1589b2be6931729d9dc37 100644
 --- a/web/playback-client.js
 +++ b/web/playback-client.js
 @@ -11 +11,4 @@ export class PlaybackClient {
 -    this.worker = new Worker(new URL("./playback-worker.js", import.meta.url), { type: "module" });
 +    const worker = new URL("./playback-worker.js", import.meta.url);
-+    const experiment = new URLSearchParams(location.search).get("sh2-worker");
++    const experiment = new URLSearchParams(globalThis.location?.search).get("sh2-worker");
 +    if (experiment) worker.searchParams.set("sh2-worker", experiment);
 +    this.worker = new Worker(worker, { type: "module" });
 diff --git a/web/playback-worker.js b/web/playback-worker.js
