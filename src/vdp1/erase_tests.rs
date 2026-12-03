@@ -130,7 +130,8 @@ fn vblank_out_cancels_partial_a_before_capturing_b_without_late_writes() {
     v.vblank_in(1708, 39);
     v.advance(1280).unwrap();
     v.hblank_in();
-    v.advance(2).unwrap(); // first opportunity: exactly one sixteen-bit pixel
+    // Eight row-setup clocks, then one word: exactly one sixteen-bit pixel.
+    v.advance(9).unwrap();
     settings(&mut v, B);
     reg(&mut v, 2, 3);
     v.vblank_out(); // cancel A before switching; capture B

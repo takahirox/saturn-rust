@@ -832,11 +832,10 @@ impl Bus {
     pub(crate) fn fast_interrupt(&self, processor: Processor) -> Option<InterruptRequest> {
         self.interrupt_request(processor)
     }
-    /// An auto-request or burst SH-2 DMAC block re-arbitrates for the
-    /// external bus after every unit until its count ends. The exact
-    /// scheduler retires no instruction from the owning CPU meanwhile (a
-    /// 25 KB Machi character copy stops the master for 45 lines while the
-    /// slave keeps running), so relaxed playback holds that CPU too.
+    /// A burst SH-2 DMAC block keeps the external bus until its count ends,
+    /// so relaxed playback holds the owning CPU. A cycle-steal block returns
+    /// the bus after every unit and the exact scheduler then accepts the
+    /// CPU's waiting accesses; Mednafen likewise halts the CPU only in burst.
     pub(crate) fn fast_dmac_holds_bus(&self, processor: Processor) -> bool {
         let chip = &self.onchip[processor as usize];
         chip.dma.holds_external_bus(chip.serial_dma_requests())
@@ -1507,11 +1506,7 @@ impl Bus {
                 self.scu.hblank_in();
             }
             Some(RasterEvent::VBlankIn) => {
-                self.vdp1.vblank_in_for(
-                    self.raster.line_clocks(),
-                    u32::from(self.raster.blank_lines()),
-                    self.raster.vblank_clocks(),
-                );
+                self.vdp1.vblank_in_for(self.raster.vblank_clocks());
                 if self.render_video() {
                     self.vdp2.finish_field();
                 }
@@ -3455,12 +3450,12 @@ mod scu_timing_tests {
             b.advance_clocks(1).unwrap();
             assert_eq!(b.interrupt(Processor::Master), Some((2, 0x4D)));
             assert_eq!(b.read16(vdp1::REGISTERS + 0x10).unwrap(), 2);
-            // Setup2 + RAM read8 + read-to-write turnaround2 + write8.
-            b.advance_clocks(19).unwrap();
+            // Setup2 + RAM read8 + one SCU-driven B-bus clock per halfword.
+            b.advance_clocks(10).unwrap();
             assert_eq!(b.read32(VRAM).unwrap(), 0);
             b.advance_clocks(1).unwrap();
             assert_eq!(b.read32(VRAM).unwrap(), 0x12340000);
-            b.advance_clocks(8).unwrap();
+            b.advance_clocks(1).unwrap();
             assert_eq!(b.read32(VRAM).unwrap(), 0x12345678);
             b.complete_interrupt_vector(Processor::Master, (2, 0x4D));
             assert_eq!(b.interrupt(Processor::Master), None);
@@ -3521,12 +3516,10 @@ mod scu_timing_tests {
             }
             b.write32(SCU + 0x80, 0x18000).unwrap();
             let mut elapsed = 0;
-            for (deadline, value, pending) in [
-                (11, 0, true),
-                (12, 0x11220000, true),
-                (19, 0x11220000, true),
-                (20, 0x11223344, false),
-            ] {
+            // Each VDP1 halfword takes one SCU-driven B-bus clock.
+            for (deadline, value, pending) in
+                [(4, 0, true), (5, 0x11220000, true), (6, 0x11223344, false)]
+            {
                 while elapsed < deadline {
                     let clocks = chunk.min(deadline - elapsed);
                     b.advance_clocks(clocks).unwrap();
@@ -3540,7 +3533,7 @@ mod scu_timing_tests {
             b.write32(SCU + 0x88, 1).unwrap();
             b.write32(SCU + 0x8c, 0xdeadbeef).unwrap();
             b.write32(SCU + 0x80, 0x18000).unwrap();
-            b.advance_clocks(12).unwrap();
+            b.advance_clocks(5).unwrap();
             assert_eq!(b.read32(vdp1::VRAM + 0x1000).unwrap(), 0xdead3344);
             b.reset_volatile();
             b.advance_clocks(32).unwrap();

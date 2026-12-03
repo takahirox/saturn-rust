@@ -29,14 +29,16 @@ fn one_sample_one_job_persistence_then_legal_disable_preserves_both_physical_buf
         assert!(v.vbe_effective);
         assert_eq!(v.erasing.as_ref().unwrap().area.buffer, 0);
         v.advance(2).unwrap();
-        assert_eq!(v.erasing.as_ref().unwrap().words_left, 58811);
+        // One opportunity per clock for the rest of the blank: 1708 * 39 -
+        // 1280 = 65332 at the sample, minus two elapsed clocks.
+        assert_eq!(v.erasing.as_ref().unwrap().words_left, 65330);
         // Registers may change while accepted work is in flight; they cannot
         // replace the captured color, bounds or physical destination.
         for (o, n) in [(6, 0x5678), (8, 0x0402), (10, 0x0803)] {
             reg(&mut v, o, n);
         }
         v.hblank_in(); // later raster interrupts never restart an accepted job
-        assert_eq!(v.erasing.as_ref().unwrap().words_left, 58811);
+        assert_eq!(v.erasing.as_ref().unwrap().words_left, 65330);
         v.advance(100).unwrap();
         assert!(v.erasing.is_none());
         let stride = if mode == 3 { 512 } else { 1024 };

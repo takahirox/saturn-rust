@@ -102,7 +102,11 @@ def erase():
     # command is involved: display erase would incorrectly consume the suffix.
     for off,v in [(2,0),(6,0x1234),(8,0),(10,64<<9|255)]:
         s += put16(0x25D00000+off,v)
-    words = [0,29339,29340,53135,53136,131071]
+    # One word per clock from the sample to VBlank-OUT, eight setup clocks
+    # per 512-word row (Mednafen calibration): 45 * 852 - 640 = 37,700 =
+    # 72 * 520 + 8 + 252 -> 37,116 words; 82 * 848 - 704 = 68,832 =
+    # 132 * 520 + 8 + 184 -> 67,768 words.
+    words = [0,37115,37116,67767,67768,131071]
     for word in words:
         s += put16(0x25C80000+word*2,0xFFFF)
     s += out_blank('capture')+latched('capture')
@@ -115,7 +119,7 @@ def erase():
         s += read(0x25C80000+word*2,2)
     s += finish()
     # Holding buffers and advancing beyond display cannot restart A on CPU0.
-    s += blank('hold')+latched('hold')+read(0x25C80000+53136*2,2)
+    s += blank('hold')+latched('hold')+read(0x25C80000+67768*2,2)
     s += 'load 0x600d,r0\n'+record()+'park:\nsleep\nbra park\nnop\n'
     return encode('vdp1-hdtv-erase',s,[(0x100,0x8006)])
 

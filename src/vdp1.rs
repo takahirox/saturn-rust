@@ -243,6 +243,9 @@ struct EraseArea {
     top: usize,
     bottom: usize,
 }
+/// Blank-erase clocks spent before each row's first word (Mednafen).
+const ROW_ERASE_SETUP: u32 = 8;
+
 #[cfg_attr(test, derive(PartialEq, Eq))]
 struct Erasing {
     area: EraseArea,
@@ -252,6 +255,8 @@ struct Erasing {
     capacity: u32,
     phase: u32,
     words_left: u32,
+    /// Opportunities still spent on the current row's setup.
+    row_wait: u32,
 }
 
 #[cfg_attr(test, derive(PartialEq, Eq))]
@@ -297,7 +302,6 @@ pub struct Vdp1 {
     vblank: bool,
     vbe_sample_pending: bool,
     vbe_effective: bool,
-    blank_capacity: u32,
     blank_remaining: u32,
     erasing: Option<Erasing>,
     display_erase: Option<EraseArea>,
@@ -347,7 +351,6 @@ impl Default for Vdp1 {
             vblank: false,
             vbe_sample_pending: false,
             vbe_effective: false,
-            blank_capacity: 0,
             blank_remaining: 0,
             erasing: None,
             display_erase: None,
@@ -677,17 +680,15 @@ impl Vdp1 {
     /// not by the CPU write or the VBlank-in edge. See docs/vdp1-vbe-timing.md.
     #[cfg(test)]
     pub(crate) fn vblank_in(&mut self, line_clocks: u32, blank_lines: u32) {
-        self.vblank_in_for(line_clocks, blank_lines, line_clocks * blank_lines);
+        self.vblank_in_for(line_clocks * blank_lines);
     }
     /// `period` is the raster's VBlank-in to VBlank-OUT interval. VBlank-OUT
-    /// precedes line zero, so it is shorter than the blank lines; Table 4.5
-    /// still defines the capacity from whole lines.
-    pub(crate) fn vblank_in_for(&mut self, line_clocks: u32, blank_lines: u32, period: u32) {
+    /// precedes line zero, so it is shorter than the blank lines.
+    pub(crate) fn vblank_in_for(&mut self, period: u32) {
         self.vblank = true;
         self.vbe_sample_pending = true;
         self.display_erase = None;
         self.erasing = None;
-        self.blank_capacity = line_clocks.saturating_sub(200) * blank_lines;
         self.blank_remaining = period;
     }
     pub(crate) fn hblank_in(&mut self) {
@@ -706,22 +707,20 @@ impl Vdp1 {
     }
     fn start_blank_erase(&mut self) {
         let area = self.erase_area(self.draw ^ 1);
-        if area.left < area.right
-            && area.top < area.bottom
-            && self.blank_remaining != 0
-            && self.blank_capacity != 0
-        {
-            // Tables4.4–4.5 specify aggregate capacity, not idle-cycle placement.
-            // Uniform word opportunities after sampling preserve that capacity
-            // without claiming a measured physical cadence or a catch-up burst.
+        if area.left < area.right && area.top < area.bottom && self.blank_remaining != 0 {
+            // One word per clock for the rest of the blank, with eight clocks
+            // of setup per row: Mednafen's hardware calibration. It exceeds
+            // the Table 4.5 figure, (L - 200) * B, which retail software
+            // (Chaos Seed) does not stay within. See docs/vdp1-vbe-timing.md.
             self.erasing = Some(Erasing {
                 area,
                 x: area.left,
                 y: area.top,
                 period: self.blank_remaining,
-                capacity: self.blank_capacity,
+                capacity: self.blank_remaining,
                 phase: 0,
-                words_left: self.blank_capacity,
+                words_left: self.blank_remaining,
+                row_wait: ROW_ERASE_SETUP,
             });
         }
     }
@@ -740,15 +739,20 @@ impl Vdp1 {
         erase.phase += clocks * erase.capacity;
         while erase.phase >= erase.period {
             erase.phase -= erase.period;
-            // §4.4: retain a complete word (one RGB or two indexed pixels).
-            for _ in 0..2 / erase.area.bytes {
-                self.erase_dot(erase.area, erase.x, erase.y);
-                erase.x += 1;
-                if erase.x == erase.area.right {
-                    erase.x = erase.area.left;
-                    erase.y += 1;
-                    if erase.y == erase.area.bottom {
-                        return;
+            if erase.row_wait != 0 {
+                erase.row_wait -= 1;
+            } else {
+                // §4.4: retain a complete word (one RGB or two indexed pixels).
+                for _ in 0..2 / erase.area.bytes {
+                    self.erase_dot(erase.area, erase.x, erase.y);
+                    erase.x += 1;
+                    if erase.x == erase.area.right {
+                        erase.x = erase.area.left;
+                        erase.y += 1;
+                        erase.row_wait = ROW_ERASE_SETUP;
+                        if erase.y == erase.area.bottom {
+                            return;
+                        }
                     }
                 }
             }

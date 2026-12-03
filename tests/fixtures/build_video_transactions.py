@@ -51,8 +51,11 @@ def draw_source():
     s += put16(0x25D00002, 3) + blank('partial') + latched('partial')
     s += read(0x25D00012, 2) + read(0x25D00010, 2)
     # Publish three authored words. The erase budget, not a precomputed
-    # result or an injected host framebuffer, determines the last two.
-    for word in [0, 58811, 58812]:
+    # result or an injected host framebuffer, determines the last two:
+    # one word per clock from the sample to VBlank-OUT, 39 * 1708 - 320 -
+    # 1280 = 65,012 clocks, with eight setup clocks per 512-word row
+    # (Mednafen calibration): 125 * 520 + 8 + 4, so 64,004 words.
+    for word in [0, 64003, 64004]:
         s += put16(0x25C80000 + word * 2, 0xFFFF)
     # Ch.4 capture timing: write the intended erase before the publishing
     # change, then enable VBE. Keep all original partial-budget goldens.
@@ -64,7 +67,7 @@ def draw_source():
     for at, value in [(0, 8), (2, 3)]:
         s += put16(0x25D00000 + at, value)
     s += blank('erase') + latched('erase')
-    for word in [0, 58811, 58812]:
+    for word in [0, 64003, 64004]:
         s += read(0x25C80000 + word * 2, 2)
     s += 'load 0x600d,r0\n' + record() + 'park:\nsleep\nbra park\nnop\n'
     return s
