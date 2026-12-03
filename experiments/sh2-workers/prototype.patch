@@ -1,0 +1,746 @@
+diff --git a/scripts/benchmark-player.mjs b/scripts/benchmark-player.mjs
+index 206075fd669c8c6dee447e271d72dfa5a22f61b6..3f3408491ebd9a1212b39f859da823ccada1483e 100644
+--- a/scripts/benchmark-player.mjs
++++ b/scripts/benchmark-player.mjs
+@@ -8,0 +9 @@ import { chromium } from "playwright";
++import { checkProjectionWindow } from "../experiments/sh2-workers/measurement.mjs";
+@@ -17,0 +19,2 @@ const {values} = parseArgs({options:{
++  "sh2-worker":{type:"string"}, isolated:{type:"boolean"}, timing:{type:"string"},
++  "expect-projection":{type:"string"}, "normal-audio":{type:"boolean"}, "sound-peer":{type:"string"},
+@@ -22,0 +26 @@ const fixedFields = values.fields === undefined ? null : Number(values.fields);
++const expectApplied = values["expect-projection"] === "applied";
+@@ -24,0 +29,2 @@ assert(values["display-filter"] === undefined || ["clean", "composite", "s-video
++assert(fixedFields === null || warmup > 0, "fixed fields need a positive warmup");
++assert(!expectApplied || fixedFields !== null, "SH-2 projection checks require fixed fields");
+@@ -47 +53 @@ const assets = new Map(), hashes = {};
+-for (const file of ["index.html", "style.css", "app.js", "bios-library.js", "crt-display.js", "audio.js", "audio-worklet.js", "video-render-client.js", "video-worker.js", "worker-emulator.js", "playback-client.js", "playback-worker.js", "console-saves.js", "sound-client.js", "sound-worker.js"]) {
++for (const file of ["index.html", "style.css", "app.js", "bios-library.js", "disc-library.js", "crt-display.js", "audio.js", "audio-worklet.js", "video-render-client.js", "video-worker.js", "worker-emulator.js", "playback-client.js", "playback-worker.js", "console-saves.js", "sound-client.js", "sound-worker.js", "sh2-projection-client.js", "sh2-projection-worker.js"]) {
+@@ -49 +55 @@ for (const file of ["index.html", "style.css", "app.js", "bios-library.js", "crt
+-  catch (error) { if (error.code !== "ENOENT" || !["bios-library.js", "crt-display.js", "worker-emulator.js", "playback-client.js", "playback-worker.js", "console-saves.js", "sound-client.js", "sound-worker.js"].includes(file)) throw error; }
++  catch (error) { if (error.code !== "ENOENT" || !["bios-library.js", "disc-library.js", "crt-display.js", "worker-emulator.js", "playback-client.js", "playback-worker.js", "console-saves.js", "sound-client.js", "sound-worker.js", "sh2-projection-client.js", "sh2-projection-worker.js"].includes(file)) throw error; }
+@@ -61,0 +68,4 @@ const server = createServer((req, res) => {
++  if (values.isolated) {
++    res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
++    res.setHeader("Cross-Origin-Embedder-Policy", "require-corp");
++  }
+@@ -77 +87,4 @@ try {
+-  await page.goto(origin);
++  const url = new URL(origin);
++  if (values["sh2-worker"]) url.searchParams.set("sh2-worker", values["sh2-worker"]);
++  if (values.timing) url.searchParams.set("timing", values.timing);
++  await page.goto(url.href);
+@@ -79,0 +93 @@ try {
++  const startup = await page.evaluate(() => ({ readyMs: performance.now(), isolated: crossOriginIsolated }));
+@@ -89 +103 @@ try {
+-  await page.evaluate(async events => {
++  await page.evaluate(async ({events, warmup, fixedFields, runs, expectApplied}) => {
+@@ -93,0 +108 @@ try {
++      projection:[],
+@@ -128,0 +144 @@ try {
++        if (expectApplied) state.projection[packet.fields] = packet.sh2Transport;
+@@ -137 +153,74 @@ try {
+-  }, events);
++    if (fixedFields !== null) {
++      const timeline = [];
++      let mark;
++      const capture = () => ({
++        time: state.lastDraw, fields: state.fields(), draws: state.draws, ticks: state.ticks,
++        gapCount: state.gaps.length, submissions: state.submissions.length,
++        gpuDraws: state.gpuDraws, uploads: state.uploads, uploadBytes: state.uploadBytes,
++        allocations: state.allocations, frameBytes: state.frameBytes, audio: {...app.audio.stats},
++      });
++      state.fixed = new Promise(resolve => {
++        state.onPresentation = now => {
++          state.firstFieldMs ??= now;
++          if (state.fields() === warmup) mark = capture();
++          if (!mark || state.fields() !== mark.fields + fixedFields) return;
++          const end = capture();
++          const elapsed = end.time - mark.time;
++          const gaps = state.gaps.slice(mark.gapCount).sort((a,b)=>a-b);
++          const submissions = state.submissions.slice(mark.submissions).sort((a,b)=>a-b);
++          const p = (samples, percentile) => samples[Math.ceil(samples.length*percentile)-1];
++          timeline.push({
++            elapsed, fields:end.fields-mark.fields, draws:end.draws-mark.draws, ticks:end.ticks-mark.ticks,
++            startField:mark.fields, endField:end.fields, p50:p(gaps,.50), p95:p(gaps,.95), p99:p(gaps,.99),
++            max:gaps.at(-1), stalls50:gaps.filter(gap=>gap>=50).length, submissionP95:p(submissions,.95),
++            gpuDraws:end.gpuDraws-mark.gpuDraws, uploads:end.uploads-mark.uploads, uploadBytes:end.uploadBytes-mark.uploadBytes,
++            allocations:end.allocations-mark.allocations, workerFrameBytes:end.frameBytes-mark.frameBytes,
++            audioBefore:mark.audio,audioAfter:end.audio,fps:fixedFields*1000/elapsed,
++          });
++          mark = end;
++          if (timeline.length === runs) { state.onPresentation = null; resolve(timeline); }
++        };
++      });
++    }
++  }, {events, warmup, fixedFields, runs, expectApplied});
++  if (values["normal-audio"]) await page.evaluate(() => {
++    // Diagnostic mode: keep all PCM and the real consumer, force 1x audio.
++    const audio = playbackMeasurement.app.audio;
++    const start = audio.start.bind(audio);
++    audio.start = pcm => start(pcm, false);
++  });
++  if (values["sound-peer"]) await page.evaluate(async bytes => {
++    // A separate, continuously loaded real Sound Worker adds host contention
++    // without changing how the measured Machine schedules its own Sound.
++    const { default:init, Emulator, SoundDeltaOwner } = await import("./pkg/saturn_rust.js");
++    const { SoundClient } = await import("./sound-client.js");
++    await init();
++    const m = new Emulator();
++    m.set_fast_mode(true);
++    m.reset_bios(Uint8Array.from(atob(bytes), c => c.charCodeAt(0)));
++    for (let i = 0; i < 8; i++) { m.advance_video_field(); m.audio_samples(8192); }
++    const seed = m.export_sound_delta(), actor = new SoundDeltaOwner();
++    actor.begin(seed);
++    const at = actor.prefix(), start = BigInt(at[0]) | BigInt(at[1]) << 32n;
++    actor.free();
++    m.free();
++    // Reset only the peer owner between identical original Sound snapshots.
++    // The seed-producing Machine has already been released.
++    const client = new SoundClient({ export_sound_delta: () => seed });
++    await client.ready;
++    if (client.disabled) throw new Error("Sound peer failed to start");
++    const peer = playbackMeasurement.peer = {jobs:0, stable:0, failure:null};
++    void (async () => {
++      try {
++        for (;;) {
++          let p = await client.begin(seed.slice(), start + 524288n);
++          while (!p.done) p = await client.next(p.stable);
++          if (p.stable <= start) throw new Error("Sound peer did not execute");
++          await client.finish(p.stable);
++          peer.jobs++;
++          peer.stable += Number(p.stable - start);
++          await client.reset();
++        }
++      } catch (error) { peer.failure = String(error); }
++    })();
++  }, (await readFile(values["sound-peer"])).toString("base64"));
+@@ -151,2 +240,11 @@ try {
+-  const windows = [];
+-  for (let i = 0; i < runs; i++) windows.push(await page.evaluate(async ({ seconds, fixedFields }) => {
++  const windows = fixedFields === null ? [] : await page.evaluate(() => Promise.race([
++    playbackMeasurement.fixed,
++    new Promise((_, reject) => setTimeout(() => reject(new Error("Timed out waiting for fixed windows")), 240000)),
++  ]));
++  if (expectApplied) {
++    const samples = await page.evaluate(() => playbackMeasurement.projection);
++    for (const window of windows) {
++      window.sh2Projection = checkProjectionWindow(samples, window.startField, window.endField);
++    }
++  }
++  for (let i = 0; fixedFields === null && i < runs; i++) windows.push(await page.evaluate(async ({ seconds, fixedFields }) => {
+@@ -194 +292,2 @@ try {
+-      soundTransport:producer?.soundTransport ?? null};
++      soundTransport:producer?.soundTransport ?? null, sh2Transport:producer?.sh2Transport ?? null,
++      firstFieldMs:s.firstFieldMs, peer:s.peer ?? null };
+@@ -199,0 +299 @@ try {
++  if (values["sound-peer"]) assert(final.peer?.jobs > 0 && !final.peer.failure, JSON.stringify(final.peer));
+@@ -200,0 +301,5 @@ try {
++  if (values["expect-projection"]) {
++    assert.equal(final.sh2Transport?.status, expectApplied ? "ready" : values["expect-projection"]);
++    if (expectApplied) assert.equal(final.sh2Transport.timeouts, 0);
++    else assert.equal(final.sh2Transport.applied, 0);
++  }
+@@ -208 +313 @@ try {
+-    browser:browser.version(),displayFilter:values["display-filter"] ?? "default",hashes,warmup,fixedFields,inputEvents:events.length,windows,final,errors,
++    browser:browser.version(),startup,normalAudio:Boolean(values["normal-audio"]),displayFilter:values["display-filter"] ?? "default",hashes,warmup,fixedFields,inputEvents:events.length,windows,final,errors,
+diff --git a/scripts/benchmark-runtime.mjs b/scripts/benchmark-runtime.mjs
+index 0cbaedb6ea17fb8c6e377cc8ac68524a3598bd0c..1d5bc146059cdded74feba47b5ab7c6277625d29 100644
+--- a/scripts/benchmark-runtime.mjs
++++ b/scripts/benchmark-runtime.mjs
+@@ -19,0 +20 @@ const { values } = parseArgs({ options: {
++  fast: { type: "boolean", default: false },
+@@ -103 +104 @@ try {
+-  for (const variant of variants) await page.evaluate(async ({ variant, rom }) => {
++  for (const variant of variants) await page.evaluate(async ({ variant, rom, fast }) => {
+@@ -109,0 +111 @@ try {
++      m.set_fast_mode(fast);
+@@ -119 +121 @@ try {
+-  }, { variant, rom: [...rom] });
++  }, { variant, rom: [...rom], fast: values.fast });
+diff --git a/src/bus.rs b/src/bus.rs
+index 92928ebd01ceb823587830cecf39a1e75b59a06b..d069934d3d773a49b4628c417f98c6635b9659ce 100644
+--- a/src/bus.rs
++++ b/src/bus.rs
+@@ -1744,0 +1745,12 @@ impl Bus {
++    #[cfg(any(test, target_arch = "wasm32"))]
++    pub(crate) fn speculative_bios_window(&self, pc: u32, words: usize) -> Option<(u32, &[u8])> {
++        let offset = Self::physical(pc) as usize;
++        let rom = self.bios.as_deref()?;
++        if offset >= rom.len() || pc & 1 != 0 {
++            return None;
++        }
++        let len = words * 2;
++        let start = (offset.saturating_sub(len / 2) & !1).min(rom.len() - len);
++        Some((pc - (offset - start) as u32, &rom[start..start + len]))
++    }
++
+diff --git a/src/cpu.rs b/src/cpu.rs
+index 579d629859cb14ed3a5b93337d0bf984999d922d..0a81daca9016818fbca8699ca28df831ed55fb1d 100644
+--- a/src/cpu.rs
++++ b/src/cpu.rs
+@@ -12,0 +13,2 @@ mod scalar_step_tests;
++#[cfg(any(test, target_arch = "wasm32"))]
++pub(crate) mod sh2_projection;
+@@ -1203 +1205,19 @@ impl Cpu {
+-        self.step_mode::<true>(bus)
++        self.step_mode::<true>(
++            bus,
++            #[cfg(any(test, target_arch = "wasm32"))]
++            None,
++        )
++    }
++    #[cfg(any(test, target_arch = "wasm32"))]
++    pub(crate) fn step_projected(
++        &mut self,
++        bus: &mut impl Memory,
++        projection: &mut sh2_projection::Projection,
++    ) -> Result<(), CpuError> {
++        let expected = self.state.instructions + 1;
++        let exceptions = self.state.exceptions;
++        let result = self.step_mode::<true>(bus, Some(projection));
++        if self.state.instructions != expected || self.state.exceptions != exceptions {
++            projection.invalidate();
++        }
++        result
+@@ -1204,0 +1225 @@ impl Cpu {
++
+@@ -1218 +1239,7 @@ impl Cpu {
+-        let completed = self.execute::<true, DiscardedErrors>(bus).is_ok();
++        let completed = self
++            .execute::<true, DiscardedErrors>(
++                bus,
++                #[cfg(any(test, target_arch = "wasm32"))]
++                None,
++            )
++            .is_ok();
+@@ -1273,0 +1301,3 @@ impl Cpu {
++        #[cfg(any(test, target_arch = "wasm32"))] projection: Option<
++            &mut sh2_projection::Projection,
++        >,
+@@ -1299 +1329,5 @@ impl Cpu {
+-            self.execute::<SCALAR_RETIRE, DetailedErrors>(bus)
++            self.execute::<SCALAR_RETIRE, DetailedErrors>(
++                bus,
++                #[cfg(any(test, target_arch = "wasm32"))]
++                projection,
++            )
+@@ -1433,0 +1468,3 @@ impl Cpu {
++        #[cfg(any(test, target_arch = "wasm32"))] mut projection: Option<
++            &mut sh2_projection::Projection,
++        >,
+@@ -1534,0 +1572,2 @@ impl Cpu {
++        #[cfg(any(test, target_arch = "wasm32"))]
++        let projected = projection.as_mut().and_then(|plan| plan.take(pc, opcode));
+@@ -1538,0 +1578,11 @@ impl Cpu {
++            #[cfg(any(test, target_arch = "wasm32"))]
++            if let Some([register, value, sr]) = projected {
++                if let Some(reg) = self.state.r.get_mut(register as usize) {
++                    *reg = value;
++                }
++                self.state.sr = sr;
++                projection.unwrap().applied += 1;
++            } else {
++                scalar::execute(kind, opcode, &mut self.state);
++            }
++            #[cfg(not(any(test, target_arch = "wasm32")))]
+diff --git a/src/cpu/scalar_step_tests.rs b/src/cpu/scalar_step_tests.rs
+index 57e68313ec435eb1e745d3d327c3ca7e2b63691d..acfe054fae5d6628d88b320264525d9741eddc42 100644
+--- a/src/cpu/scalar_step_tests.rs
++++ b/src/cpu/scalar_step_tests.rs
+@@ -117 +117 @@ fn every_scalar_encoding_preserves_wb_overlap_delay_slots_and_fetch_order() {
+-                literal.step_mode::<false>(&mut literal_bus)
++                literal.step_mode::<false>(&mut literal_bus, None)
+@@ -190 +190 @@ fn scalar_blocks_consume_only_spent_writeback_and_preserve_retained_ex() {
+-                    literal.step_mode::<false>(&mut literal_bus).unwrap();
++                    literal.step_mode::<false>(&mut literal_bus, None).unwrap();
+diff --git a/src/cpu/sh2_projection.rs b/src/cpu/sh2_projection.rs
+new file mode 100644
+index 0000000000000000000000000000000000000000..4d0911199ea0d4c3f0770255e73cc64326f08ce6
+--- /dev/null
++++ b/src/cpu/sh2_projection.rs
+@@ -0,0 +1,204 @@
++//! Issue #281 experiment. Predict an instruction prefix without owning the bus.
++use super::{Branch, Cpu, CpuState, CpuStatus, scalar};
++
++pub(crate) const WINDOW: usize = 128;
++pub(crate) const LIMIT: usize = 128;
++const HEADER: usize = 20;
++const RECORD: usize = 4;
++const BRANCH: u32 = 16;
++#[allow(clippy::chunks_exact_to_as_chunks)] // Retain the measured Wasm implementation.
++pub(crate) fn request(cpu: &Cpu, base: u32, rom: &[u8]) -> [u32; HEADER + WINDOW] {
++    let state = cpu.state();
++    let mut words = [0; HEADER + WINDOW];
++    words[..4].copy_from_slice(&[
++        state.pc,
++        state.delay_target.unwrap_or(1), // odd targets terminate prediction
++        state.sr,
++        base,
++    ]);
++    words[4..HEADER].copy_from_slice(&state.r);
++    for (word, bytes) in words[HEADER..].iter_mut().zip(rom.chunks_exact(2)) {
++        *word = u32::from(u16::from_be_bytes([bytes[0], bytes[1]]));
++    }
++    words
++}
++
++pub(crate) fn forecast(input: &[u32], limit: usize) -> Vec<u32> {
++    let Ok(regs) = <[u32; 16]>::try_from(input.get(4..HEADER).unwrap_or_default()) else {
++        return vec![];
++    };
++    let [pc, target, sr, base] = input[..4].try_into().unwrap();
++    let mut state = CpuState {
++        r: regs,
++        pc,
++        delay_target: (target != 1).then_some(target),
++        sr,
++        status: CpuStatus::Running,
++        ..CpuState::default()
++    };
++    let mut output = Vec::with_capacity(limit * RECORD);
++    for _ in 0..limit {
++        let pc = state.pc;
++        if pc & 1 != 0 {
++            break;
++        }
++        let Some(&opcode) = pc
++            .checked_sub(base)
++            .and_then(|offset| input.get(HEADER + offset as usize / 2))
++        else {
++            break;
++        };
++        let opcode = opcode as u16;
++        let delay = state.delay_target.take();
++        let mut next = delay.unwrap_or(pc.wrapping_add(2));
++        if let Some(kind) = scalar::decode(opcode) {
++            let before = state.r;
++            scalar::execute(kind, opcode, &mut state);
++            // Every instruction in scalar::decode currently changes at most one GPR.
++            let mut changed = before
++                .iter()
++                .zip(state.r)
++                .enumerate()
++                .filter(|(_, (a, b))| **a != *b);
++            let (reg, value) = changed
++                .next()
++                .map_or((BRANCH, 0), |(reg, (_, value))| (reg as u32, value));
++            if changed.next().is_some() {
++                break;
++            }
++            output.extend([pc, u32::from(opcode) | reg << 16, value, state.sr]);
++        } else if matches!(opcode >> 12, 0xA) || matches!(opcode >> 8, 0x89 | 0x8B) {
++            if delay.is_some() {
++                break;
++            }
++            let branch = Branch::decode(opcode, &state).unwrap();
++            if branch.delayed {
++                state.delay_target = branch.target;
++            } else {
++                next = branch.target.unwrap_or(next);
++            }
++            output.extend([pc, u32::from(opcode) | BRANCH << 16, 0, state.sr]);
++        } else {
++            break;
++        }
++        state.pc = next;
++    }
++    output
++}
++
++pub(crate) struct Projection {
++    words: Vec<u32>,
++    pos: usize,
++    pub(crate) applied: usize,
++}
++
++impl Projection {
++    pub(crate) fn new(words: Vec<u32>) -> Self {
++        Self {
++            words,
++            pos: 0,
++            applied: 0,
++        }
++    }
++
++    pub(crate) fn invalidate(&mut self) {
++        self.pos = self.words.len();
++    }
++    #[allow(clippy::question_mark)] // Retain the measured Wasm implementation.
++    pub(super) fn take(&mut self, pc: u32, opcode: u16) -> Option<[u32; 3]> {
++        let Some(&[expected_pc, operation, value, sr]) = self
++            .words
++            .get(self.pos..self.pos + RECORD)
++            .and_then(|words| <&[u32; RECORD]>::try_from(words).ok())
++        else {
++            return None;
++        };
++        if expected_pc != pc || operation as u16 != opcode || operation >> 16 > BRANCH {
++            self.invalidate();
++            return None;
++        }
++        self.pos += RECORD;
++        Some([operation >> 16, value, sr])
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::bus::{BIOS_SIZE, Bus, Processor};
++
++    fn board(words: &[u16]) -> (Bus, Cpu) {
++        let mut rom = vec![0; BIOS_SIZE];
++        rom[..8].copy_from_slice(&[0, 0, 2, 0, 6, 15, 0, 0]);
++        for (bytes, word) in rom[0x200..].as_chunks_mut::<2>().0.iter_mut().zip(words) {
++            bytes.copy_from_slice(&word.to_be_bytes());
++        }
++        let mut bus = Bus::default();
++        bus.load_bios(&rom).unwrap();
++        let cpu = Cpu::power_on(&bus.for_cpu(Processor::Slave)).unwrap();
++        (bus, cpu)
++    }
++
++    fn plan(bus: &Bus, cpu: &Cpu) -> Projection {
++        let (base, words) = bus.speculative_bios_window(cpu.state.pc, WINDOW).unwrap();
++        Projection::new(forecast(&request(cpu, base, words), LIMIT))
++    }
++
++    #[test]
++    fn scalar_and_branch_prefix_preserves_cpu_microstate_through_real_fetches() {
++        // MOV, DT, BF (taken and untaken), BRA, ADD in its delay slot.
++        let program = [0xe003, 0x4010, 0x8bfd, 0xaffb, 0x7101];
++        let (mut serial_bus, mut serial) = board(&program);
++        let (mut bus, mut cpu) = board(&program);
++        let mut projected = plan(&bus, &cpu);
++        for _ in 0..48 {
++            cpu.step_projected(&mut bus.for_cpu(Processor::Slave), &mut projected)
++                .unwrap();
++            serial
++                .step(&mut serial_bus.for_cpu(Processor::Slave))
++                .unwrap();
++            assert_eq!(cpu, serial);
++            assert_eq!(
++                bus.cpu_main_delay(Processor::Slave, cpu.last_clocks()),
++                serial_bus.cpu_main_delay(Processor::Slave, serial.last_clocks()),
++            );
++        }
++        assert!(projected.applied > 24);
++    }
++
++    #[test]
++    fn mismatched_instruction_invalidates_the_whole_prefix() {
++        let program = [0xe003, 0x4010, 0x8bfd, 0xaffb, 0x7101];
++        let (mut serial_bus, mut serial) = board(&program);
++        let (mut bus, mut cpu) = board(&program);
++        let mut projected = plan(&bus, &cpu);
++        projected.words[1] ^= 1;
++        projected.words[2] = 0xabcdef01;
++        for _ in 0..12 {
++            cpu.step_projected(&mut bus.for_cpu(Processor::Slave), &mut projected)
++                .unwrap();
++            serial
++                .step(&mut serial_bus.for_cpu(Processor::Slave))
++                .unwrap();
++            assert_eq!(cpu, serial);
++        }
++        assert_eq!(projected.applied, 0);
++    }
++
++    #[test]
++    fn illegal_branch_in_delay_slot_and_memory_operations_end_prediction() {
++        for program in [[0xafff, 0xafff], [0xafff, 0x6012]] {
++            let (bus, cpu) = board(&program);
++            assert_eq!(plan(&bus, &cpu).words.len(), RECORD);
++        }
++        for op in 0..=u16::MAX {
++            assert_eq!(
++                scalar::decode(op).is_some(),
++                super::super::timing::instruction(op)
++                    .prepared_scalar()
++                    .is_some(),
++                "opcode {op:04x}",
++            );
++        }
++    }
++}
+diff --git a/src/fast.rs b/src/fast.rs
+index a6ad7d6d9f25ea7b42ae074f7f51df3ee14ea26c..7ab69af0d33b936722b7f0cd6e5118ee40332b87 100644
+--- a/src/fast.rs
++++ b/src/fast.rs
+@@ -10,0 +11,2 @@ use crate::bus::Processor;
++#[cfg(target_arch = "wasm32")]
++use crate::cpu::sh2_projection::{self, Projection};
+@@ -13,0 +16,11 @@ use crate::{Machine, MachineError, onchip};
++#[cfg(target_arch = "wasm32")]
++#[wasm_bindgen::prelude::wasm_bindgen]
++extern "C" {
++    #[wasm_bindgen(js_namespace = globalThis, js_name = __saturnSh2Begin)]
++    fn begin_projection(input: &[u32]) -> bool;
++    #[wasm_bindgen(js_namespace = globalThis, js_name = __saturnSh2Finish)]
++    fn finish_projection() -> Vec<u32>;
++    #[wasm_bindgen(js_namespace = globalThis, js_name = __saturnSh2Applied)]
++    fn report_projection(applied: usize);
++}
++
+@@ -29,0 +43,2 @@ pub(crate) struct Fast {
++    #[cfg(target_arch = "wasm32")]
++    pub(crate) project_slave: bool,
+@@ -110 +125,11 @@ impl Machine {
+-            self.fast_run_cpu(Processor::Master, end)?;
++            #[cfg(target_arch = "wasm32")]
++            let requested = self.begin_slave_projection(end);
++            let master = self.fast_run_cpu(
++                Processor::Master,
++                end,
++                #[cfg(any(test, target_arch = "wasm32"))]
++                None,
++            );
++            #[cfg(target_arch = "wasm32")]
++            let mut projection = requested.then(|| Projection::new(finish_projection()));
++            master?;
+@@ -112 +137,12 @@ impl Machine {
+-                self.fast_run_cpu(Processor::Slave, end)?;
++                self.fast_run_cpu(
++                    Processor::Slave,
++                    end,
++                    #[cfg(target_arch = "wasm32")]
++                    projection.as_mut(),
++                    #[cfg(all(test, not(target_arch = "wasm32")))]
++                    None,
++                )?;
++            }
++            #[cfg(target_arch = "wasm32")]
++            if let Some(projection) = projection {
++                report_projection(projection.applied);
+@@ -131 +167,25 @@ impl Machine {
+-    fn fast_run_cpu(&mut self, processor: Processor, end: u64) -> Result<(), MachineError> {
++    #[cfg(target_arch = "wasm32")]
++    fn begin_slave_projection(&self, end: u64) -> bool {
++        let state = self.slave.state();
++        self.fast.project_slave
++            && self.bus.slave_enabled
++            && self.fast.time[1] < end
++            && state.status == CpuStatus::Running
++            && !state.address_error_pending
++            && self.cpu_reset_vectors[1].is_none()
++            && self
++                .bus
++                .speculative_bios_window(state.pc, sh2_projection::WINDOW)
++                .is_some_and(|(base, words)| {
++                    begin_projection(&sh2_projection::request(&self.slave, base, words))
++                })
++    }
++
++    fn fast_run_cpu(
++        &mut self,
++        processor: Processor,
++        end: u64,
++        #[cfg(any(test, target_arch = "wasm32"))] mut projection: Option<
++            &mut crate::cpu::sh2_projection::Projection,
++        >,
++    ) -> Result<(), MachineError> {
+@@ -150,0 +211,4 @@ impl Machine {
++                #[cfg(any(test, target_arch = "wasm32"))]
++                {
++                    projection = None;
++                }
+@@ -192,0 +257,4 @@ impl Machine {
++                            #[cfg(any(test, target_arch = "wasm32"))]
++                            {
++                                projection = None;
++                            }
+@@ -224 +292,9 @@ impl Machine {
+-            let result = cpu.step(&mut bus.for_cpu(processor));
++            let mut memory = bus.for_cpu(processor);
++            #[cfg(any(test, target_arch = "wasm32"))]
++            let result = if let Some(plan) = projection.as_deref_mut() {
++                cpu.step_projected(&mut memory, plan)
++            } else {
++                cpu.step(&mut memory)
++            };
++            #[cfg(not(any(test, target_arch = "wasm32")))]
++            let result = cpu.step(&mut memory);
+diff --git a/src/wasm.rs b/src/wasm.rs
+index 83ce23015d4abc9706e92cb9bfd1d990f35457f4..6c268733f86c50ad201b1a8a202e04f9c0d29fef 100644
+--- a/src/wasm.rs
++++ b/src/wasm.rs
+@@ -120,0 +121,3 @@ impl Emulator {
++    pub fn experiment_project_slave(&mut self, enabled: bool) {
++        self.machine.fast.project_slave = enabled;
++    }
+@@ -1045,0 +1049,6 @@ impl Emulator {
++
++#[wasm_bindgen]
++pub fn experiment_forecast_sh2(input: &[u32], limit: u32) -> Vec<u32> {
++    use crate::cpu::sh2_projection;
++    sh2_projection::forecast(input, (limit as usize).min(sh2_projection::LIMIT))
++}
+diff --git a/web/playback-client.js b/web/playback-client.js
+index 1daa7863de2c3e69cd468f95380e7beefd609886..717b07cf0d63fb18aac1589b2be6931729d9dc37 100644
+--- a/web/playback-client.js
++++ b/web/playback-client.js
+@@ -11 +11,4 @@ export class PlaybackClient {
+-    this.worker = new Worker(new URL("./playback-worker.js", import.meta.url), { type: "module" });
++    const worker = new URL("./playback-worker.js", import.meta.url);
++    const experiment = new URLSearchParams(globalThis.location?.search).get("sh2-worker");
++    if (experiment) worker.searchParams.set("sh2-worker", experiment);
++    this.worker = new Worker(worker, { type: "module" });
+diff --git a/web/playback-worker.js b/web/playback-worker.js
+index b5dfda63a110feaa3efa5bd9dcb0b43f92226c95..7dde1cfa3dbe34c0ca474f4344959fe2ebe93575 100644
+--- a/web/playback-worker.js
++++ b/web/playback-worker.js
+@@ -6,0 +7 @@ import { ConsoleSaves } from "./console-saves.js";
++import { Sh2ProjectionClient } from "./sh2-projection-client.js";
+@@ -17 +18 @@ let directPresentation = false;
+-let methods, saves;
++let methods, saves, sh2;
+@@ -36,0 +38 @@ function fatal(error) {
++  sh2?.close("closed");
+@@ -65,0 +68,5 @@ const ready = init().then(async () => {
++  const experiment = new URLSearchParams(location.search).get("sh2-worker");
++  if (experiment) {
++    sh2 = new Sh2ProjectionClient();
++    machine.experiment_project_slave(await sh2.start(experiment));
++  }
+@@ -67 +74 @@ const ready = init().then(async () => {
+-    !name.startsWith("_") && !SOUND_TRANSPORT_METHODS.has(name) && !["constructor", "free", "enable_video_transport", "enable_video_journal", "stop_execution"].includes(name)
++    !name.startsWith("_") && !name.startsWith("experiment_") && !SOUND_TRANSPORT_METHODS.has(name) && !["constructor", "free", "enable_video_transport", "enable_video_journal", "stop_execution"].includes(name)
+@@ -112,0 +120,4 @@ async function produce(automatic = false) {
++  if (sh2) {
++    const { status, timeouts, applied } = sh2.stats;
++    identity.sh2Transport = { status, timeouts, applied };
++  }
+@@ -115,2 +126,2 @@ async function produce(automatic = false) {
+-    if (!directPresentation) self.postMessage({ type: "frame", sequence: id, epoch: fieldEpoch, fields, clocks,
+-      width: receipt.width, height: receipt.height, pixels: receipt.pixels, view: identity.view }, [receipt.pixels.buffer]);
++    if (!directPresentation) self.postMessage({ ...identity, type: "frame",
++      width: receipt.width, height: receipt.height, pixels: receipt.pixels }, [receipt.pixels.buffer]);
+@@ -241 +252 @@ function snapshot() {
+-    soundTransport: { ...sound.stats, disabled: sound.disabled },
++    soundTransport: { ...sound.stats, disabled: sound.disabled }, sh2Transport: sh2?.stats,
+diff --git a/web/sh2-projection-client.js b/web/sh2-projection-client.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..2e9b419256dcfc9b7fb30fb970b69d7b226a578b
+--- /dev/null
++++ b/web/sh2-projection-client.js
+@@ -0,0 +1,86 @@
++// Experimental disposable mailbox. One publisher per phase, synchronized by
++// an acquire/load and release/store of the phase word. No board RAM is shared.
++export const INPUT_WORDS = 148;
++export const OUTPUT_WORDS = 512;
++export const IDLE = 0, REQUEST = 1, RESULT = 2, FAILED = 3;
++export class Sh2ProjectionClient {
++  stats = { status: "unsupported", jobs: 0, empty: 0, applied: 0,
++    requestBytes: 0, responseBytes: 0, publishMs: 0, collectMs: 0, waitMs: 0,
++    completedBeforeCollect: 0, startupMs: 0, sharedBytes: 0, workerWasmBytes: 0, timeouts: 0 };
++
++  async start(fault = "") {
++    if (!self.crossOriginIsolated || typeof SharedArrayBuffer !== "function") return false;
++    const start = performance.now();
++    try {
++      const memory = new WebAssembly.Memory({ initial: 1, maximum: 1, shared: true });
++      const control = new Int32Array(memory.buffer, 0, 2);
++      const input = new Uint32Array(memory.buffer, 8, INPUT_WORDS);
++      const output = new Uint32Array(memory.buffer, 8 + input.byteLength, OUTPUT_WORDS);
++      this.stats.sharedBytes = memory.buffer.byteLength;
++      const worker = this.worker = new Worker(new URL("./sh2-projection-worker.js", import.meta.url), { type: "module" });
++      await new Promise((resolve, reject) => {
++        const timer = setTimeout(() => reject(new Error("startup timeout")), 3000);
++        worker.onmessage = ({ data }) => {
++          clearTimeout(timer);
++          if (data?.type === "ready") { this.stats.workerWasmBytes = data.bytes; resolve(); }
++          else reject(new Error("startup returned an invalid reply"));
++        };
++        worker.onerror = () => { clearTimeout(timer); reject(new Error("worker failed")); };
++        worker.postMessage({ memory, fault });
++      });
++      worker.onerror = () => this.close("error");
++      this.stats.status = "ready";
++      this.stats.startupMs = performance.now() - start;
++      globalThis.__saturnSh2Begin = words => {
++        if (!this.worker) return false;
++        const start = performance.now();
++        input.set(words);
++        this.stats.jobs++;
++        this.stats.requestBytes += words.byteLength;
++        Atomics.store(control, 0, REQUEST);
++        Atomics.notify(control, 0);
++        this.stats.publishMs += performance.now() - start;
++        return true;
++      };
++      globalThis.__saturnSh2Finish = () => {
++        const start = performance.now();
++        let phase = Atomics.load(control, 0);
++        if (phase === REQUEST) {
++          const deadline = start + 50;
++          let remaining = deadline - performance.now();
++          // A delayed notification from the previous job can wake this one.
++          while (phase === REQUEST && remaining > 0) {
++            Atomics.wait(control, 0, REQUEST, remaining);
++            phase = Atomics.load(control, 0);
++            remaining = deadline - performance.now();
++          }
++          this.stats.waitMs += performance.now() - start;
++          if (phase === REQUEST) this.stats.timeouts++;
++        } else if (phase === RESULT) this.stats.completedBeforeCollect++;
++        const size = Atomics.load(control, 1);
++        if (phase !== RESULT || size < 0 || size > OUTPUT_WORDS || size % 4) {
++          this.close(phase === REQUEST ? "timeout" : "invalid-result");
++          return new Uint32Array();
++        }
++        const result = output.slice(0, size);
++        Atomics.store(control, 0, IDLE);
++        Atomics.notify(control, 0);
++        this.stats.collectMs += performance.now() - start;
++        this.stats.responseBytes += result.byteLength;
++        if (!size) this.stats.empty++;
++        return result;
++      };
++      globalThis.__saturnSh2Applied = count => { this.stats.applied += count; };
++      return true;
++    } catch {
++      this.close("startup-failed");
++      return false;
++    }
++  }
++
++  close(status) {
++    this.stats.status = status;
++    this.worker?.terminate();
++    this.worker = null;
++  }
++}
+diff --git a/web/sh2-projection-worker.js b/web/sh2-projection-worker.js
+new file mode 100644
+index 0000000000000000000000000000000000000000..ee9ea7b3f02b7d3ec65501254b29614cf5e88687
+--- /dev/null
++++ b/web/sh2-projection-worker.js
+@@ -0,0 +1,28 @@
++import init, { experiment_forecast_sh2 } from "./pkg/saturn_rust.js";
++import { INPUT_WORDS, OUTPUT_WORDS, IDLE, REQUEST, RESULT, FAILED } from "./sh2-projection-client.js";
++
++self.onmessage = async ({ data: { memory, fault } }) => {
++  const instance = await init();
++  const control = new Int32Array(memory.buffer, 0, 2);
++  const input = new Uint32Array(memory.buffer, 8, INPUT_WORDS);
++  const output = new Uint32Array(memory.buffer, 8 + input.byteLength, OUTPUT_WORDS);
++  self.postMessage({ type: "ready", bytes: instance.memory.buffer.byteLength });
++  try {
++    for (;;) {
++      const phase = Atomics.load(control, 0);
++      if (phase === REQUEST) {
++        if (fault === "timeout") return; // exercise bounded serial recovery
++        const words = experiment_forecast_sh2(input, 128);
++        output.set(words);
++        Atomics.store(control, 1, fault === "length" ? OUTPUT_WORDS + 1 : words.length);
++        Atomics.store(control, 0, RESULT);
++        Atomics.notify(control, 0);
++      } else if (phase === IDLE || phase === RESULT) {
++        Atomics.wait(control, 0, phase);
++      } else return;
++    }
++  } catch {
++    Atomics.store(control, 0, FAILED);
++    Atomics.notify(control, 0);
++  }
++};

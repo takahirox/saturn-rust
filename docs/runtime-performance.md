@@ -6770,3 +6770,11 @@ comparison. Paced Prism Courier playback presented 59.79–59.85 fields/s
 per launch across the production baseline and both experiment settings,
 with zero audio underflows. The experiment was rejected for
 production adoption. See the [evaluation, correctness checks and reproduction steps](validation-issue-279.md).
+
+## Rejected slave SH-2 Worker projection
+
+The [Issue #281 experiment](sh2-worker-experiment.md) evaluated parallel slave
+register execution with a shared Wasm mailbox. In the normal player, the mixed
+dual-CPU guest fell from 59.81 to 19.97 presented fields/s on desktop Chrome.
+The findings, differential controls and reproduction patch are archived with
+the report. Related to #138 and #17.
