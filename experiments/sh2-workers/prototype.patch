@@ -1,35 +1,44 @@
 diff --git a/scripts/benchmark-player.mjs b/scripts/benchmark-player.mjs
-index 206075fd669c8c6dee447e271d72dfa5a22f61b6..0080b9f99709bbe3502aa8903494c5f838064d7c 100644
+index 206075fd669c8c6dee447e271d72dfa5a22f61b6..3f3408491ebd9a1212b39f859da823ccada1483e 100644
 --- a/scripts/benchmark-player.mjs
 +++ b/scripts/benchmark-player.mjs
-@@ -17,0 +18,2 @@ const {values} = parseArgs({options:{
+@@ -8,0 +9 @@ import { chromium } from "playwright";
++import { checkProjectionWindow } from "../experiments/sh2-workers/measurement.mjs";
+@@ -17,0 +19,2 @@ const {values} = parseArgs({options:{
 +  "sh2-worker":{type:"string"}, isolated:{type:"boolean"}, timing:{type:"string"},
 +  "expect-projection":{type:"string"}, "normal-audio":{type:"boolean"}, "sound-peer":{type:"string"},
-@@ -24,0 +27 @@ assert(values["display-filter"] === undefined || ["clean", "composite", "s-video
+@@ -22,0 +26 @@ const fixedFields = values.fields === undefined ? null : Number(values.fields);
++const expectApplied = values["expect-projection"] === "applied";
+@@ -24,0 +29,2 @@ assert(values["display-filter"] === undefined || ["clean", "composite", "s-video
 +assert(fixedFields === null || warmup > 0, "fixed fields need a positive warmup");
-@@ -47 +50 @@ const assets = new Map(), hashes = {};
++assert(!expectApplied || fixedFields !== null, "SH-2 projection checks require fixed fields");
+@@ -47 +53 @@ const assets = new Map(), hashes = {};
 -for (const file of ["index.html", "style.css", "app.js", "bios-library.js", "crt-display.js", "audio.js", "audio-worklet.js", "video-render-client.js", "video-worker.js", "worker-emulator.js", "playback-client.js", "playback-worker.js", "console-saves.js", "sound-client.js", "sound-worker.js"]) {
 +for (const file of ["index.html", "style.css", "app.js", "bios-library.js", "disc-library.js", "crt-display.js", "audio.js", "audio-worklet.js", "video-render-client.js", "video-worker.js", "worker-emulator.js", "playback-client.js", "playback-worker.js", "console-saves.js", "sound-client.js", "sound-worker.js", "sh2-projection-client.js", "sh2-projection-worker.js"]) {
-@@ -49 +52 @@ for (const file of ["index.html", "style.css", "app.js", "bios-library.js", "crt
+@@ -49 +55 @@ for (const file of ["index.html", "style.css", "app.js", "bios-library.js", "crt
 -  catch (error) { if (error.code !== "ENOENT" || !["bios-library.js", "crt-display.js", "worker-emulator.js", "playback-client.js", "playback-worker.js", "console-saves.js", "sound-client.js", "sound-worker.js"].includes(file)) throw error; }
 +  catch (error) { if (error.code !== "ENOENT" || !["bios-library.js", "disc-library.js", "crt-display.js", "worker-emulator.js", "playback-client.js", "playback-worker.js", "console-saves.js", "sound-client.js", "sound-worker.js", "sh2-projection-client.js", "sh2-projection-worker.js"].includes(file)) throw error; }
-@@ -61,0 +65,4 @@ const server = createServer((req, res) => {
+@@ -61,0 +68,4 @@ const server = createServer((req, res) => {
 +  if (values.isolated) {
 +    res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
 +    res.setHeader("Cross-Origin-Embedder-Policy", "require-corp");
 +  }
-@@ -77 +84,4 @@ try {
+@@ -77 +87,4 @@ try {
 -  await page.goto(origin);
 +  const url = new URL(origin);
 +  if (values["sh2-worker"]) url.searchParams.set("sh2-worker", values["sh2-worker"]);
 +  if (values.timing) url.searchParams.set("timing", values.timing);
 +  await page.goto(url.href);
-@@ -79,0 +90 @@ try {
+@@ -79,0 +93 @@ try {
 +  const startup = await page.evaluate(() => ({ readyMs: performance.now(), isolated: crossOriginIsolated }));
-@@ -89 +100 @@ try {
+@@ -89 +103 @@ try {
 -  await page.evaluate(async events => {
-+  await page.evaluate(async ({events, warmup, fixedFields, runs}) => {
-@@ -137 +148,74 @@ try {
++  await page.evaluate(async ({events, warmup, fixedFields, runs, expectApplied}) => {
+@@ -93,0 +108 @@ try {
++      projection:[],
+@@ -128,0 +144 @@ try {
++        if (expectApplied) state.projection[packet.fields] = packet.sh2Transport;
+@@ -137 +153,74 @@ try {
 -  }, events);
 +    if (fixedFields !== null) {
 +      const timeline = [];
@@ -63,7 +72,7 @@ index 206075fd669c8c6dee447e271d72dfa5a22f61b6..0080b9f99709bbe3502aa8903494c5f8
 +        };
 +      });
 +    }
-+  }, {events, warmup, fixedFields, runs});
++  }, {events, warmup, fixedFields, runs, expectApplied});
 +  if (values["normal-audio"]) await page.evaluate(() => {
 +    // Diagnostic mode: keep all PCM and the real consumer, force 1x audio.
 +    const audio = playbackMeasurement.app.audio;
@@ -105,27 +114,33 @@ index 206075fd669c8c6dee447e271d72dfa5a22f61b6..0080b9f99709bbe3502aa8903494c5f8
 +      } catch (error) { peer.failure = String(error); }
 +    })();
 +  }, (await readFile(values["sound-peer"])).toString("base64"));
-@@ -151,2 +235,5 @@ try {
+@@ -151,2 +240,11 @@ try {
 -  const windows = [];
 -  for (let i = 0; i < runs; i++) windows.push(await page.evaluate(async ({ seconds, fixedFields }) => {
 +  const windows = fixedFields === null ? [] : await page.evaluate(() => Promise.race([
 +    playbackMeasurement.fixed,
 +    new Promise((_, reject) => setTimeout(() => reject(new Error("Timed out waiting for fixed windows")), 240000)),
 +  ]));
++  if (expectApplied) {
++    const samples = await page.evaluate(() => playbackMeasurement.projection);
++    for (const window of windows) {
++      window.sh2Projection = checkProjectionWindow(samples, window.startField, window.endField);
++    }
++  }
 +  for (let i = 0; fixedFields === null && i < runs; i++) windows.push(await page.evaluate(async ({ seconds, fixedFields }) => {
-@@ -194 +281,2 @@ try {
+@@ -194 +292,2 @@ try {
 -      soundTransport:producer?.soundTransport ?? null};
 +      soundTransport:producer?.soundTransport ?? null, sh2Transport:producer?.sh2Transport ?? null,
 +      firstFieldMs:s.firstFieldMs, peer:s.peer ?? null };
-@@ -199,0 +288 @@ try {
+@@ -199,0 +299 @@ try {
 +  if (values["sound-peer"]) assert(final.peer?.jobs > 0 && !final.peer.failure, JSON.stringify(final.peer));
-@@ -200,0 +290,5 @@ try {
-+  if (values["expect-projection"] === "applied") assert(final.sh2Transport?.applied > 0, JSON.stringify(final.sh2Transport));
-+  else if (values["expect-projection"]) {
-+    assert.equal(final.sh2Transport?.status, values["expect-projection"]);
-+    assert.equal(final.sh2Transport.applied, 0);
+@@ -200,0 +301,5 @@ try {
++  if (values["expect-projection"]) {
++    assert.equal(final.sh2Transport?.status, expectApplied ? "ready" : values["expect-projection"]);
++    if (expectApplied) assert.equal(final.sh2Transport.timeouts, 0);
++    else assert.equal(final.sh2Transport.applied, 0);
 +  }
-@@ -208 +302 @@ try {
+@@ -208 +313 @@ try {
 -    browser:browser.version(),displayFilter:values["display-filter"] ?? "default",hashes,warmup,fixedFields,inputEvents:events.length,windows,final,errors,
 +    browser:browser.version(),startup,normalAudio:Boolean(values["normal-audio"]),displayFilter:values["display-filter"] ?? "default",hashes,warmup,fixedFields,inputEvents:events.length,windows,final,errors,
 diff --git a/scripts/benchmark-runtime.mjs b/scripts/benchmark-runtime.mjs
@@ -571,7 +586,7 @@ index 1daa7863de2c3e69cd468f95380e7beefd609886..e2c693c137df7f72d2b36daaa30b8633
 +    if (experiment) worker.searchParams.set("sh2-worker", experiment);
 +    this.worker = new Worker(worker, { type: "module" });
 diff --git a/web/playback-worker.js b/web/playback-worker.js
-index b5dfda63a110feaa3efa5bd9dcb0b43f92226c95..4450d7539d8d8eaff8b611bda80f5e9edf67aed2 100644
+index b5dfda63a110feaa3efa5bd9dcb0b43f92226c95..7dde1cfa3dbe34c0ca474f4344959fe2ebe93575 100644
 --- a/web/playback-worker.js
 +++ b/web/playback-worker.js
 @@ -6,0 +7 @@ import { ConsoleSaves } from "./console-saves.js";
@@ -590,15 +605,25 @@ index b5dfda63a110feaa3efa5bd9dcb0b43f92226c95..4450d7539d8d8eaff8b611bda80f5e9e
 @@ -67 +74 @@ const ready = init().then(async () => {
 -    !name.startsWith("_") && !SOUND_TRANSPORT_METHODS.has(name) && !["constructor", "free", "enable_video_transport", "enable_video_journal", "stop_execution"].includes(name)
 +    !name.startsWith("_") && !name.startsWith("experiment_") && !SOUND_TRANSPORT_METHODS.has(name) && !["constructor", "free", "enable_video_transport", "enable_video_journal", "stop_execution"].includes(name)
-@@ -241 +248 @@ function snapshot() {
+@@ -112,0 +120,4 @@ async function produce(automatic = false) {
++  if (sh2) {
++    const { status, timeouts, applied } = sh2.stats;
++    identity.sh2Transport = { status, timeouts, applied };
++  }
+@@ -115,2 +126,2 @@ async function produce(automatic = false) {
+-    if (!directPresentation) self.postMessage({ type: "frame", sequence: id, epoch: fieldEpoch, fields, clocks,
+-      width: receipt.width, height: receipt.height, pixels: receipt.pixels, view: identity.view }, [receipt.pixels.buffer]);
++    if (!directPresentation) self.postMessage({ ...identity, type: "frame",
++      width: receipt.width, height: receipt.height, pixels: receipt.pixels }, [receipt.pixels.buffer]);
+@@ -241 +252 @@ function snapshot() {
 -    soundTransport: { ...sound.stats, disabled: sound.disabled },
 +    soundTransport: { ...sound.stats, disabled: sound.disabled }, sh2Transport: sh2?.stats,
 diff --git a/web/sh2-projection-client.js b/web/sh2-projection-client.js
 new file mode 100644
-index 0000000000000000000000000000000000000000..0192a06f7c338cc6e5de7713d349ac81626dd728
+index 0000000000000000000000000000000000000000..2e9b419256dcfc9b7fb30fb970b69d7b226a578b
 --- /dev/null
 +++ b/web/sh2-projection-client.js
-@@ -0,0 +1,80 @@
+@@ -0,0 +1,86 @@
 +// Experimental disposable mailbox. One publisher per phase, synchronized by
 +// an acquire/load and release/store of the phase word. No board RAM is shared.
 +export const INPUT_WORDS = 148;
@@ -647,10 +672,16 @@ index 0000000000000000000000000000000000000000..0192a06f7c338cc6e5de7713d349ac81
 +        const start = performance.now();
 +        let phase = Atomics.load(control, 0);
 +        if (phase === REQUEST) {
-+          const outcome = Atomics.wait(control, 0, REQUEST, 50);
++          const deadline = start + 50;
++          let remaining = deadline - performance.now();
++          // A delayed notification from the previous job can wake this one.
++          while (phase === REQUEST && remaining > 0) {
++            Atomics.wait(control, 0, REQUEST, remaining);
++            phase = Atomics.load(control, 0);
++            remaining = deadline - performance.now();
++          }
 +          this.stats.waitMs += performance.now() - start;
-+          phase = Atomics.load(control, 0);
-+          if (outcome === "timed-out") this.stats.timeouts++;
++          if (phase === REQUEST) this.stats.timeouts++;
 +        } else if (phase === RESULT) this.stats.completedBeforeCollect++;
 +        const size = Atomics.load(control, 1);
 +        if (phase !== RESULT || size < 0 || size > OUTPUT_WORDS || size % 4) {

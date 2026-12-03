@@ -5,6 +5,7 @@ import { once } from "node:events";
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { chromium } from "playwright";
+import { checkProjectionWindow } from "./measurement.mjs";
 
 const [baselineWeb, baselinePkg, candidatePkg, guests, benchmark] = process.argv.slice(2);
 assert(guests && [undefined, "--bench", "--ablate"].includes(benchmark),
@@ -25,6 +26,52 @@ const createMemory = "new WebAssembly.Memory({ initial: 1, maximum: 1, shared: t
 assert(clientSource.includes(createMemory));
 const workerSource = assets.get(workerPath).toString();
 assert(workerSource.includes("output.set(words);"));
+const firstCollect = "globalThis.__saturnSh2Finish = () => {";
+const resultNotify = "Atomics.notify(control, 0);";
+const timeoutFault = 'if (fault === "timeout") return;';
+assert(clientSource.includes(firstCollect) && workerSource.includes(resultNotify) && workerSource.includes(timeoutFault));
+// Handshake on unused mailbox words. The first reply is published before the
+// first collection. Its notification wakes the second collection while it is
+// still in REQUEST. The Worker holds the second reply until the client retries.
+const delayedClient = clientSource.replace(firstCollect, `
+      const sync = new Int32Array(memory.buffer, 65528, 2);
+      let first = true, waits = 0;
+      const wait = Atomics.wait;
+      Atomics.wait = (array, index, value, timeout) => {
+        if (array === control && value === REQUEST && ++waits === 2) {
+          Atomics.store(sync, 1, 1);
+          Atomics.notify(sync, 1);
+        }
+        return wait(array, index, value, timeout);
+      };
+      ${firstCollect}
+        if (first) {
+          first = false;
+          if (wait(sync, 0, 0, 1000) === "timed-out") throw new Error("First result never published");
+        }`);
+const delayedWorker = workerSource
+  .replace("  try {", `
+  const sync = new Int32Array(memory.buffer, 65528, 2);
+  let first = true;
+  try {`)
+  .replace(resultNotify, `
+        if (first) {
+          first = false;
+          Atomics.store(sync, 0, 1);
+          Atomics.notify(sync, 0);
+          const deadline = performance.now() + 1000;
+          while (Atomics.load(control, 0) !== REQUEST && performance.now() < deadline) {}
+          while (Atomics.notify(control, 0) === 0) {
+            if (performance.now() >= deadline) throw new Error("Second collection never waited");
+          }
+          if (Atomics.wait(sync, 1, 0, 1000) === "timed-out") throw new Error("Client did not retry");
+        } else {
+          ${resultNotify}
+        }`);
+// Force serial recovery after warmup, once the cumulative counter is positive.
+const lateTimeoutWorker = workerSource
+  .replace("  try {", "  let jobs = 0;\n  try {")
+  .replace(timeoutFault, "if (++jobs === 150000) return;");
 for (const [name, bytes] of assets) if (name.startsWith("/candidate/")) {
   assets.set(name.replace("/candidate/", "/mismatch/"), name === workerPath
     ? Buffer.from(workerSource.replace("output.set(words);", "if (words.length) { words[1] ^= 1; words[2] ^= 0x40000000; } output.set(words);"))
@@ -32,6 +79,10 @@ for (const [name, bytes] of assets) if (name.startsWith("/candidate/")) {
   assets.set(name.replace("/candidate/", "/no-memory/"), name === clientPath
     ? Buffer.from(clientSource.replace(createMemory, '(() => { throw new Error("shared memory unavailable"); })()'))
     : bytes);
+  assets.set(name.replace("/candidate/", "/delayed-notify/"), name === clientPath
+    ? Buffer.from(delayedClient) : name === workerPath ? Buffer.from(delayedWorker) : bytes);
+  assets.set(name.replace("/candidate/", "/late-timeout/"), name === workerPath
+    ? Buffer.from(lateTimeoutWorker) : bytes);
 }
 const server = createServer((req, res) => {
   const {pathname} = new URL(req.url, "http://localhost/");
@@ -41,7 +92,7 @@ const server = createServer((req, res) => {
     res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
     res.setHeader("Cross-Origin-Embedder-Policy", "require-corp");
   }
-  if (/^\/(base|candidate|mismatch|no-memory)\/$/.test(path)) {
+  if (/^\/(base|candidate|mismatch|no-memory|delayed-notify|late-timeout)\/$/.test(path)) {
     res.setHeader("Content-Type", "text/html");
     res.end("<!doctype html><title>Local SH-2 differential</title>");
   } else if (assets.has(path)) {
@@ -68,7 +119,7 @@ try {
       const output = await page.evaluate(async ({encoded, exact, fields, reset, timed}) => {
         const { PlaybackClient } = await import("./playback-client.js");
         const hash = values => values.reduce((h, x) => Math.imul(h ^ x, 16777619) >>> 0, 2166136261);
-        const trace = [], failures = [], now = [];
+        const trace = [], failures = [], now = [], projection = [];
         let pcmFrames = 0;
         const rom = Uint8Array.from(atob(encoded), c => c.charCodeAt(0));
         const client = new PlaybackClient({
@@ -78,7 +129,10 @@ try {
             else trace.push(["pcm", sequence, pcm.length, hash(pcm)]);
           },
           onFrame: f => {
-            if (timed) now.push(performance.now());
+            if (timed) {
+              now.push(performance.now());
+              if (f.sh2Transport) projection[f.fields] = f.sh2Transport;
+            }
             else trace.push(["frame", f.sequence, f.fields, f.clocks, f.width, f.height, hash(f.pixels)]);
           },
           onError: error => failures.push(String(error)),
@@ -100,7 +154,7 @@ try {
             const gaps = now.slice(24).map((at, i) => at - now[23+i]).sort((a,b) => a-b);
             return {ms, fps:fields*1000/ms, fields:now.length-24, pcmFrames:pcmFrames-warmupPcm,
               p50:gaps[Math.ceil(fields*.50)-1], p95:gaps[Math.ceil(fields*.95)-1], p99:gaps[Math.ceil(fields*.99)-1],
-              stalls50:gaps.filter(x=>x>=50).length, sh2Transport, state, failures, isolated:crossOriginIsolated};
+              stalls50:gaps.filter(x=>x>=50).length, sh2Transport, projection, state, failures, isolated:crossOriginIsolated};
           }
           const checkpoints = [];
           for (let boot = 0; boot < (reset ? 2 : 1); boot++) {
@@ -154,24 +208,36 @@ try {
       let reference;
       for (const trial of ["A1", "B1", "B2", "A2"]) {
         const candidate = trial.startsWith("B");
-        const result = await run(candidate || ablate ? "candidate" : "base", guest,
+        const { projection, ...result } = await run(candidate || ablate ? "candidate" : "base", guest,
           {mode:candidate ? "on" : "", timed:true, fields:120});
         const {soundTransport, ...state} = result.state;
         if (!reference) reference = state;
         else assert.deepEqual(state, reference);
-        if (candidate && guest.endsWith("-dual")) assert(result.sh2Transport.applied > 0);
+        if (candidate && guest.endsWith("-dual")) {
+          result.sh2Projection = checkProjectionWindow(projection, 24, 144);
+          assert.equal(result.sh2Transport.status, "ready");
+          assert.equal(result.sh2Transport.timeouts, 0);
+        }
         console.log(JSON.stringify({guest, trial, ...result}));
       }
     }
   } else {
     await check("cpu-dual", [
       ["candidate", "on", "ready", true],
+      ["delayed-notify", "on", "ready", true],
       ["candidate", "on", "unsupported", false, true],
       ["no-memory", "on", "startup-failed", false],
       ["candidate", "timeout", "timeout", false],
       ["candidate", "length", "invalid-result", false],
       ["mismatch", "on", "ready", false],
     ], {reset:true});
+    const { projection, sh2Transport } = await run("late-timeout", "cpu-dual", {mode:"on", timed:true, fields:48});
+    assert(projection[24].applied > 0);
+    assert.equal(projection[24].status, "ready");
+    assert.equal(sh2Transport.status, "timeout");
+    assert.equal(sh2Transport.timeouts, 1);
+    assert.throws(() => checkProjectionWindow(projection, 24, 72), /SH-2 transport at field \d+:.*timeout/);
+    console.log(JSON.stringify({case:"mid-window timeout rejected", sh2Transport}));
     await check("cpu-single", [["candidate", "on", "ready", false]]);
     await check("mixed-dual", [["candidate", "on", "ready", true]], {reset:true});
     for (const guest of ["dual-sh2", "dual-poll", "slave-raster", "sh7604"])
