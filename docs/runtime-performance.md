@@ -6759,3 +6759,11 @@ Chunsoft logo, and `smpc_transactions::idle_commands_execute_without_fabricating
 already fails on main 4af2a21.
 
 Related to #138 and #17. Private media and raw captures stay local.
+
+## Hot-block SH-2-to-Wasm experiment (#279)
+
+The generated blocks improved a dense ALU guest by 59.1% in a same-binary
+comparison. Paced Prism Courier playback presented 59.79–59.85 fields/s
+per launch across the production baseline and both experiment settings,
+with zero audio underflows. The experiment was rejected for
+production adoption. See the [evaluation, correctness checks and reproduction steps](validation-issue-279.md).
