@@ -478,7 +478,8 @@ fn reset_cancels_pending_erase_register_transactions_and_unfinished_captured_era
             bus.vdp1.vblank_in(1708, 39);
             bus.vdp1.advance(1280).unwrap();
             bus.vdp1.hblank_in();
-            advance(&mut bus, 2, chunk); // unfinished accepted A job
+            // Eight row-setup clocks, then one word of the unfinished A job.
+            advance(&mut bus, 9, chunk);
             assert_eq!(bus.vdp1.display_pixel(0, 0), 0x1234);
             let address = (REGISTERS + 6) | 0x20000000;
             assert_eq!(

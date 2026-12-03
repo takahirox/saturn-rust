@@ -379,8 +379,9 @@ fn queued_board_retains_display_and_blank_erase_before_front_swap() {
             1280,
             2988,
             224 * 1708,
-            224 * 1708 + 1281,
-            224 * 1708 + 1282,
+            // Sample at 1280, eight row-setup clocks, then the first word.
+            224 * 1708 + 1288,
+            224 * 1708 + 1289,
             449204,
             450000,
         ] {
@@ -391,7 +392,13 @@ fn queued_board_retains_display_and_blank_erase_before_front_swap() {
             if mode == 0 && target == 1280 {
                 assert_eq!(queued.vdp1.display_pixel(0, 0), 0x1234);
             }
-            if mode != 0 && target == 224 * 1708 + 1282 {
+            if mode != 0 && target == 224 * 1708 + 1288 {
+                assert_eq!(
+                    queued.vdp1.display_pixel(0, 0),
+                    if mode == 8 { 0xFFFF } else { 0xFF }
+                );
+            }
+            if mode != 0 && target == 224 * 1708 + 1289 {
                 assert_eq!(
                     queued.vdp1.display_pixel(0, 0),
                     if mode == 8 { 0x1234 } else { 0x12 }

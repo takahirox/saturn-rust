@@ -279,7 +279,9 @@ fn erase_setup(mode: u16) -> Bus {
 }
 #[test]
 fn vblank_erase_obeys_raster_budget_and_stops_at_field_end_in_both_pixel_depths() {
-    // Table 4.5: (1708 - 200) * (263 - 224) = 58,812 word writes.
+    // One word opportunity per clock from the sample (HBlank-in, 1280) to
+    // VBlank-OUT (0x15B * 4 = 1388 on line 262): 39 * 1708 - 320 - 1280 =
+    // 65,012. Each row spends eight setup clocks first (Mednafen calibration).
     for mode in [8, 11] {
         for chunk in [1, 17, 1708, 65535] {
             let mut bus = erase_setup(mode);
@@ -288,7 +290,8 @@ fn vblank_erase_obeys_raster_budget_and_stops_at_field_end_in_both_pixel_depths(
                 bus.vdp1.display_pixel(0, 0),
                 if mode == 8 { 65535 } else { 255 }
             );
-            advance(&mut bus, 1281, chunk);
+            // Sample at 1280, then eight row-setup clocks without a write.
+            advance(&mut bus, 1288, chunk);
             assert_eq!(
                 bus.vdp1.display_pixel(0, 0),
                 if mode == 8 { 65535 } else { 255 }
@@ -302,8 +305,14 @@ fn vblank_erase_obeys_raster_budget_and_stops_at_field_end_in_both_pixel_depths(
                 bus.vdp1.display_pixel(1, 0),
                 if mode == 8 { 65535 } else { 0x34 }
             );
-            advance(&mut bus, 39 * 1708 - 1282, chunk);
-            let count = 58812 * if mode == 8 { 1 } else { 2 };
+            advance(&mut bus, 39 * 1708 - 1289, chunk);
+            // RGB rows are 8 + 512 clocks: 65,012 = 125 * 520 + 8 + 4 words.
+            // Indexed rows are 8 + 256: 65,012 = 246 * 264 + 8 + 60 words.
+            let count = if mode == 8 {
+                125 * 512 + 4
+            } else {
+                246 * 512 + 120
+            };
             let x = (count - 1) % 512;
             let y = (count - 1) / 512;
             assert_eq!(

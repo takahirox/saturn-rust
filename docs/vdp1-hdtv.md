@@ -78,21 +78,18 @@ correction or GitHub Issue edit is needed.
 | Reset | Cancel pending samples, jobs, drawing and outstanding transactions |
 
 [§4.4, tables 4.4–4.5](https://www.infochunk.com/saturn/segahtml_en/hard/vdp1/hon/p04_14.htm)
-give `(raster clocks−200)×(field rasters−display rasters)`:
+give `(raster clocks−200)×(field rasters−display rasters)` (29,340 and 53,136
+words). The model now uses the common [blank-erase calibration](vdp1-vbe-timing.md):
+one word per main clock from the sample at H=640/704 to VBlank-OUT, with eight
+setup clocks per 512-word row:
 
-| Monitor (both exposed horizontal densities) | Arithmetic | 16-bit words |
+| Monitor (both exposed horizontal densities) | Clocks after the sample | 16-bit words by VBlank-OUT |
 | --- | --- | --- |
-| 31 kHz | `(852−200)×(525−480)` | 29,340 |
-| HDTV | `(848−200)×(562−480)` | 53,136 |
+| 31 kHz | `45×852−640` = 37,700 = 72×520 + 8 + 252 | 37,116 |
+| HDTV | `82×848−704` = 68,832 = 132×520 + 8 + 184 | 67,768 |
 
-These use the existing integer raster. The 200-clock deduction is aggregate,
-not a specified idle phase. The existing uniform opportunity distribution after
-sampling is retained: `S + ceil(k*(B*L−S)/C)`, k=1..C. This preserves capacity
-and partial publication without claiming physical bus cadence. No additional
-whole-line deduction is made. Unspecified first-word timing, equal-edge ordering,
-whole-line raster phases and deterministic reset initialization remain emulator
-conventions. Half-line timing and physical monitor synchronization are outside
-this change.
+These use the existing integer raster and are a reference-emulator calibration,
+not a specified idle phase or measured physical erase cadence.
 
 ## Independent evidence
 
@@ -116,10 +113,10 @@ and omitted PTMR are independent controls, each with two cold boots per mode.
 
 The erase guest uses VBE=0 and automatic changes, captures full-buffer A=1234,
 writes pending B=5678 and a smaller pending rectangle, initializes distinct
-physical-buffer sentinels, then reads words 0,29339,29340,53135,53136,131071.
+physical-buffer sentinels, then reads words 0,37115,37116,67767,67768,131071.
 At 31 kHz only the first two are 1234; at HDTV the first four are 1234. Remaining
 sentinels stay FFFF, including after another held field. No draw or host result
-injection can produce this record. Accidental display erase changes word 29340
+injection can produce this record. Accidental display erase changes word 37116
 in the 31 kHz case and fails the oracle.
 
 [Native Machine tests](../tests/video_transactions.rs) and the required

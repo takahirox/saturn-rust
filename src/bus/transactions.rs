@@ -1767,8 +1767,13 @@ impl Bus {
             *credit = credit.saturating_add(clocks);
             clocks
         } else if !write && (0x0600_0000..0x0610_0000).contains(&address) {
-            let hidden = std::mem::take(credit).min(clocks - 1);
-            clocks - hidden
+            // The SCU fetches the next longword while it drives the previous
+            // B-bus halfwords, so only one clock of the read remains visible.
+            if std::mem::take(credit) != 0 {
+                1
+            } else {
+                clocks
+            }
         } else {
             *credit = 0;
             clocks
@@ -1950,6 +1955,11 @@ impl Bus {
                 || self.transactions.internal[i].is_some()
                 || self.external_monitor_owns_internal(processor)
                 || (self.transactions.writes[i].is_none()
+                    // H §9.3.4: after a cycle-steal unit the DMAC returns the
+                    // bus, so a waiting CPU write is accepted before its next
+                    // request. Otherwise the CPU could starve for a whole block.
+                    && !(self.transactions.dmac_yield
+                        && self.transactions.previous_dmac == Some(processor))
                     && !self.onchip[i].dma_stopped()
                     && !self.onchip[i].reset_active()
                     && self.onchip[i]
@@ -2328,19 +2338,36 @@ impl Bus {
                 }
                 // SCU accesses are physical, with the master BSC driving
                 // CPU-bus RAM and the SCU driving A/B-bus selects.
-                let base =
-                    self.onchip[0].external_access(cycle.address, cycle.width, write, first, last);
-                let mut extra = self.scu.abus_access(cycle.address, cycle.width, write);
-                if (VRAM..VRAM + 0x80000).contains(&cycle.address) {
-                    extra = extra.saturating_add(
-                        self.raster
-                            .vram_wait_clocks(self.vdp2.cpu_access_slots(cycle.address), 0),
+                let vram_waits = if (VRAM..VRAM + 0x80000).contains(&cycle.address) {
+                    self.raster
+                        .vram_wait_clocks(self.vdp2.cpu_access_slots(cycle.address), 0)
+                } else {
+                    0
+                };
+                if write && (0x05C0_0000..0x05FC_0000).contains(&cycle.address) {
+                    // The SCU drives VDP1/VDP2 write halfwords on the B-bus
+                    // itself: no SH-2 area waits, idle turnaround or refresh
+                    // apply. One clock per halfword plus VDP2 access-slot
+                    // waits is Mednafen's calibration; see
+                    // docs/hardware-conformance.md. Reads keep the BSC model.
+                    remaining = 1 + vram_waits;
+                } else {
+                    let base = self.onchip[0].external_access(
+                        cycle.address,
+                        cycle.width,
+                        write,
+                        first,
+                        last,
                     );
+                    let extra = self
+                        .scu
+                        .abus_access(cycle.address, cycle.width, write)
+                        .saturating_add(vram_waits);
+                    self.onchip[0].add_external_wait_clocks(extra);
+                    remaining = base
+                        .saturating_add(self.onchip[0].take_wait_clocks())
+                        .max(1);
                 }
-                self.onchip[0].add_external_wait_clocks(extra);
-                remaining = base
-                    .saturating_add(self.onchip[0].take_wait_clocks())
-                    .max(1);
                 remaining = self.scu_read_ahead(cycle.channel, cycle.address, write, remaining);
             }
             self.transactions.scu = Some(cycle);
@@ -3977,21 +4004,24 @@ mod dma_tests {
     }
     #[test]
     fn dsp_output_latches_at_grant_before_later_host_writes_and_keeps_both_halves() {
+        // Sound RAM keeps the BSC-timed B-bus halfwords, so the host can
+        // write after END while the granted word is still in flight.
         let mut b = Bus::default();
+        let destination = crate::sound::SOUND_RAM + 0x1000;
         b.write32(SCU + 0x88, 0).unwrap();
         b.write32(SCU + 0x8C, 0x11223344).unwrap();
-        for word in [0x9d700400, 0xc0009001, 0xf0000000] {
+        for word in [0x9c000000 | (destination >> 2), 0xc0009001, 0xf0000000] {
             b.write32(SCU + 0x84, word).unwrap();
         }
         b.write32(SCU + 0x80, 0x18000).unwrap();
         b.advance_clocks(7).unwrap(); // DMA granted t4; END executes at t6
-        assert_eq!(b.read32(vdp1::VRAM + 0x1000), Ok(0));
+        assert_eq!(b.read32(destination), Ok(0));
         b.write32(SCU + 0x88, 0).unwrap();
         b.write32(SCU + 0x8C, 0xAABBCCDD).unwrap();
         b.advance_clocks(5).unwrap();
-        assert_eq!(b.read32(vdp1::VRAM + 0x1000), Ok(0x11220000));
+        assert_eq!(b.read32(destination), Ok(0x11220000));
         b.advance_clocks(8).unwrap();
-        assert_eq!(b.read32(vdp1::VRAM + 0x1000), Ok(0x11223344));
+        assert_eq!(b.read32(destination), Ok(0x11223344));
     }
 }
 

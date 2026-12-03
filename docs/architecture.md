@@ -53,8 +53,8 @@ scheduler boundaries. `advance_frame()` waits for a raster field with a bounded
 turn limit and aborts on the first fault. Raster, SCU timer/DSP and on-chip DMA
 deadlines split peripheral advancement. Both on-chip DMACs progress without
 CPU issue through distinct source/destination bus grants, shared with CPU and
-SCU transactions. Cycle-steal yields after a unit; bursts retain ownership and
-TAS excludes DMA. Bounded IF/ID scheduling is described below; complete refresh,
+SCU transactions. Cycle-steal yields after a unit, including the CPU's
+internal-bus write acceptance; bursts retain ownership and TAS excludes DMA. Bounded IF/ID scheduling is described below; complete refresh,
 display, sound and peripheral-bus ownership/timing remain required. See the
 [CPU timing evidence](hardware-conformance.md#independent-sh-2-issue-deadlines-and-clocked-on-chip-dma).
 The browser player enables `Machine::set_fast_mode`: each SH-2 executes a

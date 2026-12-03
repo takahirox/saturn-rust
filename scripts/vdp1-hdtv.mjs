@@ -71,5 +71,5 @@ export async function vdp1Hdtv(page) {
       assert.deepEqual(result.records,expected);assert.equal(result.exceptions,"0");
     }
   }
-  console.log("VDP1 HDTV passed: all four exclusive outputs, guest commands/status/IRQ/checksum, RGB/palette/transparency/priority, adjacent colors/rows and last source edges, changed color/coordinate, omitted draw, cold boots, Canvas and VBE=0 automatic erase boundaries 29340/53136.");
+  console.log("VDP1 HDTV passed: all four exclusive outputs, guest commands/status/IRQ/checksum, RGB/palette/transparency/priority, adjacent colors/rows and last source edges, changed color/coordinate, omitted draw, cold boots, Canvas and VBE=0 automatic erase boundaries 37116/67768.");
 }

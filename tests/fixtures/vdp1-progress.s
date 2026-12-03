@@ -140,10 +140,10 @@ add #4,r8
 load 0x25c80000,r1
 load 0xffff,r0
 mov.w r0,@r1
-load 0x25c9cb76,r1
+load 0x25c9f406,r1
 load 0xffff,r0
 mov.w r0,@r1
-load 0x25c9cb78,r1
+load 0x25c9f408,r1
 load 0xffff,r0
 mov.w r0,@r1
 load 0x25d00006,r1
@@ -217,12 +217,12 @@ mov.w @r1,r0
 extu.w r0,r0
 mov.l r0,@r8
 add #4,r8
-load 0x25c9cb76,r1
+load 0x25c9f406,r1
 mov.w @r1,r0
 extu.w r0,r0
 mov.l r0,@r8
 add #4,r8
-load 0x25c9cb78,r1
+load 0x25c9f408,r1
 mov.w @r1,r0
 extu.w r0,r0
 mov.l r0,@r8

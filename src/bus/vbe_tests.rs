@@ -1,4 +1,4 @@
-//! Independent ch.4/§4.1 sample ordering and §4.4 aggregate capacities.
+//! Independent ch.4/§4.1 sample ordering and per-clock blank-erase budgets.
 use super::*;
 use crate::vdp1::{FRAMEBUFFER, REGISTERS};
 
@@ -53,7 +53,13 @@ fn legal_vbe_window_samples_last_completed_value_without_premature_publication()
                             b.vdp1.display_pixel(0, 0),
                             if mode == 0 { 0xEEEE } else { 0xEE }
                         );
-                        advance(&mut b, 2, chunk); // first integer opportunity, independently derived
+                        // Eight row-setup clocks (Mednafen calibration) write nothing.
+                        advance(&mut b, 8, chunk);
+                        assert_eq!(
+                            b.vdp1.display_pixel(0, 0),
+                            if mode == 0 { 0xEEEE } else { 0xEE }
+                        );
+                        advance(&mut b, 1, chunk); // first word opportunity
                         assert_eq!(
                             b.vdp1.display_pixel(0, 0),
                             if writes.last() == Some(&0) {
@@ -76,13 +82,18 @@ fn legal_vbe_window_samples_last_completed_value_without_premature_publication()
 
 #[test]
 fn sampled_erase_preserves_all_standard_tv_capacity_and_end_cancellation() {
-    // Literal table4.5 capacities, not values obtained from the implementation.
+    // Words completed by VBlank-OUT, derived by hand rather than from the
+    // implementation: one word opportunity per clock from the sample
+    // (HBlank-in) to VBlank-OUT, B * L - 320 - H clocks (H = 1280 or 1408),
+    // and eight setup clocks before each 512-word row (Mednafen calibration).
+    // NTSC 224 slow: 65,012 = 125 * 520 + 8 + 4 -> 64,004 words. PAL 224
+    // finishes all 256 rows (133,120 clocks) before VBlank-OUT.
     for (pal, display, lines, slow, fast_capacity) in [
-        (false, 0, 224, 58812usize, 63180usize),
-        (false, 0x10, 240, 34684, 37260),
-        (true, 0, 224, 134212, 144180),
-        (true, 0x10, 240, 110084, 118260),
-        (true, 0x20, 256, 85956, 92340),
+        (false, 0, 224, 64004usize, 68180usize),
+        (false, 0x10, 240, 37100, 39508),
+        (true, 0, 224, 131072, 131072),
+        (true, 0x10, 240, 121188, 129108),
+        (true, 0x20, 256, 94276, 100436),
     ] {
         for fast in [false, true] {
             for mode in [0, 1] {
@@ -98,8 +109,8 @@ fn sampled_erase_preserves_all_standard_tv_capacity_and_end_cancellation() {
                 // VBlank-OUT falls at horizontal sync of the last blank line.
                 let sync = if fast { 0x177 * 4 } else { 0x15B * 4 };
                 advance(&mut b, blank * l - (l - sync) - 1, 17);
-                let last = capacity.min(131072) - 1;
-                if capacity <= 131072 {
+                let last = capacity - 1;
+                if capacity < 131072 {
                     let x = if mode == 0 {
                         last % 512
                     } else {

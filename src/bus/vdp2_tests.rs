@@ -202,14 +202,15 @@ fn onchip_dmac_writes_obey_the_same_acquisition_boundary_and_irq_order() {
 
 #[test]
 fn each_scu_channel_samples_and_completes_against_the_same_display_edges() {
-    // Setup2 + zero-wait CS3 read2 + turnaround1 + CS2 write8.
-    // The second halfword waits for a CPU slot when its grant coincides
-    // with T0 (four clocks), or is inside T0 (three), then raises IRQ.
+    // Setup2 + zero-wait CS3 read2 + one SCU-driven B-bus clock per write
+    // halfword. The display samples VRAM+4 at clock 32. A halfword granted
+    // inside the T0 display access waits for the next CPU slot at 37, so
+    // the second (start27) or first (start28) halfword completes there.
     for channel in 0..3 {
         for (start, end, finish, expected) in [
-            (17, 30, 38, 0x2222),
-            (19, 32, 44, 0x1111),
-            (20, 33, 44, 0x1111),
+            (26, 31, 32, 0x2222),
+            (27, 32, 37, 0x1111),
+            (28, 37, 38, 0x1111),
         ] {
             for chunk in [1, 3, 17, 10000] {
                 let mut b = board();
@@ -225,12 +226,13 @@ fn each_scu_channel_samples_and_completes_against_the_same_display_edges() {
                 ] {
                     b.write32(base + at, value).unwrap();
                 }
-                advance(&mut b, 12, chunk);
+                advance(&mut b, end - start - 1, chunk);
                 assert_eq!(b.read16(VRAM + 4), Ok(0x1111));
                 advance(&mut b, 1, chunk);
                 assert_eq!(b.read16(VRAM + 4), Ok(0x2222));
-                assert_eq!(b.read32(SCU + 0xA4), Ok(0));
-                advance(&mut b, finish - end - 1, chunk);
+                if finish > end + 1 {
+                    advance(&mut b, finish - end - 1, chunk);
+                }
                 assert_eq!(b.read32(SCU + 0xA4), Ok(0));
                 advance(&mut b, 1, chunk);
                 assert_eq!(b.read32(SCU + 0xA4), Ok(1 << (11 - channel)));
@@ -413,8 +415,15 @@ fn rotation_dmac_acceptance_irq_and_scu_final_write_follow_image_deadlines() {
             }
         }
     }
+    // SCU writes take one B-bus clock per halfword. A halfword granted
+    // before line start publishes at once; one granted at or after line
+    // start waits for blank (2989) before its publication and the IRQ.
     for channel in 0..3 {
-        for (start, old) in [(1693, false), (1695, true), (1696, true)] {
+        for (start, first, finish, w0, w4) in [
+            (1702, 1707, 1708, 0x2222, 0x2222),
+            (1703, 1708, 2989, 0x1111, 0x2222),
+            (1704, 2989, 2990, 0x1111, 0x1111),
+        ] {
             for chunk in [1, 3, 17, 10000] {
                 let mut b = rotation_board();
                 advance(&mut b, start, chunk);
@@ -429,27 +438,22 @@ fn rotation_dmac_acceptance_irq_and_scu_final_write_follow_image_deadlines() {
                 ] {
                     b.write32(base + at, value).unwrap();
                 }
-                advance(&mut b, 13, chunk);
-                assert_eq!(b.read16(VRAM + 0x20000), Ok(0x2222));
-                assert_eq!(
-                    b.read32(SCU + 0xA4).map(|v| v & (1 << (11 - channel))),
-                    Ok(0)
-                );
-                // A second beat granted before display retains its grant; at/after
-                // line start it waits for blank before its final publication.
-                let finish = if old { 2996 } else { 1714 };
-                advance(&mut b, finish - 1 - start - 13, chunk);
-                assert_eq!(
-                    b.read32(SCU + 0xA4).map(|v| v & (1 << (11 - channel))),
-                    Ok(0)
-                );
+                let irq = |b: &Bus| b.read32(SCU + 0xA4).map(|v| v & (1 << (11 - channel)));
+                advance(&mut b, first - 1 - start, chunk);
+                assert_eq!(b.read16(VRAM + 0x20000), Ok(0x1111));
                 advance(&mut b, 1, chunk);
-                assert_eq!(
-                    b.read32(SCU + 0xA4).map(|v| v & (1 << (11 - channel))),
-                    Ok(1 << (11 - channel))
-                );
-                assert_eq!(rotation_word(&b, 0), if old { 0x1111 } else { 0x2222 });
-                assert_eq!(rotation_word(&b, 4), 0x2222);
+                assert_eq!(b.read16(VRAM + 0x20000), Ok(0x2222));
+                if finish > first + 1 {
+                    advance(&mut b, finish - 1 - first, chunk);
+                }
+                assert_eq!(irq(&b), Ok(0));
+                advance(&mut b, 1, chunk);
+                assert_eq!(irq(&b), Ok(1 << (11 - channel)));
+                if finish < 1716 {
+                    advance(&mut b, 1716 - finish, chunk);
+                }
+                assert_eq!(rotation_word(&b, 0), w0);
+                assert_eq!(rotation_word(&b, 4), w4);
             }
         }
     }

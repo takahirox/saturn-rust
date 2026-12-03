@@ -20,13 +20,18 @@ FBCR has its own programming windows; the erase/change sequence explicitly
 permits requesting that change immediately after VBlank-in.
 
 [§4.4 tables 4.4–4.5](https://www.infochunk.com/saturn/segahtml_en/hard/vdp1/hon/p04_14.htm)
-(R3 pp.49–50) specify capacity `(L - 200) * B`, where L is raster clocks and B
-is the number of blank rasters. Examples: NTSC 320×224 is 58,812; 352×224
-is 63,180; PAL 320×256 is 85,956 and 352×256 is 92,340. The 200 term is
-an aggregate capacity deduction; those tables do not locate 200 idle cycles at
-the beginning of every raster. Subtracting an additional whole raster for VBE
-sampling would contradict these capacities. The old `VBlank-in + 201` first-word
-assertion incorrectly promoted an implementation choice to a hardware contract.
+(R3 pp.49–50) give the erase capacity as `(L - 200) * B`, where L is raster
+clocks and B is the number of blank rasters. Examples: NTSC 320×224 is 58,812;
+352×224 is 63,180; PAL 320×256 is 85,956 and 352×256 is 92,340. The model
+previously used exactly these figures. A retail title that erases a full
+320×224 frame with VBE (FCM=FCT=1) relies on more: with 58,812 words the
+erase stopped at row 183, and rows 184–189, where the title draws nothing,
+kept stale sprites. Mednafen erases one word per clock for the whole blank,
+with eight clocks of setup per row, and its rows match the title. The model
+now uses that calibration and treats the table as a figure software can rely
+on, not as an upper bound. This is a reference-emulator calibration, not a
+hardware measurement.
+
 The coordinate expression with a factor of eight uses encoded horizontal groups;
 pixel geometry is specified separately (eight 16-bit or sixteen 8-bit pixels per
 X unit), and a word publishes one 16-bit or two 8-bit pixels. It is not eight
@@ -52,16 +57,17 @@ has written readback afterward but misses this field's sample. Writes inside
 the prohibited interval are regression probes only, with no claimed hardware
 result.
 
-Let S be that sample offset, P the VBlank-in to VBlank-out interval (`B*L`
-less the 320 clocks after horizontal sync) and T=`P-S`. Preserve C=`(L-200)*B` word
-opportunities by placing opportunity k at `S + ceil(k*T/C)`, for k=1..C.
-This uniform integer cadence publishes individual retained words, never before
-the decision, and consumes exactly C opportunities by blank end. This is an
-aggregate functional phase convention, **not a claim of physical erase bus
-cadence**. There is no per-line restart or catch-up burst at sampling. A small
-rectangle completes early; a large rectangle retains its uncompleted suffix.
-The final opportunity at VBlank-out is processed before cancellation and buffer
-change. For NTSC 320×224, first publication is S+2 and last is B*L-320.
+Let S be that sample offset and P the VBlank-in to VBlank-out interval (`B*L`
+less the 320 clocks after horizontal sync). From S to P the erase has one word
+opportunity per main clock. The first eight opportunities of every row,
+including the first, are setup and write nothing, as in Mednafen; each other
+opportunity publishes one retained word. There is no catch-up burst at
+sampling. A small rectangle completes early; a large rectangle retains its
+uncompleted suffix. The final opportunity at VBlank-out is processed before
+cancellation and buffer change. For NTSC 320×224 (S = 1,280, P = 66,292) a
+320-word row takes 328 clocks, so 198 complete rows are erased; the
+first word publishes at S+9. This is a functional phase convention, **not a
+claim of physical erase bus cadence**.
 Rotation needs automatic blank erase even with VBE=0 (§4.4); it uses the
 same sample/start phase and aggregate capacity convention. The automatic-mode
 predicate also includes HDTV bit2, as §4.4 requires. The inherited checked TVMR

@@ -6699,8 +6699,9 @@ library, all hardware tests and debugger instruction steps.
   128-reference-clock slice, accumulating instruction states and the existing
   BSC/A-bus/VRAM wait models (bounded per instruction). The devices then
   advance over the same interval. CPUs yield while an SCU DMA owns the bus,
-  and a CPU also yields while its own auto-request or burst DMAC block is
-  active (the exact scheduler retires none of its instructions meanwhile).
+  and a CPU also yields while its own burst DMAC block is active. A
+  cycle-steal block returns the bus after each unit, so the CPU keeps
+  executing, as in the exact scheduler and Mednafen.
 - External CPU stores are posted as in the exact scheduler's write buffer:
   acceptance costs one clock, and the next external access of that CPU waits
   for the beats to finish.

@@ -1,4 +1,4 @@
-//! ST-013 §§4.1/4.4 literal mode and aggregate blank-erase vectors.
+//! ST-013 §§4.1/4.4 literal mode and per-clock blank-erase vectors.
 use super::*;
 use crate::vdp1::{FRAMEBUFFER, REGISTERS, VRAM as VDP1_RAM};
 
@@ -165,13 +165,17 @@ fn hdtv_scheduled_entry_after_vblank_out_cancels_retained_display_erase() {
 
 #[test]
 fn hdtv_automatic_blank_erase_has_literal_capacity_no_display_erase_and_cancels_suffix() {
-    // Independent table4.4 arithmetic and table4.5 values. Both VDP2
-    // widths for each monitor share one physical raster and erase budget.
+    // Words completed by VBlank-OUT, derived by hand: one word opportunity
+    // per clock from the sample (HBlank-in, 640/704) to VBlank-OUT at line
+    // zero, and eight setup clocks before each 512-word row (Mednafen
+    // calibration). 45 * 852 - 640 = 37,700 = 72 * 520 + 8 + 252 words;
+    // 82 * 848 - 704 = 68,832 = 132 * 520 + 8 + 184 words. Both VDP2 widths
+    // for each monitor share one physical raster and erase budget.
     for (mode, line, total, capacity) in [
-        (4, 852, 525, 29340usize),
-        (5, 848, 562, 53136),
-        (6, 852, 525, 29340),
-        (7, 848, 562, 53136),
+        (4, 852, 525, 37116usize),
+        (5, 848, 562, 67768),
+        (6, 852, 525, 37116),
+        (7, 848, 562, 67768),
     ] {
         for chunk in [1, 3, 17, 10000] {
             for inspect in [false, true] {
@@ -292,7 +296,8 @@ fn hdtv_ptmr_changes_end_irq_transitions_and_reset_cancel_retained_work() {
 #[test]
 fn hdtv_reset_cancels_pending_sample_or_partial_erase_and_scheduled_mode_word() {
     for chunk in [1, 3, 17, 10000] {
-        for offset in [639, 642] {
+        // Pending sample, sampled row setup, then the first erased word.
+        for offset in [639, 648, 649] {
             let mut b = Bus::default();
             b.raster.configure(4);
             reg(&mut b, 0, 4);
@@ -304,7 +309,7 @@ fn hdtv_reset_cancels_pending_sample_or_partial_erase_and_scheduled_mode_word() 
             advance(&mut b, 480 * 852 + offset, chunk, true);
             assert_eq!(
                 b.vdp1.display_pixel(0, 0),
-                if offset == 639 { 0xEEEE } else { 0x1234 }
+                if offset == 649 { 0x1234 } else { 0xEEEE }
             );
             b.system_reset();
             b.vdp1.draw_buffer_mut().fill(0xAA);

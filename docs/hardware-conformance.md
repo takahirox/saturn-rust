@@ -653,9 +653,9 @@ use four separate VRAM word deadlines; shadow/translucency retain a background
 read through a six-clock dot operation. Replacement advances one dot per clock.
 ENDR has a bounded thirty-clock stop.
 Normal erase follows scanline readout; VBlank erase has clocked word writes and
-the per-raster aggregate capacity deduction, and leaves unfinished pixels at
+one word per clock with eight setup clocks per row, and leaves unfinished pixels at
 VBlank-OUT (see Issue #65 below for sampling and the publication convention). VTX independently
-checks the manual's 58,812-word NTSC budget and manual transfer-over status.
+checks the 64,004-word NTSC boundary and manual transfer-over status.
 Color calculations use integer interpolation; full physical edge rounding,
 CPU/VRAM arbitration and command/effect-specific access costs remain required. Native
 vectors caught and corrected shadow MSB halving and automatic-start BEF handling.
@@ -1923,7 +1923,7 @@ and table3.5, §4.5 p.60 and table8.1. Expanded synthetic BIOS SHA-256:
 | Contract | Implementation | Independent native evidence | Guest/Wasm evidence and remaining limits |
 | --- | --- | --- | --- |
 | Dot progression, transparent/clipped dots, texture reads and stop | `Vdp1::raster_line/draw_dot/advance` | [progress tests](../src/vdp1/progress_tests.rs): partial pixels, texture changed between dots, 29/30-clock stop boundary, END/status/IRQ ordering, command wrap, reset cancellation | VTX observes a clipped 4096-dot line before it completes, forces stop, and compares computed status/IRQ/LOPR; guest color mutation changes only its pixel record. Full texture/edge/effect bus costs remain. |
-| Erase and transfer-over | `erase_display_line/advance_erase/vblank_in/vblank_out` | Literal one/two-pixel word writes, aggregate 200-per-raster deduction, 58,812-word capacity, unchanged first unfinished word, field stop, both depths, scanline progression, manual cursor retention, reset/backup retention | VTX publishes authored framebuffer words, executes VBE/change, checks last erased/first untouched words, and repeats with a changed guest erase color. The legal VBE window is covered by Issue #65 below; subscanline display erase and physical erase cadence remain. |
+| Erase and transfer-over | `erase_display_line/advance_erase/vblank_in/vblank_out` | Literal one/two-pixel word writes, per-clock words with eight-clock row setup, 64,004-word NTSC boundary, unchanged first unfinished word, field stop, both depths, scanline progression, manual cursor retention, reset/backup retention | VTX publishes authored framebuffer words, executes VBE/change, checks last erased/first untouched words, and repeats with a changed guest erase color. The legal VBE window is covered by Issue #65 below; subscanline display erase and physical erase cadence remain. |
 | Cycle words and CPU grants | `Vdp2::cpu_access_slots`, `Raster::vram_wait_clocks`, `CpuBus::observe_external` | [bank masks](../src/vdp2/access.rs), [both CPUs/cache/P1/reset](../src/bus/vram_grant_tests.rs), queued-refill waits, raster deadlines, reserved/atomic write vectors | VTX uses FRT to distinguish granted/blocked A/B ports, matching/mismatched split banks and ignored T4–T7 high-resolution slots; disabling screens releases the port. Waits still accumulate after atomic CPU execution; display-fetch bandwidth and SCU/DMA ownership remain unresolved. |
 | Exclusive 320/352/640/704×480 | `Raster`, `Vdp2::background/window`, rotation display gating | Main-clock event vectors for 525/562-line fields and 852/848-clock rasters; counter/window layouts; native pixels at lines 0/479 and NBG1 scroll mutation | VTX verifies all four guest-selected modes, counters, buffer dimensions, exact adjacent RGB pixels, repeat reset and production Canvas. Full mode/effect/bus combinations and switching transient timing remain. |
 | Normal-layer color-depth sharing | `normal_layer_available` | Eleven literal pixel vectors isolate NBG0/NBG1 color depth from priority/transparency and check the affected companion layers | Native decoder-boundary evidence; complete guest/Wasm boundary corpus remains required. |
@@ -3628,7 +3628,7 @@ be a measured electrical subphase or physical erase-bus cadence.
 | Contract | Production implementation | Independent evidence |
 | --- | --- | --- |
 | Legal set/clear, multiple completed writes, one decision per blank | `Vdp1::vblank_in/hblank_in`, `vbe_sample_pending/vbe_effective`; CPU writes only update written registers | [Bus vectors](../src/bus/vbe_tests.rs): both normal 16-bit and high-resolution 8-bit, NTSC/PAL, both PLLs, untouched pre-sample pixels and first word; [device vectors](../src/vdp1/vbe_tests.rs): one accepted job, persistent fields, post-OUT disable, unchanged captured color/bounds, both physical buffers and automatic rotation erase |
-| Aggregate capacity, final word and interruption | Retained `Erasing` integer opportunities from the actual remaining blank interval | Literal ten standard-TV table4.5 capacities in both pixel depths, last-before-end/at-end words, untouched suffix and no post-OUT writes; original 58,812-word progress/capture assertions retained with corrected phase setup |
+| Aggregate capacity, final word and interruption | Retained `Erasing` integer opportunities from the actual remaining blank interval | Literal ten standard-TV per-clock budgets in both pixel depths, last-before-end/at-end words, untouched suffix and no post-OUT writes; progress/capture assertions use the 64,004-word boundary |
 | Physically completed SH-2 transactions, reset and passive inspection | Existing production replay/BSC adapter and raster scheduler | Both CPUs × set/clear × completion -1/0/+1 × chunks1/3/17/10000 × debugger reads; queued/accepted writes are distinguished from device completion. Equal/+1 probes are explicitly prohibited-window emulator tests. Real PLL conversion has fixed-reference-horizon chunk parity. SYSRES and [Machine cold reset](../src/reset_tests.rs) cancel both pending samples and accepted work; no stale words or fabricated draw IRQ |
 | Drawing/status isolation | Accepted erase retains display buffer; existing draw cursor/status remain independent | Simultaneous long-running drawing crosses sample and swap with CEF/BEF=0, COPR/LOPR=4, unchanged cursor and no SCU source13; original sampling, video-transaction and demonstration suites remain required |
 | Guest/Wasm/Canvas | [Original MIT builder](../tests/fixtures/build_vdp1_vbe.py), [source](../tests/fixtures/vdp1-vbe.s), [ROM](../tests/fixtures/vdp1-vbe.hex), adjacent [license](../tests/fixtures/LICENSE) | [Native Machine](../tests/video_transactions.rs) and [production browser](../scripts/vdp1-vbe.mjs) run identical bytes: actual SCU IN/OUT handlers, SLEEP/RTE, FRT, legal enable/disable/change, guest checksums and edge readback on both buffers, changed colors/bounds, omitted enable and repeated cold boots. Production Canvas pixels are asserted |
@@ -3751,7 +3751,7 @@ VBE behavior for other modes.
 | --- | --- | --- | --- |
 | TVM4 MMIO/MODR, physical storage, prohibited encodings, automatic/manual changes, PTMR/END/status/draw IRQ, transitions and reset | [Bus vectors](../src/bus/hdtv_tests.rs), both SH-2 adapters, chunks 1/3/17/10000 and inspection on/off | [Original command guest](../scripts/vdp1-hdtv.mjs), same bytes as [Machine tests](../tests/video_transactions.rs), repeated cold boots | Prohibited combinations/windows have no hardware guarantees; full physical VDP1 timing remains pending |
 | RGB/palette sprites, transparency and valid priority overlap in 320/352/640/704×480 | Literal pixels on adjacent source columns/rows, both vertical/horizontal repetitions, source row 239 and rightmost visible columns, changed color/X and omitted draw | Actual Wasm RGBA and production Canvas under `/saturn-rust/`, required `videoTransactions` group | Integer raster/publication phases are conventions; unrelated half-line work excluded |
-| Automatic blank erase, VBE=0, no display erase, partial completion and captured destination | Independently derived 29,340/53,136-word capacities, last completed/first untouched, captured A/pending B, both buffers and blank-end suffix cancellation | Original erase guest computes actual framebuffer/status/IRQ records and retained suffix on both monitor timings | Aggregate cadence remains functional, not measured physical arbitration |
+| Automatic blank erase, VBE=0, no display erase, partial completion and captured destination | Independently derived 37,116/67,768-word per-clock budgets, last completed/first untouched, captured A/pending B, both buffers and blank-end suffix cancellation | Original erase guest computes actual framebuffer/status/IRQ records and retained suffix on both monitor timings | Aggregate cadence remains functional, not measured physical arbitration |
 
 [Reproducible MIT source/bytes](../tests/fixtures/build_vdp1_hdtv.py) are required
 by the 96-command fixture registry. [Validation](validation-issue-73.md) records
@@ -4515,11 +4515,49 @@ It previously used the raw pixel ratio for modes other than 320×224, so
 These rows follow a reference emulator, not a manual or hardware measurement.
 Locally, the opening movie now keeps Beetle's pace, the 3D map shows its water,
 ground and shoreline like Beetle, the voice stream decodes to Beetle's levels
-and timing, and the menus keep Beetle's scene timing. One difference remains. A
-title that erases its VDP1 frame with VBE (FCM=FCT=1) and draws nothing on rows
-184–189 keeps stale sprite rows there. Tables 4.4–4.5 give `(L - 200) * B` =
-58,812 erase words for NTSC 320×224, which stops before those rows. Mednafen
-erases one word per clock through the whole blank. Changing the
-[documented blank-erase capacity](vdp1-vbe-timing.md) needs its own decision and
-evidence update. The remaining Issue #17 criteria are unchanged.
+and timing, and the menus keep Beetle's scene timing. The stale VDP1 rows left
+by the blank-erase capacity are addressed in the next section. The remaining
+Issue #17 criteria are unchanged.
+
+## Retail playback: SCU B-bus writes, DMAC cycle steal and VBE erase (2026-12-03)
+
+Related to #17. Local diagnosis with the private JP v1.01 BIOS and retail discs
+(no private media or traces are published) found three more differences from
+Beetle Saturn (built from Mednafen):
+
+- **Movie logos lost a band every fourth field.** Two titles play logo movies
+  through an NBG0 bitmap. For each half of the next frame they set the bank's
+  cycle-pattern words to no access, copy 92 rows of 1,280 bytes from High Work
+  RAM with one SCU DMA per row, and restore the pattern. Rows displayed from
+  that bank are blank in between. The model charged each B-bus halfword the
+  master SH-2's CS2 waits and read-to-write idle cycles (3.5 clocks on average),
+  so a half took 152 lines instead of Mednafen's 49 and covered displayed rows.
+  The SCU drives the B-bus itself, so these SH-2 area settings do not apply.
+- **The whole screen went dark for one field when a portrait changed.** The
+  title copies the portrait with the master's on-chip DMAC (cycle steal, byte
+  units). An interrupt handler's first stack write waited 13 lines because
+  every time the DMAC's buffered write drained, the DMAC also won the CPU's
+  internal bus. The handler that sets per-line color offsets then missed its
+  timer compare, and the screen kept its blanking offset. Relaxed playback
+  also held the CPU for whole cycle-steal blocks.
+- **Rows 184–189 kept stale sprites after a VBE erase**, as recorded in the
+  previous section.
+
+| Behavior | Previous model | Implementation | Evidence |
+| --- | --- | --- | --- |
+| SCU writes to VDP1/VDP2 on the B-bus | Master BSC CS2 timing: area waits, idle turnaround and refresh | One clock per halfword plus VDP2 access-slot waits in `Bus::grant_bus_transaction` ([transactions.rs](../src/bus/transactions.rs)); SCU reads and sound RAM keep the BSC model. A High Work RAM read that follows the same channel's B-bus writes costs one clock (`Bus::scu_read_ahead`) | `vdp1_end_interrupt_and_draw_end_dma_trigger_obey_clock_deadlines` and `dsp_b_bus_halfwords_progress_on_separate_deadlines_and_reset_cancels_the_tail` in [bus.rs](../src/bus.rs); `each_scu_channel_samples_and_completes_against_the_same_display_edges` and the SCU half of `rotation_dmac_acceptance_irq_and_scu_final_write_follow_image_deadlines` in [VDP2 bus vectors](../src/bus/vdp2_tests.rs) give new literal publication, slot-wait and IRQ clocks. The DSP grant-latch vector now writes sound RAM, which keeps BSC waits long enough to write host data after END |
+| CPU write acceptance during a cycle-steal DMAC block | The DMAC won every simultaneous internal-bus request | `Bus::grant_cpu_internal` accepts the CPU's waiting write while the DMAC yields after a unit (SH7604 §9.3.4) | Existing DMAC, write-buffer and transaction vectors pass unchanged |
+| Relaxed playback during an auto-request DMAC block | CPU held for the whole block | `Dma::holds_external_bus` holds only burst blocks, as Mednafen halts the CPU only for burst DMA | Existing relaxed-playback vectors pass unchanged |
+| VBE/automatic blank erase | `(L - 200) * B` words spread over the blank | One word per main clock from the sample to VBlank-OUT, eight setup clocks per row (`ROW_ERASE_SETUP` in [vdp1.rs](../src/vdp1.rs)); see [VBE timing](vdp1-vbe-timing.md) | VBE, erase, progress, HDTV, reset and video-queue vectors and the VTX guest use the new literal boundaries |
+
+These rows follow a reference emulator, not a manual or hardware measurement.
+Locally, in relaxed playback, both logo movies show no missing bands (the
+earlier build lost a band every fourth field). One title's portrait scene
+had seven dark fields between fields 7,000 and 11,000; one remains. There, a
+per-line handler runs one line late without any bus stall and misses its next
+timer compare. In exact scheduling, fields 8,400–9,100 show none. The
+dungeon fade has no stale band. Machi's protagonist selection keeps its
+portrait and name order, and its grid portrait now changes one field
+earlier, together with the full-length portrait. The remaining Issue #17
+criteria are unchanged.
 
