@@ -6759,3 +6759,11 @@ Chunsoft logo, and `smpc_transactions::idle_commands_execute_without_fabricating
 already fails on main 4af2a21.
 
 Related to #138 and #17. Private media and raw captures stay local.
+
+## Rejected slave SH-2 Worker projection
+
+The [Issue #281 experiment](sh2-worker-experiment.md) evaluated parallel slave
+register execution with a shared Wasm mailbox. In the normal player, the mixed
+dual-CPU guest fell from 58.09 to 17.81 presented fields/s on desktop Chrome.
+The findings, differential controls and reproduction patch are archived with
+the report. Related to #138 and #17.
