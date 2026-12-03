@@ -1520,7 +1520,7 @@
     },
     "soundWorkerJobs": 0
   },
-  "exactBrowserOracle": {
+  "productionExactBrowserOracle": {
     "gpu": {
       "sha256": {
         "/pkg/saturn_rust.js": "194157a6a675f1b35d52b88689bdfa70dfa4043a7d7191b49003a72d899037aa",
@@ -2065,7 +2065,7 @@
       ]
     }
   },
-  "candidatePatchSHA256": "0f6347ca1444bcfd7d35973f44d47f7b49faac998974edd138530e3b5d0acc8d",
+  "productionCandidatePatchSHA256": "0f6347ca1444bcfd7d35973f44d47f7b49faac998974edd138530e3b5d0acc8d",
   "normalPlayerDeviceLoss": {
     "fps": 59.938063997677666,
     "fields": 180,
@@ -2082,6 +2082,759 @@
       "dispatch failure": 180
     },
     "audioContext": "running",
+    "audioUnderflows": 0,
+    "audioDrops": 0
+  },
+  "candidatePatchSHA256": "5b7bd322e4527f3c86d0deae6e7dc4804690622b1820ba1402d41ebbd3cf9097",
+  "exactBrowserOracle": {
+    "timing": "exact",
+    "cargoFeatures": [
+      "kernel-experiment"
+    ],
+    "deviceHashesPerField": 22,
+    "missingHashControl": "Rejected the frozen production reference without the hash export",
+    "modes": {
+      "gpu": {
+        "browser": "158.0.8127.89",
+        "cross_origin_isolated": false,
+        "contract": "original RBG/VDP1/interlace guests, two cold boots, full CPU/device/PCM and every-field bytes; bounded two-field transport",
+        "sha256": {
+          "/pkg/saturn_rust.js": "84f2fd238526c1ac2e76339d858a74cf83d0f4cc315ee7db934719cf57946f94",
+          "/pkg/saturn_rust_bg.wasm": "cbb4555da0374a9f55606984701b06bccd006a472a564d39cc1af877e850fcac",
+          "/reference/saturn_rust.js": "e5185e11512c949655a33d2c18012023ab4aa1dcc2a3354dd50e918723ec0f17",
+          "/reference/saturn_rust_bg.wasm": "b31c9a49d7e0b2529ad8ecee54ac29658ee59eda3d5a7f57021281feb44185f7",
+          "/video-worker.js": "1e9bf5538b5ecc2f4354efc2e8627b5da0118e49b3ddf020f4c7618722b49806",
+          "/video-render-client.js": "5d4309424f24466d567eccb8b6cfd7659efd64089b4d39fd24640a034d1b5c4f",
+          "/vdp2-gpu-colors.js": "fb4cb197751ccf544513076c027edc4a68acedd91be28d0627405ad77ccb4ed2"
+        },
+        "mode": "on",
+        "shaderVectors": {
+          "count": 12289,
+          "colors": {
+            "backend": "webgpu",
+            "adapter": {
+              "vendor": "apple",
+              "architecture": "metal-3"
+            },
+            "uploadBytes": 147468,
+            "readbackBytes": 49156,
+            "bufferBytes": 245812,
+            "prepareMs": 0.10000014305114746,
+            "uploadMs": 0.20000004768371582,
+            "submitMs": 0,
+            "syncAndMapMs": 1.5999999046325684,
+            "readbackCopyMs": 0.09999990463256836,
+            "computeMs": 0
+          }
+        },
+        "badOrder": "Video chunk order changed",
+        "failedStartup": "rejected",
+        "results": [
+          {
+            "name": "rotation-fetch-tile",
+            "sha256": "13aa5efdfb2e263006bda607d628f0635ee8de6fbd344c38692919cffa3277e8",
+            "fields": 8,
+            "pixels": 2293760,
+            "geometry": [
+              "320x224"
+            ],
+            "backends": {
+              "webgpu": 8
+            },
+            "fullDeviceHash": true,
+            "chunks": 8,
+            "bytes": 2416821,
+            "peakPendingFrames": 2,
+            "peakPendingBytes": 1067355
+          },
+          {
+            "name": "rotation-fetch-rbg1",
+            "sha256": "603d4ce761126c986a78667c4d0d748970bc7caabdc277e1c988b86586319a83",
+            "fields": 8,
+            "pixels": 2293760,
+            "geometry": [
+              "320x224"
+            ],
+            "backends": {
+              "webgpu": 8
+            },
+            "fullDeviceHash": true,
+            "chunks": 8,
+            "bytes": 2416821,
+            "peakPendingFrames": 2,
+            "peakPendingBytes": 1067355
+          },
+          {
+            "name": "sprite-rotation16",
+            "sha256": "42b70aab51b17a30da8e94dcafa016465f9e40362b13e6c5b344c0ee1af8bedf",
+            "fields": 8,
+            "pixels": 2293760,
+            "geometry": [
+              "320x224"
+            ],
+            "backends": {
+              "webgpu": 8
+            },
+            "fullDeviceHash": true,
+            "chunks": 8,
+            "bytes": 1368507,
+            "peakPendingFrames": 2,
+            "peakPendingBytes": 1067502
+          },
+          {
+            "name": "sprite-interlace",
+            "sha256": "121538eac13c0fa55c347ae08f4b963fea80bc072260df3ed5a9f77e5eb98bb1",
+            "fields": 12,
+            "pixels": 6881280,
+            "geometry": [
+              "320x448"
+            ],
+            "backends": {
+              "webgpu": 12
+            },
+            "fullDeviceHash": true,
+            "chunks": 12,
+            "bytes": 2440741,
+            "peakPendingFrames": 2,
+            "peakPendingBytes": 1066689
+          },
+          {
+            "name": "gradation",
+            "sha256": "fc288888e800f4694aff81cea89849233ef5d05efc1a6c2f6fedfb4d148cc370",
+            "fields": 6,
+            "pixels": 1720320,
+            "geometry": [
+              "320x224"
+            ],
+            "backends": {
+              "webgpu": 6
+            },
+            "fullDeviceHash": true,
+            "chunks": 6,
+            "bytes": 1879903,
+            "peakPendingFrames": 2,
+            "peakPendingBytes": 1067374
+          },
+          {
+            "name": "line-color",
+            "sha256": "b07904d8aa51659930acad1adb2ddf04fbca458142d5b8243d2a252c5a6d4d2f",
+            "fields": 6,
+            "pixels": 1720320,
+            "geometry": [
+              "320x224"
+            ],
+            "backends": {
+              "webgpu": 6
+            },
+            "fullDeviceHash": true,
+            "chunks": 6,
+            "bytes": 1880659,
+            "peakPendingFrames": 2,
+            "peakPendingBytes": 1067752
+          },
+          {
+            "name": "sprite-effects",
+            "sha256": "03a2097f452fc025520014e45c0726a7fd632058d33e70e4ac1cb9e204c7a93d",
+            "fields": 6,
+            "pixels": 1720320,
+            "geometry": [
+              "320x224"
+            ],
+            "backends": {
+              "webgpu": 6
+            },
+            "fullDeviceHash": true,
+            "chunks": 6,
+            "bytes": 1355347,
+            "peakPendingFrames": 2,
+            "peakPendingBytes": 1067248
+          },
+          {
+            "name": "effects",
+            "sha256": "ff8f8930d4bda36386d7e93eeaf95ba333bab56ebf8f981f3f1394df19982a58",
+            "fields": 6,
+            "pixels": 1720320,
+            "geometry": [
+              "320x224"
+            ],
+            "backends": {
+              "webgpu": 6
+            },
+            "fullDeviceHash": true,
+            "chunks": 6,
+            "bytes": 1902135,
+            "peakPendingFrames": 2,
+            "peakPendingBytes": 1078490
+          },
+          {
+            "name": "rotation-hi-coefficient",
+            "sha256": "1a5708b27fd067729881d0d1279349592c0657cdef60b6be84ab7112e3ed1ea5",
+            "fields": 18,
+            "pixels": 7454720,
+            "geometry": [
+              "320x224",
+              "640x224"
+            ],
+            "backends": {
+              "webgpu": 18
+            },
+            "fullDeviceHash": true,
+            "chunks": 22,
+            "bytes": 5227025,
+            "peakPendingFrames": 2,
+            "peakPendingBytes": 1066609
+          }
+        ]
+      },
+      "unavailable": {
+        "browser": "158.0.8127.89",
+        "cross_origin_isolated": false,
+        "contract": "original RBG/VDP1/interlace guests, two cold boots, full CPU/device/PCM and every-field bytes; bounded two-field transport",
+        "sha256": {
+          "/pkg/saturn_rust.js": "84f2fd238526c1ac2e76339d858a74cf83d0f4cc315ee7db934719cf57946f94",
+          "/pkg/saturn_rust_bg.wasm": "cbb4555da0374a9f55606984701b06bccd006a472a564d39cc1af877e850fcac",
+          "/reference/saturn_rust.js": "e5185e11512c949655a33d2c18012023ab4aa1dcc2a3354dd50e918723ec0f17",
+          "/reference/saturn_rust_bg.wasm": "b31c9a49d7e0b2529ad8ecee54ac29658ee59eda3d5a7f57021281feb44185f7",
+          "/video-worker.js": "1e9bf5538b5ecc2f4354efc2e8627b5da0118e49b3ddf020f4c7618722b49806",
+          "/video-render-client.js": "5d4309424f24466d567eccb8b6cfd7659efd64089b4d39fd24640a034d1b5c4f",
+          "/vdp2-gpu-colors.js": "fb4cb197751ccf544513076c027edc4a68acedd91be28d0627405ad77ccb4ed2"
+        },
+        "mode": "unavailable",
+        "shaderVectors": null,
+        "badOrder": "Video chunk order changed",
+        "failedStartup": "rejected",
+        "results": [
+          {
+            "name": "rotation-fetch-tile",
+            "sha256": "13aa5efdfb2e263006bda607d628f0635ee8de6fbd344c38692919cffa3277e8",
+            "fields": 8,
+            "pixels": 2293760,
+            "geometry": [
+              "320x224"
+            ],
+            "backends": {
+              "unavailable": 8
+            },
+            "fullDeviceHash": true,
+            "chunks": 8,
+            "bytes": 2416821,
+            "peakPendingFrames": 2,
+            "peakPendingBytes": 1067355
+          },
+          {
+            "name": "rotation-fetch-rbg1",
+            "sha256": "603d4ce761126c986a78667c4d0d748970bc7caabdc277e1c988b86586319a83",
+            "fields": 8,
+            "pixels": 2293760,
+            "geometry": [
+              "320x224"
+            ],
+            "backends": {
+              "unavailable": 8
+            },
+            "fullDeviceHash": true,
+            "chunks": 8,
+            "bytes": 2416821,
+            "peakPendingFrames": 2,
+            "peakPendingBytes": 1067355
+          },
+          {
+            "name": "sprite-rotation16",
+            "sha256": "42b70aab51b17a30da8e94dcafa016465f9e40362b13e6c5b344c0ee1af8bedf",
+            "fields": 8,
+            "pixels": 2293760,
+            "geometry": [
+              "320x224"
+            ],
+            "backends": {
+              "unavailable": 8
+            },
+            "fullDeviceHash": true,
+            "chunks": 8,
+            "bytes": 1368507,
+            "peakPendingFrames": 2,
+            "peakPendingBytes": 1067502
+          },
+          {
+            "name": "sprite-interlace",
+            "sha256": "121538eac13c0fa55c347ae08f4b963fea80bc072260df3ed5a9f77e5eb98bb1",
+            "fields": 12,
+            "pixels": 6881280,
+            "geometry": [
+              "320x448"
+            ],
+            "backends": {
+              "unavailable": 12
+            },
+            "fullDeviceHash": true,
+            "chunks": 12,
+            "bytes": 2440741,
+            "peakPendingFrames": 2,
+            "peakPendingBytes": 1066689
+          },
+          {
+            "name": "gradation",
+            "sha256": "fc288888e800f4694aff81cea89849233ef5d05efc1a6c2f6fedfb4d148cc370",
+            "fields": 6,
+            "pixels": 1720320,
+            "geometry": [
+              "320x224"
+            ],
+            "backends": {
+              "unavailable": 6
+            },
+            "fullDeviceHash": true,
+            "chunks": 6,
+            "bytes": 1879903,
+            "peakPendingFrames": 2,
+            "peakPendingBytes": 1067374
+          },
+          {
+            "name": "line-color",
+            "sha256": "b07904d8aa51659930acad1adb2ddf04fbca458142d5b8243d2a252c5a6d4d2f",
+            "fields": 6,
+            "pixels": 1720320,
+            "geometry": [
+              "320x224"
+            ],
+            "backends": {
+              "unavailable": 6
+            },
+            "fullDeviceHash": true,
+            "chunks": 6,
+            "bytes": 1880659,
+            "peakPendingFrames": 2,
+            "peakPendingBytes": 1067752
+          },
+          {
+            "name": "sprite-effects",
+            "sha256": "03a2097f452fc025520014e45c0726a7fd632058d33e70e4ac1cb9e204c7a93d",
+            "fields": 6,
+            "pixels": 1720320,
+            "geometry": [
+              "320x224"
+            ],
+            "backends": {
+              "unavailable": 6
+            },
+            "fullDeviceHash": true,
+            "chunks": 6,
+            "bytes": 1355347,
+            "peakPendingFrames": 2,
+            "peakPendingBytes": 1067248
+          },
+          {
+            "name": "effects",
+            "sha256": "ff8f8930d4bda36386d7e93eeaf95ba333bab56ebf8f981f3f1394df19982a58",
+            "fields": 6,
+            "pixels": 1720320,
+            "geometry": [
+              "320x224"
+            ],
+            "backends": {
+              "unavailable": 6
+            },
+            "fullDeviceHash": true,
+            "chunks": 6,
+            "bytes": 1902135,
+            "peakPendingFrames": 2,
+            "peakPendingBytes": 1078490
+          },
+          {
+            "name": "rotation-hi-coefficient",
+            "sha256": "1a5708b27fd067729881d0d1279349592c0657cdef60b6be84ab7112e3ed1ea5",
+            "fields": 18,
+            "pixels": 7454720,
+            "geometry": [
+              "320x224",
+              "640x224"
+            ],
+            "backends": {
+              "unavailable": 18
+            },
+            "fullDeviceHash": true,
+            "chunks": 22,
+            "bytes": 5227025,
+            "peakPendingFrames": 2,
+            "peakPendingBytes": 1066609
+          }
+        ]
+      },
+      "loss": {
+        "browser": "158.0.8127.89",
+        "cross_origin_isolated": false,
+        "contract": "original RBG/VDP1/interlace guests, two cold boots, full CPU/device/PCM and every-field bytes; bounded two-field transport",
+        "sha256": {
+          "/pkg/saturn_rust.js": "84f2fd238526c1ac2e76339d858a74cf83d0f4cc315ee7db934719cf57946f94",
+          "/pkg/saturn_rust_bg.wasm": "cbb4555da0374a9f55606984701b06bccd006a472a564d39cc1af877e850fcac",
+          "/reference/saturn_rust.js": "e5185e11512c949655a33d2c18012023ab4aa1dcc2a3354dd50e918723ec0f17",
+          "/reference/saturn_rust_bg.wasm": "b31c9a49d7e0b2529ad8ecee54ac29658ee59eda3d5a7f57021281feb44185f7",
+          "/video-worker.js": "1e9bf5538b5ecc2f4354efc2e8627b5da0118e49b3ddf020f4c7618722b49806",
+          "/video-render-client.js": "5d4309424f24466d567eccb8b6cfd7659efd64089b4d39fd24640a034d1b5c4f",
+          "/vdp2-gpu-colors.js": "fb4cb197751ccf544513076c027edc4a68acedd91be28d0627405ad77ccb4ed2"
+        },
+        "mode": "lose",
+        "shaderVectors": null,
+        "badOrder": "Video chunk order changed",
+        "failedStartup": "rejected",
+        "results": [
+          {
+            "name": "rotation-fetch-tile",
+            "sha256": "13aa5efdfb2e263006bda607d628f0635ee8de6fbd344c38692919cffa3277e8",
+            "fields": 8,
+            "pixels": 2293760,
+            "geometry": [
+              "320x224"
+            ],
+            "backends": {
+              "webgpu": 1,
+              "dispatch failure": 7
+            },
+            "fullDeviceHash": true,
+            "chunks": 8,
+            "bytes": 2416821,
+            "peakPendingFrames": 2,
+            "peakPendingBytes": 1067355
+          },
+          {
+            "name": "rotation-fetch-rbg1",
+            "sha256": "603d4ce761126c986a78667c4d0d748970bc7caabdc277e1c988b86586319a83",
+            "fields": 8,
+            "pixels": 2293760,
+            "geometry": [
+              "320x224"
+            ],
+            "backends": {
+              "webgpu": 1,
+              "dispatch failure": 7
+            },
+            "fullDeviceHash": true,
+            "chunks": 8,
+            "bytes": 2416821,
+            "peakPendingFrames": 2,
+            "peakPendingBytes": 1067355
+          },
+          {
+            "name": "sprite-rotation16",
+            "sha256": "42b70aab51b17a30da8e94dcafa016465f9e40362b13e6c5b344c0ee1af8bedf",
+            "fields": 8,
+            "pixels": 2293760,
+            "geometry": [
+              "320x224"
+            ],
+            "backends": {
+              "webgpu": 1,
+              "dispatch failure": 7
+            },
+            "fullDeviceHash": true,
+            "chunks": 8,
+            "bytes": 1368507,
+            "peakPendingFrames": 2,
+            "peakPendingBytes": 1067502
+          },
+          {
+            "name": "sprite-interlace",
+            "sha256": "121538eac13c0fa55c347ae08f4b963fea80bc072260df3ed5a9f77e5eb98bb1",
+            "fields": 12,
+            "pixels": 6881280,
+            "geometry": [
+              "320x448"
+            ],
+            "backends": {
+              "webgpu": 1,
+              "dispatch failure": 11
+            },
+            "fullDeviceHash": true,
+            "chunks": 12,
+            "bytes": 2440741,
+            "peakPendingFrames": 2,
+            "peakPendingBytes": 1066689
+          },
+          {
+            "name": "gradation",
+            "sha256": "fc288888e800f4694aff81cea89849233ef5d05efc1a6c2f6fedfb4d148cc370",
+            "fields": 6,
+            "pixels": 1720320,
+            "geometry": [
+              "320x224"
+            ],
+            "backends": {
+              "webgpu": 1,
+              "dispatch failure": 5
+            },
+            "fullDeviceHash": true,
+            "chunks": 6,
+            "bytes": 1879903,
+            "peakPendingFrames": 2,
+            "peakPendingBytes": 1067374
+          },
+          {
+            "name": "line-color",
+            "sha256": "b07904d8aa51659930acad1adb2ddf04fbca458142d5b8243d2a252c5a6d4d2f",
+            "fields": 6,
+            "pixels": 1720320,
+            "geometry": [
+              "320x224"
+            ],
+            "backends": {
+              "webgpu": 1,
+              "dispatch failure": 5
+            },
+            "fullDeviceHash": true,
+            "chunks": 6,
+            "bytes": 1880659,
+            "peakPendingFrames": 2,
+            "peakPendingBytes": 1067752
+          },
+          {
+            "name": "sprite-effects",
+            "sha256": "03a2097f452fc025520014e45c0726a7fd632058d33e70e4ac1cb9e204c7a93d",
+            "fields": 6,
+            "pixels": 1720320,
+            "geometry": [
+              "320x224"
+            ],
+            "backends": {
+              "webgpu": 1,
+              "dispatch failure": 5
+            },
+            "fullDeviceHash": true,
+            "chunks": 6,
+            "bytes": 1355347,
+            "peakPendingFrames": 2,
+            "peakPendingBytes": 1067248
+          },
+          {
+            "name": "effects",
+            "sha256": "ff8f8930d4bda36386d7e93eeaf95ba333bab56ebf8f981f3f1394df19982a58",
+            "fields": 6,
+            "pixels": 1720320,
+            "geometry": [
+              "320x224"
+            ],
+            "backends": {
+              "webgpu": 1,
+              "dispatch failure": 5
+            },
+            "fullDeviceHash": true,
+            "chunks": 6,
+            "bytes": 1902135,
+            "peakPendingFrames": 2,
+            "peakPendingBytes": 1078490
+          },
+          {
+            "name": "rotation-hi-coefficient",
+            "sha256": "1a5708b27fd067729881d0d1279349592c0657cdef60b6be84ab7112e3ed1ea5",
+            "fields": 18,
+            "pixels": 7454720,
+            "geometry": [
+              "320x224",
+              "640x224"
+            ],
+            "backends": {
+              "webgpu": 1,
+              "dispatch failure": 17
+            },
+            "fullDeviceHash": true,
+            "chunks": 22,
+            "bytes": 5227025,
+            "peakPendingFrames": 2,
+            "peakPendingBytes": 1066609
+          }
+        ]
+      }
+    }
+  },
+  "candidateAudioAndPacing": {
+    "command": "node --test scripts/playback-audio.test.mjs scripts/playback-pacing.test.mjs",
+    "passed": 13,
+    "failed": 0,
+    "playbackClientSHA256": "335078e06247dddfbef67b04c5ce0cc1133a2edd966f7c694100e071d29bddb2"
+  },
+  "finalColorCpuProfile": {
+    "patchSHA256": "2ec78366baf873cf5c8b11f15c929544635e039d0f8ec9c1fa38f78846e728d3",
+    "timing": "relaxed",
+    "input": "neutral",
+    "warmupFields": 180,
+    "windowSeconds": 6,
+    "order": [
+      "baseline",
+      "profile",
+      "profile",
+      "baseline",
+      "baseline",
+      "profile"
+    ],
+    "assets": {
+      "baseline": {
+        "saturn_rust.js": "95bd08ef2216619a813120b6092fa255e00abd34afcc1ddd1fb2019f6f63bffd",
+        "saturn_rust_bg.wasm": "12a0e04f41626bf63788fa86490271fe3c02b1b27743bbc892f71b98cde168e1",
+        "saturn_rust_compatible_bg.wasm": "408e6eab7dab296d69bd927e67e05955f7217e552dd7e3d838e99d5793a29ee4"
+      },
+      "profile": {
+        "saturn_rust.js": "95bd08ef2216619a813120b6092fa255e00abd34afcc1ddd1fb2019f6f63bffd",
+        "saturn_rust_bg.wasm": "a5ad31bb30b98d86775fa184d7ab372f943bca4b75900f1af6755d66293e5072",
+        "saturn_rust_compatible_bg.wasm": "04f37e1bf3f16ce608e732599ca02c57af5087e3a1ac046215d1ed7d70181849"
+      }
+    },
+    "workloads": {
+      "hardware-lab": [
+        {
+          "pair": 1,
+          "variant": "baseline",
+          "fields": 360,
+          "elapsedMs": 6000.900000095367,
+          "replayP50Ms": 1.7999999523162842,
+          "samples": 47103,
+          "activeSamples": 5083
+        },
+        {
+          "pair": 1,
+          "variant": "profile",
+          "fields": 361,
+          "elapsedMs": 6002.299999952316,
+          "replayP50Ms": 2.200000047683716,
+          "samples": 47103,
+          "activeSamples": 6200,
+          "compositionSamples": 5606,
+          "compositionSampleUs": 679862,
+          "finalColorSamples": 343,
+          "finalColorSampleUs": 42751,
+          "finalColorSampleMsPerField": 0.11842382271468144
+        },
+        {
+          "pair": 2,
+          "variant": "profile",
+          "fields": 360,
+          "elapsedMs": 6003.299999952316,
+          "replayP50Ms": 2.200000047683716,
+          "samples": 47103,
+          "activeSamples": 6213,
+          "compositionSamples": 5612,
+          "compositionSampleUs": 677645,
+          "finalColorSamples": 354,
+          "finalColorSampleUs": 41661,
+          "finalColorSampleMsPerField": 0.115725
+        },
+        {
+          "pair": 2,
+          "variant": "baseline",
+          "fields": 360,
+          "elapsedMs": 6000.800000190735,
+          "replayP50Ms": 1.8000001907348633,
+          "samples": 47003,
+          "activeSamples": 5127
+        },
+        {
+          "pair": 3,
+          "variant": "baseline",
+          "fields": 360,
+          "elapsedMs": 6000.800000190735,
+          "replayP50Ms": 1.7999999523162842,
+          "samples": 47104,
+          "activeSamples": 5139
+        },
+        {
+          "pair": 3,
+          "variant": "profile",
+          "fields": 360,
+          "elapsedMs": 6000.400000095367,
+          "replayP50Ms": 2.200000047683716,
+          "samples": 47106,
+          "activeSamples": 6222,
+          "compositionSamples": 5678,
+          "compositionSampleUs": 685958,
+          "finalColorSamples": 329,
+          "finalColorSampleUs": 40449,
+          "finalColorSampleMsPerField": 0.11235833333333334
+        }
+      ],
+      "prism-courier": [
+        {
+          "pair": 1,
+          "variant": "baseline",
+          "fields": 360,
+          "elapsedMs": 6001.400000095367,
+          "replayP50Ms": 3.5999999046325684,
+          "samples": 47104,
+          "activeSamples": 9902
+        },
+        {
+          "pair": 1,
+          "variant": "profile",
+          "fields": 360,
+          "elapsedMs": 6001.700000047684,
+          "replayP50Ms": 4,
+          "samples": 47032,
+          "activeSamples": 11097,
+          "compositionSamples": 9590,
+          "compositionSampleUs": 1207642,
+          "finalColorSamples": 364,
+          "finalColorSampleUs": 44865,
+          "finalColorSampleMsPerField": 0.124625
+        },
+        {
+          "pair": 2,
+          "variant": "profile",
+          "fields": 360,
+          "elapsedMs": 6000.5,
+          "replayP50Ms": 4,
+          "samples": 47102,
+          "activeSamples": 11086,
+          "compositionSamples": 9626,
+          "compositionSampleUs": 1213350,
+          "finalColorSamples": 349,
+          "finalColorSampleUs": 44488,
+          "finalColorSampleMsPerField": 0.12357777777777777
+        },
+        {
+          "pair": 2,
+          "variant": "baseline",
+          "fields": 360,
+          "elapsedMs": 6000.199999809265,
+          "replayP50Ms": 3.5,
+          "samples": 47003,
+          "activeSamples": 9705
+        },
+        {
+          "pair": 3,
+          "variant": "baseline",
+          "fields": 360,
+          "elapsedMs": 6002.5,
+          "replayP50Ms": 3.5,
+          "samples": 47003,
+          "activeSamples": 9723
+        },
+        {
+          "pair": 3,
+          "variant": "profile",
+          "fields": 360,
+          "elapsedMs": 6000.399999856949,
+          "replayP50Ms": 4,
+          "samples": 47005,
+          "activeSamples": 11101,
+          "compositionSamples": 9542,
+          "compositionSampleUs": 1204612,
+          "finalColorSamples": 368,
+          "finalColorSampleUs": 46891,
+          "finalColorSampleMsPerField": 0.13025277777777777
+        }
+      ]
+    }
+  },
+  "correctedProductionPlayer": {
+    "guest": "prism-courier",
+    "browser": "158.0.8127.89",
+    "timing": "relaxed",
+    "warmupFields": 180,
+    "fields": 180,
+    "elapsedMs": 3003.7000000476837,
+    "gpuFields": 180,
+    "adapter": {
+      "vendor": "apple",
+      "architecture": "metal-3"
+    },
+    "audioFrames": 131072,
     "audioUnderflows": 0,
     "audioDrops": 0
   }

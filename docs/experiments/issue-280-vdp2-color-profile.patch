@@ -1,0 +1,167 @@
+diff --git a/scripts/profile-vdp2-color-samples.py b/scripts/profile-vdp2-color-samples.py
+new file mode 100644
+index 0000000..e6c6d2a
+--- /dev/null
++++ b/scripts/profile-vdp2-color-samples.py
+@@ -0,0 +1,77 @@
++"""Summarize Video Worker V8 samples from one benchmark-player window."""
++
++import argparse
++from collections import defaultdict
++from functools import cache
++import json
++from pathlib import Path
++
++
++def summarize(trace_path, benchmark_path):
++    trace = json.loads(trace_path.read_bytes())
++    benchmark = json.loads(benchmark_path.read_bytes())
++    window, = benchmark["windows"]
++    profiles = defaultdict(list)
++    for event in trace["traceEvents"]:
++        if event["name"] == "ProfileChunk":
++            data = event["args"]["data"]
++            if "cpuProfile" in data:
++                profiles[event["pid"], event["id"]].append(data)
++
++    def is_video_worker(chunks):
++        return any(
++            node["callFrame"].get("url", "").endswith("/video-worker.js")
++            for chunk in chunks
++            for node in chunk["cpuProfile"].get("nodes", [])
++        )
++
++    chunks, = (profile for profile in profiles.values() if is_video_worker(profile))
++    nodes = {
++        node["id"]: node
++        for chunk in chunks
++        for node in chunk["cpuProfile"].get("nodes", [])
++    }
++
++    @cache
++    def stack_contains(node_id, function):
++        node = nodes[node_id]
++        return function in node["callFrame"]["functionName"] or (
++            "parent" in node and stack_contains(node["parent"], function)
++        )
++
++    samples = active = composition = final_color = composition_us = final_color_us = 0
++    idle = {"(idle)", "(program)", "(garbage collector)"}
++    for chunk in chunks:
++        ids = chunk["cpuProfile"].get("samples", [])
++        for node_id, delta_us in zip(ids, chunk.get("timeDeltas", []), strict=True):
++            samples += 1
++            if nodes[node_id]["callFrame"]["functionName"] in idle:
++                continue
++            active += 1
++            if stack_contains(node_id, "::render_region_into"):
++                composition += 1
++                composition_us += delta_us
++            if stack_contains(node_id, "::profile_final_dot_color"):
++                final_color += 1
++                final_color_us += delta_us
++
++    return {
++        "fields": window["fields"],
++        "elapsedMs": window["elapsed"],
++        "replayP50Ms": window["renderer"]["replayMs"]["p50"],
++        "samples": samples,
++        "activeSamples": active,
++        "compositionSamples": composition,
++        "compositionSampleUs": composition_us,
++        "finalColorSamples": final_color,
++        "finalColorSampleUs": final_color_us,
++        "finalColorSampleMsPerField": final_color_us / (1000 * window["fields"]),
++    }
++
++
++if __name__ == "__main__":
++    parser = argparse.ArgumentParser(description=__doc__)
++    parser.add_argument("trace", type=Path)
++    parser.add_argument("benchmark", type=Path)
++    args = parser.parse_args()
++    print(json.dumps(summarize(args.trace, args.benchmark), indent=2))
+diff --git a/src/vdp2.rs b/src/vdp2.rs
+index e0013dd..886dd07 100644
+--- a/src/vdp2.rs
++++ b/src/vdp2.rs
+@@ -1148 +1147,0 @@ impl Vdp2 {
+-                let mut rgb = top.rgb;
+@@ -1175,22 +1174,4 @@ impl Vdp2 {
+-                if top.calculate && !self.window(self.word(0xD6) >> 8, x, y, sprite_window) {
+-                    if gradation.is_none() && self.word(0xEC) & 0x400 != 0 {
+-                        second.rgb = self.extended_color(second, third, fourth, inserted);
+-                    }
+-                    // §12.1: CCRTMD chooses the ratio of the second image;
+-                    // calculation enable always belongs to the top image.
+-                    let ratio = if self.word(0xEC) & 0x200 != 0 {
+-                        second.ratio
+-                    } else {
+-                        top.ratio
+-                    };
+-                    for (ch, value) in rgb.iter_mut().enumerate() {
+-                        *value = if self.word(0xEC) & 0x100 != 0 {
+-                            u16::from(*value)
+-                                .saturating_add(u16::from(second.rgb[ch]))
+-                                .min(255) as u8
+-                        } else {
+-                            ((u16::from(*value) * (31 - ratio)
+-                                + u16::from(second.rgb[ch]) * (ratio + 1))
+-                                >> 5) as u8
+-                        };
+-                    }
++                let calculate =
++                    top.calculate && !self.window(self.word(0xD6) >> 8, x, y, sprite_window);
++                if calculate && gradation.is_none() && self.word(0xEC) & 0x400 != 0 {
++                    second.rgb = self.extended_color(second, third, fourth, inserted);
+@@ -1198,5 +1179 @@ impl Vdp2 {
+-                let p = &mut pixels[((y - first) * width + x - columns.start) * 4..][..4];
+-                // ST-058 §13.1: offset follows color calculation and uses
+-                // the top screen's enable/select, never the lower screen's.
+-                rgb = self.offset(rgb, top.id);
+-                if (sprite.shade_sprite && top.id == 6)
++                let shade = (sprite.shade_sprite && top.id == 6)
+@@ -1204,4 +1181,3 @@ impl Vdp2 {
+-                        && self.word(0xE2) & (1 << top.id) != 0)
+-                {
+-                    rgb = rgb.map(|v| v >> 1);
+-                }
++                        && self.word(0xE2) & (1 << top.id) != 0);
++                let rgb = self.profile_final_dot_color(top, second, calculate, shade);
++                let p = &mut pixels[((y - first) * width + x - columns.start) * 4..][..4];
+@@ -1214,0 +1191,35 @@ impl Vdp2 {
++    // A separate Wasm stack frame lets sampling attribute only this stage.
++    #[inline(never)]
++    fn profile_final_dot_color(
++        &self,
++        top: Layer,
++        second: Layer,
++        calculate: bool,
++        shade: bool,
++    ) -> [u8; 3] {
++        let mut rgb = top.rgb;
++        if calculate {
++            // §12.1: CCRTMD chooses the ratio of the second image;
++            // calculation enable always belongs to the top image.
++            let control = self.word(0xEC);
++            let ratio = if control & 0x200 != 0 {
++                second.ratio
++            } else {
++                top.ratio
++            };
++            for (ch, value) in rgb.iter_mut().enumerate() {
++                *value = if control & 0x100 != 0 {
++                    u16::from(*value)
++                        .saturating_add(u16::from(second.rgb[ch]))
++                        .min(255) as u8
++                } else {
++                    ((u16::from(*value) * (31 - ratio) + u16::from(second.rgb[ch]) * (ratio + 1))
++                        >> 5) as u8
++                };
++            }
++        }
++        // ST-058 §13.1: offset follows calculation and uses the top screen.
++        rgb = self.offset(rgb, top.id);
++        if shade { rgb.map(|v| v >> 1) } else { rgb }
++    }
++

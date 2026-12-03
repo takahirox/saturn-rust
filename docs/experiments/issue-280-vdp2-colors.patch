@@ -288,10 +288,10 @@ index 0000000..fed0056
 +  await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
 +}
 diff --git a/scripts/verify-video-worker.mjs b/scripts/verify-video-worker.mjs
-index 6bcbaef..846a34d 100644
+index 6bcbaef..5ac42f9 100644
 --- a/scripts/verify-video-worker.mjs
 +++ b/scripts/verify-video-worker.mjs
-@@ -12 +12,9 @@ import { chromium } from "playwright";
+@@ -12 +12,10 @@ import { chromium } from "playwright";
 -const { values } = parseArgs({ options: { pkg: { type: "string", default: "web/pkg" } } });
 +const { values } = parseArgs({ options: {
 +  web: { type: "string", default: "web" },
@@ -301,18 +301,19 @@ index 6bcbaef..846a34d 100644
 +} });
 +const mode = values["gpu-colors"];
 +assert(mode === undefined || ["on", "unavailable", "lose", "timestamps"].includes(mode));
++if (mode) assert(values["reference-pkg"], "GPU modes require a software reference package");
 +const pkg = values.pkg ?? resolve(values.web, "pkg");
-@@ -15,3 +23,6 @@ for (const [url, file] of [
+@@ -15,3 +24,6 @@ for (const [url, file] of [
 -  ["/pkg/saturn_rust.js", resolve(values.pkg, "saturn_rust.js")],
 -  ["/pkg/saturn_rust_bg.wasm", resolve(values.pkg, "saturn_rust_bg.wasm")],
 -  ...["video-worker.js", "video-render-client.js"].map(name => ["/" + name, resolve("web", name)]),
 +  ["/pkg/saturn_rust.js", resolve(pkg, "saturn_rust.js")],
 +  ["/pkg/saturn_rust_bg.wasm", resolve(pkg, "saturn_rust_bg.wasm")],
-+  ...((values["reference-pkg"] ? ["saturn_rust.js", "saturn_rust_bg.wasm", "saturn_rust_compatible_bg.wasm"] : [])
++  ...((values["reference-pkg"] ? ["saturn_rust.js", "saturn_rust_bg.wasm"] : [])
 +    .map(name => ["/reference/" + name, resolve(values["reference-pkg"], name)])),
 +  ...["video-worker.js", "video-render-client.js", ...(mode ? ["vdp2-gpu-colors.js"] : [])]
 +    .map(name => ["/" + name, resolve(values.web, name)]),
-@@ -24,2 +35,5 @@ const fixtures = [];
+@@ -24,2 +36,5 @@ const fixtures = [];
 -for (const [name, marker] of [["rotation-fetch-tile", 0x0600DC0C], ["rotation-fetch-rbg1", 0x0600DC0C],
 -  ["sprite-rotation16", 0x0600DE18], ["sprite-interlace", 0x0600DF34]]) {
 +const guests = [["rotation-fetch-tile", 0x0600DC0C], ["rotation-fetch-rbg1", 0x0600DC0C],
@@ -320,53 +321,58 @@ index 6bcbaef..846a34d 100644
 +if (mode) guests.push(["gradation", 0x0600A400], ["line-color", 0x0600A200],
 +  ["sprite-effects", 0x0600B000], ["effects", 0x0600A000], ["rotation-hi-coefficient", 0x0600DE1C]);
 +for (const [name, marker] of guests) {
-@@ -32 +46 @@ for (const [name, marker] of [["rotation-fetch-tile", 0x0600DC0C], ["rotation-fe
+@@ -32 +47 @@ for (const [name, marker] of [["rotation-fetch-tile", 0x0600DC0C], ["rotation-fe
 -  fixtures.push({ name, marker, rom: [...bytes] });
 +  fixtures.push({ name, marker, rom: bytes.toString("base64"), sha256: createHash("sha256").update(bytes).digest("hex") });
-@@ -46 +60 @@ try {
+@@ -46 +61 @@ try {
 -  browser = await chromium.launch({ headless: true, channel: process.env.BROWSER_CHANNEL });
 +  browser = await chromium.launch({ headless: true, channel: process.env.BROWSER_CHANNEL, args: mode ? ["--enable-gpu"] : [] });
-@@ -50,2 +64,2 @@ try {
+@@ -50,2 +65,2 @@ try {
 -  await page.goto(origin + "/");
 -  const result = await page.evaluate(async fixtures => {
 +  await page.goto(origin + "/" + (mode ? `?gpu-colors=${mode}` : ""));
 +  const result = await page.evaluate(async ({ fixtures, frozenReference }) => {
-@@ -54,0 +69,6 @@ try {
+@@ -54,0 +70,6 @@ try {
 +    let SoftwareEmulator = Emulator;
 +    if (frozenReference) {
 +      const { default: initReference, Emulator: Reference } = await import("./reference/saturn_rust.js");
 +      await initReference();
 +      SoftwareEmulator = Reference;
 +    }
-@@ -60,2 +80,2 @@ try {
+@@ -55,0 +77,4 @@ try {
++    if (typeof SoftwareEmulator.prototype.loop_state_hashes !== "function" ||
++        typeof Emulator.prototype.loop_state_hashes !== "function") {
++      throw new Error("Build both Wasm packages with --features kernel-experiment to verify full device state");
++    }
+@@ -60,2 +85,2 @@ try {
 -    for (const { name, marker, rom } of fixtures) {
 -      const reference = new Emulator(), producer = new Emulator(), client = new VideoRenderClient();
 +    for (const { name, marker, rom, sha256 } of fixtures) {
 +      const reference = new SoftwareEmulator(), producer = new Emulator(), client = new VideoRenderClient();
-@@ -62,0 +83 @@ try {
+@@ -62,0 +88 @@ try {
 +      const backends = {}, geometry = new Set();
-@@ -67 +88,2 @@ try {
+@@ -67 +93,2 @@ try {
 -          reference.reset_bios(Uint8Array.from(rom)); producer.reset_bios(Uint8Array.from(rom));
 +          reference.reset_bios(Uint8Array.fromBase64(rom)); producer.reset_bios(Uint8Array.fromBase64(rom));
 +          reference.set_fast_mode(false); producer.set_fast_mode(false);
-@@ -74,0 +97,3 @@ try {
+@@ -74,0 +102,3 @@ try {
 +            geometry.add(`${receipt.width}x${receipt.height}`);
 +            const backend = receipt.colors?.reason ?? receipt.colors?.backend ?? "unconfigured";
 +            backends[backend] = (backends[backend] ?? 0) + 1;
-@@ -79 +104,3 @@ try {
+@@ -79 +109,3 @@ try {
 -            same([...reference.loop_state_hashes()], [...producer.loop_state_hashes()], "Full device state changed");
-+            if (reference.loop_state_hashes && producer.loop_state_hashes) {
-+              same([...reference.loop_state_hashes()], [...producer.loop_state_hashes()], "Full device state changed");
-+            }
-@@ -96 +123,3 @@ try {
++            const referenceHashes = reference.loop_state_hashes(), producerHashes = producer.loop_state_hashes();
++            if (referenceHashes.length !== 22 || producerHashes.length !== 22) throw new Error("Full device hash coverage missing");
++            same(referenceHashes, producerHashes, "Full device state changed");
+@@ -96 +128,3 @@ try {
 -        results.push({ name, fields, pixels, chunks: client.chunkSequence, bytes: client.postedBytes,
 +        results.push({ name, sha256, fields, pixels, geometry:[...geometry], backends,
-+          fullDeviceHash:Boolean(reference.loop_state_hashes && producer.loop_state_hashes),
++          fullDeviceHash: true,
 +          chunks: client.chunkSequence, bytes: client.postedBytes,
-@@ -101 +130 @@ try {
+@@ -101 +135 @@ try {
 -  }, fixtures);
 +  }, { fixtures, frozenReference: Boolean(values["reference-pkg"]) });
-@@ -102,0 +132,46 @@ try {
+@@ -102,0 +137,46 @@ try {
 +  for (const fixture of result) {
 +    if (mode === "on" || mode === "timestamps") {
 +      assert.equal(fixture.backends.webgpu, fixture.fields, fixture.name);
@@ -413,9 +419,9 @@ index 6bcbaef..846a34d 100644
 +      return { count: expected.length / 4, colors };
 +    } finally { gpu.close(); }
 +  }) : null;
-@@ -134 +209 @@ try {
+@@ -134 +214 @@ try {
 -    contract: "original RBG/VDP1/interlace guests, two cold boots, full CPU/device/PCM and every-frame bytes; bounded two-field transport", sha256, badOrder, failedStartup, results: result }, null, 2));
-+    contract: "original RBG/VDP1/interlace guests, two cold boots, CPU/PCM and every-field bytes; bounded two-field transport", sha256, mode, shaderVectors, badOrder, failedStartup, results: result }, null, 2));
++    contract: "original RBG/VDP1/interlace guests, two cold boots, full CPU/device/PCM and every-field bytes; bounded two-field transport", sha256, mode, shaderVectors, badOrder, failedStartup, results: result }, null, 2));
 diff --git a/src/bus/video_queue.rs b/src/bus/video_queue.rs
 index 50a47ea..db87245 100644
 --- a/src/bus/video_queue.rs
@@ -704,13 +710,13 @@ index 83ce230..ee52336 100644
 +        self.inner.color_operands().to_vec()
 +    }
 diff --git a/web/playback-client.js b/web/playback-client.js
-index 1daa786..436bb94 100644
+index 1daa786..ed0e7e7 100644
 --- a/web/playback-client.js
 +++ b/web/playback-client.js
 @@ -11 +11,4 @@ export class PlaybackClient {
 -    this.worker = new Worker(new URL("./playback-worker.js", import.meta.url), { type: "module" });
 +    const workerUrl = new URL("./playback-worker.js", import.meta.url);
-+    const colorMode = new URLSearchParams(location.search).get("gpu-colors");
++    const colorMode = new URLSearchParams(globalThis.location?.search).get("gpu-colors");
 +    if (colorMode) workerUrl.searchParams.set("gpu-colors", colorMode);
 +    this.worker = new Worker(workerUrl, { type: "module" });
 diff --git a/web/playback-worker.js b/web/playback-worker.js

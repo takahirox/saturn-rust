@@ -22,8 +22,26 @@ other Wasm sections match the profiled production artifact byte for byte.
 
 Active samples exclude idle, program and GC. The VDP1 count includes all named
 VDP1 frames and can miss inlined drawing. Composition self time includes
-layer selection and other inlined work. It bounds the color work available to
-this prototype and cannot isolate the cost of the final arithmetic.
+layer selection and other inlined work. A separate software build isolates the
+final blend, RGB offset and shadow arithmetic in a named Wasm function for
+sampling. It keeps the window tests, layer selection, line color, gradation,
+extended color and shadow eligibility in the compositor. The sampled function
+also includes the software renderer's blend and offset register reads.
+
+The same Mac and Chrome sampled three six-second windows per build and guest
+after 180 warmup fields, alternating the order of the stock and instrumented
+software builds. The player used relaxed timing, neutral input, CRT S-Video
+and the AudioWorklet. Summing the intervals assigned to Video Worker samples
+with the color function on the stack and dividing by presented fields gives
+the estimated time per field. The instrumented build raised median Worker
+replay from 1.8 to 2.2 ms for Hardware Lab and from 3.5 to 4.0 ms for Prism
+Courier. The separate per-dot call changes inlining and adds overhead, so
+the estimates apply to the profiling build.
+
+| Guest | Final color time per field, median (range) | Share of active Video Worker samples, range |
+| --- | ---: | ---: |
+| Hardware Lab | 0.116 ms (0.112–0.118) | 5.3–5.7% |
+| Prism Courier | 0.125 ms (0.124–0.130) | 3.1–3.3% |
 
 The prototype captures three 32-bit words per dot after the CPU resolves
 coverage, the priority stack, windows, gradation and extended/line color
@@ -54,7 +72,7 @@ build reported existing stale-counter warnings on both revisions. Node
 each guest. Both sides used the original relaxed timing mode and neutral
 input. The paced player waited for at least 180 presented warmup fields, and
 fixed work started at field 180. The data includes artifact and guest hashes,
-per-run values and exact oracle receipts. [Measurement summary](experiments/issue-280-results.json)
+per-run values and both sets of exact oracle receipts. [Measurement summary](experiments/issue-280-results.json)
 
 In the normal player, Play starts the original image/PCM pipeline, default
 CRT S-Video filter and a live AudioWorklet. Every measured field goes through
@@ -118,15 +136,21 @@ launches.
 
 ## Correctness and acceptance
 
-The exact-scheduler browser comparison uses the frozen baseline Wasm as its
-software oracle. Nine original ROMs cover rotation tile/coefficients and
+The strict exact-scheduler browser comparison uses a separate pair of
+release Wasm diagnostic builds from the same baseline and corrected candidate
+sources. Both export the inherited `kernel-experiment` state hashes. The
+verifier requires and compares all 22 device-state hashes after every field.
+It rejects packages that omit the diagnostic export. The measurement data
+also retains the earlier frozen production-build comparison of CPU registers,
+guest clocks, PCM and pixels. Nine original ROMs cover rotation tile/coefficients and
 RBG1, rotated sprites, double-density interlace, gradation, line color,
 sprite calculation and window effects. Each ROM runs twice from cold reset.
 The harness checks CPU registers, guest clocks, PCM, field sequence, dimensions
-and every pixel, for 78 fields per configuration. It repeats the same checks
-with simulated adapter unavailability and with the device destroyed on the
-second submission while two fields can be in flight. The latter checks
-fallback for the failed field and later fields, including after reset. Prism
+and every pixel, for 78 fields per configuration (234 across the three
+configurations). The fallback cases simulate adapter unavailability or
+destroy the device on the second submission while two fields can be in
+flight. Device loss checks fallback for the failed field and later fields,
+including after reset. Prism
 Courier also continued at 59.94 fields/s in the normal player after device
 loss with zero audio underflows and drops in the 180-field measurement
 window. Existing out-of-order command and invalid-Wasm startup controls
@@ -139,16 +163,26 @@ Hardware Lab's fixed-work gain ranged from 0.7% to 3.9% across pairs with a
 baseline spread of 2.1%.
 Prism Courier lost 27.6–28.2% in every fixed-work pair. Both already reached
 their paced field rate with continuous audio on this host, and median field
-latency rose by 1.2–1.6 ms on the GPU path. The CPU still resolves the stack,
-then packs a larger field and waits for GPU output before the existing
-presentation step. The GPU pass was much shorter than those surrounding
-costs. The results apply to these two original desktop workloads. Android
-was untested. Issues #138 and #17 remain open.
+latency rose by 1.2–1.6 ms on the GPU path. The CPU still resolves the stack
+and packs a larger field. In the frozen comparison, replay including operand
+packing rose by 0.3–0.4 ms at the median. The 0.9–1.0 ms median GPU path from
+operand extraction through readback exceeded the roughly 0.12 ms per field
+attributed to software color processing on either guest. Queue completion
+and staging map alone took 0.6–0.7 ms at the median. These results support
+retaining the software renderer. The results apply to these two original
+desktop workloads. Android was untested. Issues #138 and #17 remain open.
 
 Local validation includes 1,558 all-feature native tests against the candidate,
 the focused native color oracle, production Wasm builds, native and Wasm
-Clippy, the fixture registry and 18 runner and pacing tests. A lint correction
-in the archived candidate reproduced the frozen Wasm packages byte for byte.
+Clippy, the fixture registry and 18 runner and pacing tests. After the
+review fixes, all 13 unmodified audio and pacing tests passed against the
+applied patch, including asynchronous PCM admission ordering in Node. The
+baseline and candidate production Wasm packages rebuilt byte for byte.
+The frozen performance receipts retain the hashes of the assets originally
+served, including the candidate client before the Node compatibility fix.
+A separate run with the corrected client selected WebGPU from the browser
+query parameter and presented all 180 measured Prism Courier fields through
+WebGPU, with zero audio underflows or drops.
 
 All 78 registered browser smoke groups passed across local runs on the
 restored production build. The first run with Chrome 158 timed out during
@@ -177,9 +211,25 @@ for guest in hardware-lab prism-courier; do
   node scripts/benchmark-vdp2-colors.mjs --guest "$guest" \
     --baseline target/issue-280/baseline --candidate target/issue-280/candidate
 done
+node --test scripts/playback-audio.test.mjs scripts/playback-pacing.test.mjs
+```
+
+Build the diagnostic packages in the clean baseline and patched candidate
+checkouts respectively, setting `diagnostic_pkg` to a different absolute
+output path for each.
+
+```sh
+cargo build --locked --release --target wasm32-unknown-unknown --lib --features kernel-experiment
+wasm-bindgen --target web --out-dir "$diagnostic_pkg" --no-typescript \
+  target/wasm32-unknown-unknown/release/saturn_rust.wasm
+```
+
+Run the strict oracle from the patched checkout with the two output paths.
+
+```sh
 for mode in on unavailable lose; do
-  node scripts/verify-video-worker.mjs --gpu-colors "$mode" \
-    --web target/issue-280/candidate --reference-pkg target/issue-280/baseline/pkg
+  node scripts/verify-video-worker.mjs --gpu-colors "$mode" --web web \
+    --pkg "$candidate_diagnostic_pkg" --reference-pkg "$baseline_diagnostic_pkg"
 done
 ```
 
@@ -194,3 +244,27 @@ the field. Enable `--profile /path/to/local-trace.json` on a separate
 six-second baseline run for each guest. For function names, rebuild the
 baseline with `-g` added to the existing `wasm-opt -O4` command and match
 the optimized function indices with `wasm-objdump -x`.
+
+For the isolated color-stage profile, apply only the player harness and the
+[profiling patch](experiments/issue-280-vdp2-color-profile.patch) in a separate
+clean checkout of `8248825c`.
+
+```sh
+git apply --unidiff-zero --include=scripts/benchmark-player.mjs \
+  /path/to/issue-280-vdp2-colors.patch
+git apply --unidiff-zero /path/to/issue-280-vdp2-color-profile.patch
+```
+
+Build with `scripts/build-web.sh`, adding the options below before `-O4` in
+its `wasm-opt` command. Confirm `wasm-objdump -x` shows
+`profile_final_dot_color` in the optimized main Wasm.
+
+```sh
+--no-inline '--pass-arg=no-inline@*profile_final_dot_color*' -g
+```
+
+Use the same player command and discs as above with `--seconds 6` and
+`--profile trace.json`, and save stdout as `player.json`. Run both builds
+with software rendering in A–B, B–A, A–B order for each guest, with the stock
+production build as A and the instrumented build as B. Summarize the Video Worker samples in each trace
+with `python3 scripts/profile-vdp2-color-samples.py trace.json player.json`.
