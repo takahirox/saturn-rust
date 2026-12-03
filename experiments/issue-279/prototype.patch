@@ -1,0 +1,889 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index 2a54d8b..b8edb46 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -23,6 +23,8 @@ video-worker = []
+ sound-worker = ["video-worker"]
+ # Independent execution-kernel experiment; not a production engine switch.
+ kernel-experiment = ["sound-worker"]
++# Isolated issue #279 browser experiment.
++sh2-jit-experiment = ["sound-worker"]
+
+ [[example]]
+ name = "kernel_benchmark"
+diff --git a/scripts/benchmark-player.mjs b/scripts/benchmark-player.mjs
+index 206075f..0c5c5de 100644
+--- a/scripts/benchmark-player.mjs
++++ b/scripts/benchmark-player.mjs
+@@ -5,6 +5,7 @@ import { createServer } from "node:http";
+ import { once } from "node:events";
+ import { createHash } from "node:crypto";
+ import { resolve } from "node:path";
++import { execFileSync } from "node:child_process";
+ import { chromium } from "playwright";
+
+ // Measures the actual static player, including Canvas and a real AudioWorklet.
+@@ -16,6 +17,7 @@ const {values} = parseArgs({options:{
+   fields:{type:"string"},"display-filter":{type:"string"},
+   "min-colors":{type:"string",default:"1"},label:{type:"string",default:"player"},
+   unpaced:{type:"boolean",default:false},gpu:{type:"boolean",default:false},"expect-sound-worker":{type:"boolean",default:false},
++  rss:{type:"boolean",default:false},"jit-off":{type:"boolean",default:false},
+ }});
+ const web = resolve(values.web), pkg = resolve(values.pkg ?? web + "/pkg"), label = values.label;
+ const warmup = Number(values.warmup), seconds = Number(values.seconds), runs = Number(values.runs), minColors = Number(values["min-colors"]);
+@@ -44,7 +46,7 @@ const events = values.buttons ? (await readFile(values.buttons,"utf8")).split(/\
+ }) : [];
+ assert(events.every((event,i)=>!i||event[0]>events[i-1][0]),"controller fields must increase");
+ const assets = new Map(), hashes = {};
+-for (const file of ["index.html", "style.css", "app.js", "bios-library.js", "crt-display.js", "audio.js", "audio-worklet.js", "video-render-client.js", "video-worker.js", "worker-emulator.js", "playback-client.js", "playback-worker.js", "console-saves.js", "sound-client.js", "sound-worker.js"]) {
++for (const file of ["index.html", "style.css", "app.js", "bios-library.js", "disc-library.js", "crt-display.js", "audio.js", "audio-worklet.js", "video-render-client.js", "video-worker.js", "worker-emulator.js", "playback-client.js", "playback-worker.js", "console-saves.js", "sound-client.js", "sound-worker.js"]) {
+   try { const bytes = await readFile(web + "/" + file); assets.set("/" + file, bytes); hashes[file] = createHash("sha256").update(bytes).digest("hex"); }
+   catch (error) { if (error.code !== "ENOENT" || !["bios-library.js", "crt-display.js", "worker-emulator.js", "playback-client.js", "playback-worker.js", "console-saves.js", "sound-client.js", "sound-worker.js"].includes(file)) throw error; }
+ }
+@@ -66,6 +68,13 @@ let browser, progress;
+ try {
+   server.listen(0, "127.0.0.1"); await once(server, "listening");
+   browser = await chromium.launch({ headless:true, channel:process.env.BROWSER_CHANNEL, args:values.gpu ? ["--enable-gpu"] : [] });
++  const cdp = values.rss ? await browser.newBrowserCDPSession() : null;
++  const rssKiB = async () => {
++    if (!cdp) return null;
++    const { processInfo } = await cdp.send("SystemInfo.getProcessInfo");
++    return execFileSync("ps", ["-o", "rss=", "-p", processInfo.map(p=>p.id).join(",")], {encoding:"utf8"})
++      .trim().split(/\s+/).reduce((sum, kib) => sum + Number(kib), 0);
++  };
+   const page = await browser.newPage(), errors = [], requests = [];
+   page.on("pageerror", error => errors.push(error.message));
+   const origin = `http://127.0.0.1:${server.address().port}`;
+@@ -74,9 +83,22 @@ try {
+     if (req.url().startsWith(origin + "/") && req.method() === "GET" && !req.postData()) return route.continue();
+     requests.push({ externalOrWrite:true }); return route.abort();
+   });
++  const failed = [];
++  page.on("response", response => { if (!response.ok()) failed.push(new URL(response.url()).pathname); });
++  const navigation = performance.now();
+   await page.goto(origin);
+   const playback = page.locator("#play, #start:not([hidden]), #pause:not([hidden])");
+-  await page.waitForFunction(() => document.getElementById("status").textContent === "Ready");
++  await page.waitForFunction(() => document.getElementById("status").textContent === "Ready"
++    || document.getElementById("error").textContent, undefined, {timeout:15000}).catch(async error => {
++    const status = await page.locator("#status").textContent();
++    throw new Error(`Player initialization stalled (${status}; ${[...errors, ...failed].join(", ")})`, {cause:error});
++  });
++  assert.equal(await page.locator("#error").textContent(), "");
++  const readyMs = performance.now() - navigation;
++  const readyRssKiB = await rssKiB();
++  if (values["jit-off"]) await page.evaluate(async () => {
++    await (await import("./app.js")).emulator.set_jit_experiment(false);
++  });
+   if (bios) {
+     await page.locator("#bios").setInputFiles(bios);
+     await page.waitForFunction(() => !(document.getElementById("play") ?? document.getElementById("start")).disabled);
+@@ -86,12 +108,16 @@ try {
+     await page.waitForFunction(() => !(document.getElementById("play") ?? document.getElementById("start")).disabled, undefined, {timeout:120000});
+   }
+   assert.equal(await page.locator("#error").textContent(), "");
+-  await page.evaluate(async events => {
++  await page.evaluate(async ({events, range}) => {
+     const app = await import("./app.js"), m = app.emulator;
+     const ctx = document.getElementById("screen").getContext("2d"), draw = ctx.putImageData.bind(ctx);
+     const state = window.playbackMeasurement = { app, fields:() => m.state?.frames ?? Number(m.frames()),
+       draws:0, events:[], ticks:0, gaps:[], submissions:[], lastDraw:null,
+-      gpuDraws:0, uploads:0, uploadBytes:0, allocations:0, frameBytes:0 };
++      gpuDraws:0, uploads:0, uploadBytes:0, allocations:0, frameBytes:0, snapshots:new Map(), audioRates:[] };
++    state.snapshot = time => ({time, fields:state.fields(), draws:state.draws, ticks:state.ticks,
++      gaps:state.gaps.length, submissions:state.submissions.length, rates:state.audioRates.length,
++      gpuDraws:state.gpuDraws, uploads:state.uploads, uploadBytes:state.uploadBytes,
++      allocations:state.allocations, frameBytes:state.frameBytes, audio:{...app.audio.stats}});
+     const count = (prototype, name, callback) => {
+       const original = prototype[name];
+       prototype[name] = function (...args) {
+@@ -107,9 +133,14 @@ try {
+     let next = 0, mask = 0;
+     const presented = () => {
+       const now = performance.now();
++      state.firstDraw ??= now;
+       if (state.lastDraw !== null) state.gaps.push(now - state.lastDraw);
+       state.lastDraw = now;
+-      state.onPresentation?.(now);
++      const field = state.fields();
++      if (range && field >= range.start && field <= range.end) {
++        state.audioRates.push(app.audio.stats.stretchRate ?? 1);
++        if ((field - range.start) % range.size === 0) state.snapshots.set(field, state.snapshot(now));
++      }
+     };
+     ctx.putImageData = (...args) => {
+       draw(...args); state.draws++;
+@@ -134,9 +165,10 @@ try {
+       };
+     }
+     state.timer = setInterval(() => state.ticks++, 1);
+-  }, events);
++  }, {events, range: fixedFields === null ? null : {start:Math.max(1,warmup), end:Math.max(1,warmup)+runs*fixedFields, size:fixedFields}});
+   if (values["display-filter"]) await page.getByLabel("Display filter", { exact: true }).selectOption(values["display-filter"]);
+   if (await page.locator("#audio-enable").isVisible()) await page.locator("#audio-enable").click();
++  await page.evaluate(() => { playbackMeasurement.started = performance.now(); });
+   await playback.click();
+   await page.waitForFunction(() => playbackMeasurement.app.audio.context?.state === "running");
+   if (values.unpaced) await page.evaluate(async () => {
+@@ -144,38 +176,30 @@ try {
+     if (!client) throw new Error("Unpaced capacity requires Worker playback");
+     await client.play({paced:false});
+   });
+-  progress = setInterval(() => page.evaluate(() => playbackMeasurement.fields()).then(fields => console.error(JSON.stringify({warmupFields:fields,target:warmup}))).catch(()=>{}), 10000);
+-  await page.waitForFunction(warmup => playbackMeasurement.fields() >= warmup || document.getElementById("error").textContent, warmup, {timeout:Math.max(240000,warmup*1000/15)});
++  const targetField = fixedFields === null ? warmup : Math.max(1,warmup) + runs * fixedFields;
++  progress = setInterval(() => page.evaluate(() => playbackMeasurement.fields()).then(fields => console.error(JSON.stringify({fields,targetField}))).catch(()=>{}), 10000);
++  await page.waitForFunction(target => playbackMeasurement.fields() >= target || document.getElementById("error").textContent, targetField, {timeout:Math.max(240000,targetField*1000/15)});
+   clearInterval(progress); progress = null;
+   assert.equal(await page.locator("#error").textContent(), "");
+   const windows = [];
+-  for (let i = 0; i < runs; i++) windows.push(await page.evaluate(async ({ seconds, fixedFields }) => {
+-    const s = playbackMeasurement, audio = {...s.app.audio.stats};
+-    const before = {time:fixedFields === null ? performance.now() : s.lastDraw ?? performance.now(),
+-      fields:s.fields(),draws:s.draws,ticks:s.ticks,gaps:s.gaps.length,submissions:s.submissions.length,
+-      gpuDraws:s.gpuDraws, uploads:s.uploads, uploadBytes:s.uploadBytes, allocations:s.allocations, frameBytes:s.frameBytes};
+-    const end = await new Promise((resolve, reject) => {
+-      if (fixedFields === null) setTimeout(() => resolve(performance.now()), seconds * 1000);
+-      else {
+-        const timeout = setTimeout(() => reject(new Error("Timed out waiting for presented fields")), 120000);
+-        s.onPresentation = now => {
+-          if (s.fields() - before.fields < fixedFields) return;
+-          s.onPresentation = null;
+-          clearTimeout(timeout);
+-          resolve(now);
+-        };
+-      }
+-    });
+-    const elapsed = end - before.time;
+-    const gaps = s.gaps.slice(before.gaps).sort((a,b)=>a-b);
+-    const submissions = s.submissions.slice(before.submissions).sort((a,b)=>a-b);
+-    const p95 = samples => samples[Math.ceil(samples.length * .95) - 1];
+-    return { elapsed,fields:s.fields()-before.fields,draws:s.draws-before.draws,ticks:s.ticks-before.ticks,
+-      p95:p95(gaps),p99:gaps[Math.ceil(gaps.length*.99)-1],submissionP95:p95(submissions),
+-      gpuDraws:s.gpuDraws-before.gpuDraws, uploads:s.uploads-before.uploads, uploadBytes:s.uploadBytes-before.uploadBytes,
+-      allocations:s.allocations-before.allocations, workerFrameBytes:s.frameBytes-before.frameBytes,
+-      audioBefore:audio,audioAfter:{...s.app.audio.stats},fps:(s.fields()-before.fields)*1000/elapsed };
+-  }, { seconds, fixedFields }));
++  for (let i = 0; i < runs; i++) windows.push(await page.evaluate(async ({ seconds, fixedFields, firstField }) => {
++    const s = playbackMeasurement;
++    const before = fixedFields === null ? s.snapshot(performance.now()) : s.snapshots.get(firstField);
++    if (fixedFields === null) await new Promise(resolve => setTimeout(resolve, seconds * 1000));
++    const after = fixedFields === null ? s.snapshot(performance.now()) : s.snapshots.get(firstField + fixedFields);
++    const elapsed = after.time - before.time;
++    const gaps = s.gaps.slice(before.gaps, after.gaps).sort((a,b)=>a-b);
++    const submissions = s.submissions.slice(before.submissions, after.submissions).sort((a,b)=>a-b);
++    const percentile = (samples, fraction) => samples[Math.ceil(samples.length * fraction) - 1];
++    const rates = s.audioRates.slice(before.rates, after.rates);
++    return { elapsed,startField:before.fields,fields:after.fields-before.fields,draws:after.draws-before.draws,ticks:after.ticks-before.ticks,
++      p50:percentile(gaps,.5),p95:percentile(gaps,.95),p99:percentile(gaps,.99),maxGap:gaps.at(-1),
++      stallsOver33ms:gaps.filter(gap=>gap>33).length,submissionP95:percentile(submissions,.95),
++      gpuDraws:after.gpuDraws-before.gpuDraws, uploads:after.uploads-before.uploads, uploadBytes:after.uploadBytes-before.uploadBytes,
++      allocations:after.allocations-before.allocations, workerFrameBytes:after.frameBytes-before.frameBytes,
++      minAudioRate:rates.length ? Math.min(...rates) : null,
++      audioBefore:before.audio,audioAfter:after.audio,fps:(after.fields-before.fields)*1000/elapsed };
++  }, { seconds, fixedFields, firstField: Math.max(1,warmup)+i*fixedFields }));
+   await playback.click();
+   await page.waitForFunction(() => document.getElementById("main").getAttribute("aria-busy") !== "true");
+   const final = await page.evaluate(async () => {
+@@ -186,7 +210,9 @@ try {
+     const crt = document.getElementById("crt-screen");
+     const gl = crt && !crt.hidden ? crt.getContext("webgl2") : null;
+     const info = gl?.getExtension("WEBGL_debug_renderer_info");
++    const jit = s.app.emulator.jit_experiment_stats ? [...await s.app.emulator.jit_experiment_stats()] : null;
+     return {fields:s.fields(),draws:s.draws,inputEvents:s.events,colors:colors.size,audio:{...s.app.audio.stats},
++      firstFieldMs:s.firstDraw-s.started, jit,
+       display: { status: document.getElementById("display-filter-status")?.textContent,
+         renderer: info ? gl.getParameter(info.UNMASKED_RENDERER_WEBGL) : null,
+         size: gl ? [gl.drawingBufferWidth, gl.drawingBufferHeight] : [canvas.width, canvas.height],
+@@ -206,6 +232,7 @@ try {
+   }
+   const result = { label,normalProductionUi:true,paced:!values.unpaced,localBiosProvided:Boolean(values.bios),localMediaProvided:Boolean(values.disc),AudioWorklet:true,notStrictPrivateStateDifferential:true,
+     browser:browser.version(),displayFilter:values["display-filter"] ?? "default",hashes,warmup,fixedFields,inputEvents:events.length,windows,final,errors,
++    startup:{readyMs, readyRssKiB, afterRunRssKiB:await rssKiB()},
+     combinedFps:windows.reduce((sum,w)=>sum+w.fields,0)*1000/windows.reduce((sum,w)=>sum+w.elapsed,0) };
+   console.log(JSON.stringify(result,null,2));
+ } finally { clearInterval(progress); await browser?.close(); await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }); }
+diff --git a/scripts/benchmark-runtime.mjs b/scripts/benchmark-runtime.mjs
+index 0cbaedb..b65eb39 100644
+--- a/scripts/benchmark-runtime.mjs
++++ b/scripts/benchmark-runtime.mjs
+@@ -15,6 +15,8 @@ const { values } = parseArgs({ options: {
+   disc: { type: "string" }, track: { type: "string", multiple: true },
+   skip: { type: "string", default: "0" }, buttons: { type: "string" },
+   draw: { type: "boolean", default: false }, profile: { type: "string" },
++  fast: { type: "boolean", default: false },
++  "baseline-jit-off": { type: "boolean", default: false },
+   capture: { type: "string" },
+   continuous: { type: "boolean", default: false },
+   "vdp1-stores": { type: "boolean", default: false },
+@@ -100,13 +102,15 @@ try {
+       names: files.map(file => file.name).join("\0"), lengths: Uint32Array.from(lengths), bytes, bios };
+   }, { disc: Boolean(values.disc), bios: Boolean(values.bios) });
+   const variants = values.baseline ? ["baseline", "pkg"] : ["pkg"];
+-  for (const variant of variants) await page.evaluate(async ({ variant, rom }) => {
++  for (const variant of variants) await page.evaluate(async ({ variant, rom, fast, jitOff }) => {
+     const { default: init, Emulator } = await import(`./${variant}/saturn_rust.js`);
+     await init();
+     window.runtimeBench ??= {};
+     runtimeBench[variant] = { Emulator, rom: Uint8Array.from(rom) };
+     const m = new Emulator();
+     runtimeBench[variant].reset = m => {
++      m.set_fast_mode(fast);
++      if (jitOff) m.set_jit_experiment(false);
+       const media = window.runtimeMedia;
+       if (!media || media.bios) m.reset_bios(runtimeBench[variant].rom);
+       if (media?.cue != null) {
+@@ -116,7 +120,7 @@ try {
+     };
+     try { runtimeBench[variant].reset(m); for (let i = 0; i < 3; i++) { m.advance_frame(); m.audio_samples(8192); } }
+     finally { m.free(); }
+-  }, { variant, rom: [...rom] });
++  }, { variant, rom: [...rom], fast: values.fast, jitOff: variant === "baseline" && values["baseline-jit-off"] });
+   const samples = Object.fromEntries(variants.map(variant => [variant, []]));
+   const references = new Map();
+   const cdp = values.profile ? await page.context().newCDPSession(page) : null;
+@@ -176,7 +180,7 @@ try {
+           if (canvas) document.body.replaceChildren(canvas);
+           const pixels = m.framebuffer().reduce((hash, byte) => Math.imul(hash ^ byte, 16777619) >>> 0, 2166136261);
+           timings.sort((a, b) => a - b);
+-          return { ms, p50FrameMs: timings[Math.ceil(timings.length * 0.50) - 1],
++          return { ms, jit: m.jit_experiment_stats ? [...m.jit_experiment_stats()] : null, p50FrameMs: timings[Math.ceil(timings.length * 0.50) - 1],
+             p95FrameMs: timings[Math.ceil(timings.length * 0.95) - 1],
+             p99FrameMs: timings[Math.ceil(timings.length * 0.99) - 1], maxFrameMs: timings.at(-1),
+             state: { frames: Number(m.frames()), clocks: Number(m.peripheral_clocks()), instructions: Number(m.instruction_count()),
+@@ -194,7 +198,7 @@ try {
+       if (!references.has(key)) references.set(key, result.state);
+       assert.deepEqual(result.state, references.get(key), `guest state changed: ${variant}, run ${run}`);
+       samples[variant].push({ ms: result.ms, p50FrameMs: result.p50FrameMs,
+-        p95FrameMs: result.p95FrameMs, p99FrameMs: result.p99FrameMs, maxFrameMs: result.maxFrameMs });
++        p95FrameMs: result.p95FrameMs, p99FrameMs: result.p99FrameMs, maxFrameMs: result.maxFrameMs, jit: result.jit });
+       if (cdp && run === 0) { const { profile } = await cdp.send("Profiler.stop"); await writeFile(values.profile, JSON.stringify(profile)); }
+       console.error(JSON.stringify({ variant, run, endField: result.state.frames, ms: result.ms, fps: frames * 1000 / result.ms }));
+     }
+@@ -208,7 +212,7 @@ try {
+   });
+   const median = times => [...times].sort((a, b) => a - b)[Math.floor(times.length / 2)];
+   console.log(JSON.stringify({ guest: values.disc ? "user-provided-disc" : values.bios ? "user-provided" : values["vdp1-stores"] ? "original-vdp1-stores" : "original-runtime-loop", browser: browser.version(), frames, runs,
+-    skip, continuous: values.continuous, draw: values.draw, preparation: "all-variants-before-timing", artifacts, samples, medianMs: Object.fromEntries(variants.map(v => [v, median(samples[v].map(s => s.ms))])),
++    skip, continuous: values.continuous, draw: values.draw, fast: values.fast, preparation: "all-variants-before-timing", artifacts, samples, medianMs: Object.fromEntries(variants.map(v => [v, median(samples[v].map(s => s.ms))])),
+     fps: Object.fromEntries(variants.map(v => [v, frames * 1000 / median(samples[v].map(s => s.ms))])),
+     combinedFps: Object.fromEntries(variants.map(v => [v, frames * runs * 1000 / samples[v].reduce((sum, s) => sum + s.ms, 0)])),
+     combinedSpeedup: values.baseline ? samples.baseline.reduce((sum, s) => sum + s.ms, 0) / samples.pkg.reduce((sum, s) => sum + s.ms, 0) : null,
+diff --git a/scripts/build-web.sh b/scripts/build-web.sh
+index abc420e..c608ada 100644
+--- a/scripts/build-web.sh
++++ b/scripts/build-web.sh
+@@ -26,11 +26,15 @@ fi
+ # The separate compatible output keeps the existing instruction requirements.
+ rustflags="${RUSTFLAGS--C llvm-args=--inline-threshold=1000 -C target-feature=+simd128}"
+ target_wasm="${CARGO_TARGET_DIR:-target}/wasm32-unknown-unknown/release/saturn_rust.wasm"
++features=sound-worker
++if [ "${SATURN_JIT_EXPERIMENT:-}" = 1 ]; then
++  features=sh2-jit-experiment
++fi
+ build_package() {
+   flags="$1"
+   output="$2"
+   shift 2
+-  RUSTFLAGS="$flags" cargo rustc --locked --release --target wasm32-unknown-unknown --lib --features sound-worker -- "$@"
++  RUSTFLAGS="$flags" cargo rustc --locked --release --target wasm32-unknown-unknown --lib --features "$features" -- "$@"
+   wasm-bindgen --target web --out-dir "$output" --no-typescript "$target_wasm"
+ }
+
+@@ -65,3 +69,6 @@ else
+ fi
+ optimize_package "$tail_package" --enable-tail-call
+ python3 scripts/select-web-wasm.py web/pkg "$tail_package"
++if [ "${SATURN_JIT_EXPERIMENT:-}" = 1 ]; then
++  python3 scripts/inline-jit-bindings.py web/pkg
++fi
+diff --git a/scripts/inline-jit-bindings.py b/scripts/inline-jit-bindings.py
+new file mode 100644
+index 0000000..6bbdcb6
+--- /dev/null
++++ b/scripts/inline-jit-bindings.py
+@@ -0,0 +1,24 @@
++"""Keep the experiment in the same static Wasm package as production."""
++from pathlib import Path
++import re
++import shutil
++import sys
++
++pkg = Path(sys.argv[1])
++glue = pkg / "saturn_rust.js"
++result, matches = re.subn(
++    r"^import \{[^\n]+\} from '\./(snippets/[^']+/inline0\.js)';$",
++    lambda match: (pkg / match[1]).read_text().replace("export function ", "function "),
++    glue.read_text(),
++    flags=re.MULTILINE,
++)
++result, namespaces = re.subn(
++    r'^import \* as (\w+) from "\./snippets/[^\"]+/inline0\.js"$',
++    r"const \1 = { compileSh2Block, invokeSh2Block, sh2CompileMs };",
++    result,
++    flags=re.MULTILINE,
++)
++if matches != 1 or namespaces != 1:
++    raise SystemExit("Expected the wasm-bindgen experiment snippet and namespace")
++glue.write_text(result)
++shutil.rmtree(pkg / "snippets")
+diff --git a/src/bus.rs b/src/bus.rs
+index 92928eb..64b29ac 100644
+--- a/src/bus.rs
++++ b/src/bus.rs
+@@ -841,6 +841,51 @@ impl Bus {
+         let chip = &self.onchip[processor as usize];
+         chip.dma.holds_external_bus(chip.serial_dma_requests())
+     }
++    #[cfg(all(target_arch = "wasm32", feature = "sh2-jit-experiment"))]
++    pub(crate) fn jit_cache_enabled(&self, processor: Processor) -> bool {
++        self.cache[processor as usize].borrow().control() & 1 != 0
++    }
++    #[cfg(all(target_arch = "wasm32", feature = "sh2-jit-experiment"))]
++    pub(crate) fn jit_code(
++        &self,
++        processor: Processor,
++        pc: u32,
++    ) -> Option<([u8; 16], crate::cache::CacheTouch)> {
++        let i = processor as usize;
++        if !(pc < BIOS_SIZE as u32
++            || (LOW_WRAM..LOW_WRAM + WRAM_SIZE as u32).contains(&pc)
++            || (HIGH_WRAM..HIGH_WRAM + WRAM_SIZE as u32).contains(&pc))
++            || !self.onchip[i].cached_batch_allowed()
++            || self.cpu_bus_clocks[i].get() != 0
++        {
++            return None;
++        }
++        let cached = self.cache[i].borrow().peek_cached_touch::<16>(pc & !15)?;
++        if let Some((next, word)) = self.instruction_word[i].get()
++            && next == pc
++        {
++            let offset = (pc & 15) as usize;
++            if word != u16::from_be_bytes([cached.0[offset], cached.0[offset + 1]]) {
++                return None;
++            }
++        }
++        Some(cached)
++    }
++    #[cfg(all(target_arch = "wasm32", feature = "sh2-jit-experiment"))]
++    pub(crate) fn retire_jit_fetches(
++        &mut self,
++        processor: Processor,
++        touch: crate::cache::CacheTouch,
++        retained: Option<(u32, u16)>,
++        count: u64,
++    ) {
++        let i = processor as usize;
++        // At least one aligned IF and all IFs touch the same way. An
++        // identical final touch subsumes the earlier replacement updates.
++        self.cache[i].get_mut().publish_touch(touch);
++        self.instruction_word[i].set(retained);
++        self.onchip[i].count_cached_instructions(count);
++    }
+     pub(crate) fn set_fast_running(&mut self, running: bool) {
+         self.fast_running = running;
+         if !running {
+diff --git a/src/cpu.rs b/src/cpu.rs
+index 579d629..14b51ed 100644
+--- a/src/cpu.rs
++++ b/src/cpu.rs
+@@ -5,6 +5,8 @@ use std::fmt;
+ mod fetch;
+ #[cfg(test)]
+ mod interrupt_tests;
++#[cfg(all(target_arch = "wasm32", feature = "sh2-jit-experiment"))]
++pub(crate) mod jit;
+ mod memory;
+ mod multiplier;
+ mod scalar;
+diff --git a/src/cpu/jit.rs b/src/cpu/jit.rs
+new file mode 100644
+index 0000000..7407d9c
+--- /dev/null
++++ b/src/cpu/jit.rs
+@@ -0,0 +1,432 @@
++//! Register-only SH-2 basic-block experiment for the relaxed scheduler.
++use super::{Cpu, scalar::Kind, timing};
++use crate::bus::{Bus, Processor};
++use wasm_bindgen::prelude::*;
++
++const SLOTS: usize = 128;
++const HOT: u8 = 16;
++const COMPILE_LIMIT: u32 = 256;
++const MAX_MODULE_BYTES: usize = 1024;
++
++#[wasm_bindgen(inline_js = "
++let compileMs = 0;
++export function compileSh2Block(bytes, memory) {
++    const start = performance.now();
++    try {
++        const module = new WebAssembly.Module(bytes);
++        return new WebAssembly.Instance(module, {env: {memory}}).exports.run;
++    } finally {
++        compileMs += performance.now() - start;
++    }
++}
++export function invokeSh2Block(block, registers, sr) {
++    return block(registers, sr);
++}
++export function sh2CompileMs() { return compileMs; }
++")]
++extern "C" {
++    #[wasm_bindgen(catch, js_name = compileSh2Block)]
++    fn compile(bytes: &[u8], memory: JsValue) -> Result<JsValue, JsValue>;
++    #[wasm_bindgen(js_name = invokeSh2Block)]
++    fn invoke(block: &JsValue, registers: *mut u32, sr: u32) -> u32;
++    #[wasm_bindgen(js_name = sh2CompileMs)]
++    pub(crate) fn compile_ms() -> f64;
++}
++
++struct Block {
++    run: JsValue,
++    count: u32,
++    bytes: usize,
++}
++
++#[derive(Default)]
++struct Entry {
++    pc: u32,
++    visits: u8,
++    code: Option<[u8; 16]>,
++    block: Option<Block>,
++}
++
++#[derive(Default)]
++pub(crate) struct Jit {
++    pub(crate) disabled: bool,
++    entries: [Vec<Entry>; 2],
++    attempts: u32,
++    failures: u32,
++    invalidations: u32,
++    blocked: bool,
++    retired: [u64; 2],
++    calls: u64,
++    side_exits: u64,
++}
++
++impl Jit {
++    pub(crate) fn stats(&self) -> Vec<f64> {
++        let blocks = self
++            .entries
++            .iter()
++            .flatten()
++            .filter_map(|e| e.block.as_ref());
++        let (live, bytes) = blocks.fold((0, 0), |(live, bytes), b| (live + 1, bytes + b.bytes));
++        vec![
++            self.attempts.into(),
++            self.failures.into(),
++            self.invalidations.into(),
++            live as f64,
++            bytes as f64,
++            self.retired[0] as f64,
++            self.retired[1] as f64,
++            self.calls as f64,
++            self.side_exits as f64,
++            compile_ms(),
++        ]
++    }
++
++    pub(crate) fn run(
++        &mut self,
++        cpu: &mut Cpu,
++        bus: &mut Bus,
++        processor: Processor,
++        budget: u64,
++    ) -> u32 {
++        let pc = cpu.state.pc;
++        if self.blocked
++            || budget < 2
++            || pc & 1 != 0
++            || pc & 15 == 14
++            || cpu.state.delay_target.is_some()
++            || cpu.state.address_error_pending
++            || cpu.interrupt_inhibited
++            || cpu.address_error_inhibited
++            || !cpu.load_pipeline.scalar_ready()
++            || !bus.jit_cache_enabled(processor)
++        {
++            return 0;
++        }
++        let i = processor as usize;
++        let entries = &mut self.entries[i];
++        if entries.is_empty() {
++            entries.resize_with(SLOTS, Entry::default);
++        }
++        let slot = ((pc >> 1) ^ (pc >> 8)) as usize % SLOTS;
++        let entry = &mut entries[slot];
++        if entry.pc != pc {
++            *entry = Entry {
++                pc,
++                ..Entry::default()
++            };
++        }
++        if entry.visits < HOT - 1 {
++            entry.visits += 1;
++            return 0;
++        }
++        let Some((code, touch)) = bus.jit_code(processor, pc) else {
++            self.side_exits += 1;
++            return 0;
++        };
++        if entry.code.is_some_and(|previous| previous != code) {
++            self.invalidations += u32::from(entry.block.is_some());
++            *entry = Entry {
++                pc,
++                ..Entry::default()
++            };
++            return 0;
++        }
++        if entry.code.is_none() {
++            entry.code = Some(code);
++            let first = (pc & 15) as usize;
++            let (words, _) = code[first..].as_chunks::<2>();
++            let opcodes = words.iter().copied().map(u16::from_be_bytes);
++            let (count, module) = build(opcodes);
++            if count < 2 || self.attempts == COMPILE_LIMIT {
++                return 0;
++            }
++            self.attempts += 1;
++            match compile(&module, wasm_bindgen::memory()) {
++                Ok(run) => {
++                    entry.block = Some(Block {
++                        run,
++                        count,
++                        bytes: module.len(),
++                    })
++                }
++                Err(_) => {
++                    self.blocked = true;
++                    self.failures += 1;
++                    return 0;
++                }
++            }
++        }
++        let Some(block) = &entry.block else { return 0 };
++        let count = block.count;
++        if u64::from(count) > budget {
++            self.side_exits += 1;
++            return 0;
++        }
++        cpu.state.sr = invoke(&block.run, cpu.state.r.as_mut_ptr(), cpu.state.sr);
++        cpu.state.pc += 2 * count;
++        cpu.state.instructions += u64::from(count);
++        cpu.multiplier.clock += u64::from(count);
++        cpu.last_clocks = 1;
++        cpu.execution_clock = None;
++        cpu.load_pipeline = timing::LoadPipeline::default();
++        let next = cpu.state.pc;
++        let retained = (next & 2 != 0).then(|| {
++            let offset = (next & 15) as usize;
++            (next, u16::from_be_bytes([code[offset], code[offset + 1]]))
++        });
++        bus.retire_jit_fetches(processor, touch, retained, count.into());
++        self.retired[i] += u64::from(count);
++        self.calls += 1;
++        count
++    }
++}
++
++const REG_BASE: u8 = 2;
++const SR: u8 = 1;
++
++#[derive(Default)]
++struct Function {
++    body: Vec<u8>,
++    input: u16,
++    dirty: u16,
++}
++
++impl Function {
++    fn get(&mut self, reg: u8) {
++        self.input |= (1 << reg) & !self.dirty;
++        self.body.extend([0x20, REG_BASE + reg]); // local.get
++    }
++    fn set(&mut self, reg: u8) {
++        self.dirty |= 1 << reg;
++        self.body.extend([0x21, REG_BASE + reg]); // local.set
++    }
++    fn constant(&mut self, value: i32) {
++        self.body.push(0x41); // i32.const
++        signed(&mut self.body, value);
++    }
++    fn op(&mut self, opcode: u8) {
++        self.body.push(opcode);
++    }
++    fn set_t(&mut self) {
++        // The boolean on the stack becomes bit 0 of the unchanged SR.
++        self.body
++            .extend([0x20, SR, 0x41, 0x7e, 0x71, 0x72, 0x21, SR]);
++    }
++    fn lower(&mut self, opcode: u16) -> bool {
++        let info = timing::instruction(opcode);
++        let Some(kind) = info.prepared_scalar() else {
++            return false;
++        };
++        if info.states(false) != 1 || info.states(true) != 1 {
++            return false;
++        }
++        use Kind::*;
++        let n = (opcode >> 8 & 15) as u8;
++        let m = (opcode >> 4 & 15) as u8;
++        let imm = i32::from(opcode as u8);
++        let simm = i32::from(opcode as i8);
++        match kind {
++            Nop => (),
++            ClearT | SetT => {
++                self.constant(i32::from(kind == SetT));
++                self.set_t();
++            }
++            MoveImmediate => {
++                self.constant(simm);
++                self.set(n);
++            }
++            AddImmediate => {
++                self.get(n);
++                self.constant(simm);
++                self.op(0x6a); // i32.add
++                self.set(n);
++            }
++            MoveT => {
++                self.body.extend([0x20, SR, 0x41, 1, 0x71]);
++                self.set(n);
++            }
++            Move => {
++                self.get(m);
++                self.set(n);
++            }
++            Add | Subtract | And | Xor | Or => {
++                let wasm = match kind {
++                    Add => 0x6a,
++                    Subtract => 0x6b,
++                    And => 0x71,
++                    Xor => 0x73,
++                    Or => 0x72,
++                    _ => unreachable!(),
++                };
++                self.get(n);
++                self.get(m);
++                self.op(wasm);
++                self.set(n);
++            }
++            Negate | Not | ExtendUnsignedByte | ExtendUnsignedWord | ExtendSignedByte
++            | ExtendSignedWord | SwapWords => {
++                if kind == Negate {
++                    self.constant(0);
++                }
++                self.get(m);
++                match kind {
++                    Negate => self.op(0x6b), // i32.sub
++                    Not => {
++                        self.constant(-1);
++                        self.op(0x73);
++                    }
++                    ExtendUnsignedByte | ExtendUnsignedWord => {
++                        self.constant(if kind == ExtendUnsignedByte {
++                            255
++                        } else {
++                            65535
++                        });
++                        self.op(0x71); // i32.and
++                    }
++                    ExtendSignedByte => self.op(0xc0),
++                    ExtendSignedWord => self.op(0xc1),
++                    SwapWords => {
++                        self.constant(16);
++                        self.op(0x77);
++                    } // i32.rotl
++                    _ => unreachable!(),
++                }
++                self.set(n);
++            }
++            Equal | HigherSame | GreaterEqual | Higher | Greater | Test => {
++                let wasm = match kind {
++                    Equal => 0x46,
++                    HigherSame => 0x4f,
++                    GreaterEqual => 0x4e,
++                    Higher => 0x4b,
++                    Greater => 0x4a,
++                    Test => 0x71,
++                    _ => unreachable!(),
++                };
++                self.get(n);
++                self.get(m);
++                self.op(wasm);
++                if kind == Test {
++                    self.op(0x45);
++                } // i32.eqz
++                self.set_t();
++            }
++            EqualImmediate | PositiveZero | Positive => {
++                self.get(if kind == EqualImmediate { 0 } else { n });
++                self.constant(if kind == EqualImmediate { simm } else { 0 });
++                self.op(match kind {
++                    EqualImmediate => 0x46,
++                    PositiveZero => 0x4e,
++                    Positive => 0x4a,
++                    _ => unreachable!(),
++                });
++                self.set_t();
++            }
++            Decrement => {
++                self.get(n);
++                self.constant(1);
++                self.op(0x6b);
++                self.set(n);
++                self.get(n);
++                self.op(0x45);
++                self.set_t();
++            }
++            ImmediateLogic => {
++                let operation = (opcode >> 8) & 3;
++                self.get(0);
++                self.constant(imm);
++                self.op([0x71, 0x71, 0x73, 0x72][operation as usize]);
++                if operation == 0 {
++                    self.op(0x45);
++                    self.set_t();
++                } else {
++                    self.set(0);
++                }
++            }
++            ShiftMany => {
++                self.get(n);
++                self.constant([2, 8, 16][usize::from(opcode >> 4 & 3)]);
++                self.op(if opcode & 1 != 0 { 0x76 } else { 0x74 });
++                self.set(n);
++            }
++            _ => return false,
++        }
++        true
++    }
++
++    fn finish(self) -> Vec<u8> {
++        // Signature (register pointer: i32, SR: i32) -> i32. Import the
++        // emulator's linear memory; there are no calls from generated code.
++        let mut module = vec![0, 97, 115, 109, 1, 0, 0, 0];
++        section(&mut module, 1, &[1, 0x60, 2, 0x7f, 0x7f, 1, 0x7f]); // type
++        section(&mut module, 2, b"\x01\x03env\x06memory\x02\x00\x00"); // import
++        section(&mut module, 3, &[1, 0]); // function
++        section(&mut module, 7, b"\x01\x03run\x00\x00"); // export
++
++        let mut body = vec![1, 16, 0x7f]; // one group of sixteen i32 locals
++        for reg in 0..16 {
++            if self.input & (1 << reg) != 0 {
++                body.extend([0x20, 0, 0x28, 2, reg * 4, 0x21, REG_BASE + reg]);
++            }
++        }
++        body.extend(self.body);
++        for reg in 0..16 {
++            if self.dirty & (1 << reg) != 0 {
++                body.extend([0x20, 0, 0x20, REG_BASE + reg, 0x36, 2, reg * 4]);
++            }
++        }
++        body.extend([0x20, SR, 0x0b]); // result, end
++        let mut code = vec![1];
++        unsigned(&mut code, body.len());
++        code.extend(body);
++        section(&mut module, 10, &code);
++        assert!(module.len() <= MAX_MODULE_BYTES);
++        module
++    }
++}
++
++pub(crate) fn build(opcodes: impl Iterator<Item = u16>) -> (u32, Vec<u8>) {
++    let mut function = Function::default();
++    let mut count = 0;
++    for opcode in opcodes.take(8) {
++        if !function.lower(opcode) {
++            break;
++        }
++        count += 1;
++    }
++    (
++        count,
++        if count < 2 {
++            Vec::new()
++        } else {
++            function.finish()
++        },
++    )
++}
++
++fn section(bytes: &mut Vec<u8>, id: u8, data: &[u8]) {
++    bytes.push(id);
++    unsigned(bytes, data.len());
++    bytes.extend_from_slice(data);
++}
++
++fn unsigned(bytes: &mut Vec<u8>, mut value: usize) {
++    while value >= 128 {
++        bytes.push(value as u8 | 128);
++        value >>= 7;
++    }
++    bytes.push(value as u8);
++}
++
++fn signed(bytes: &mut Vec<u8>, mut value: i32) {
++    loop {
++        let byte = value as u8 & 127;
++        value >>= 7;
++        if (value == 0 && byte & 64 == 0) || (value == -1 && byte & 64 != 0) {
++            bytes.push(byte);
++            break;
++        }
++        bytes.push(byte | 128);
++    }
++}
+diff --git a/src/fast.rs b/src/fast.rs
+index a6ad7d6..e109d27 100644
+--- a/src/fast.rs
++++ b/src/fast.rs
+@@ -27,6 +27,8 @@ pub(crate) struct Fast {
+     /// Main clock at which each CPU issues its next instruction.
+     time: [u64; 2],
+     idle: [Option<LoopHead>; 2],
++    #[cfg(all(target_arch = "wasm32", feature = "sh2-jit-experiment"))]
++    pub(crate) jit: crate::cpu::jit::Jit,
+ }
+
+ /// Architectural state at a short loop head. Devices do not change within
+@@ -221,6 +223,16 @@ impl Machine {
+                 (&mut self.cpu, &mut self.bus)
+             };
+             let (pc, sr) = (cpu.state().pc, cpu.state().sr);
++            #[cfg(all(target_arch = "wasm32", feature = "sh2-jit-experiment"))]
++            if !self.fast.jit.disabled && !check_irq && (slave || !self.nmi_pending) {
++                let time = self.fast.time[i];
++                let count = self.fast.jit.run(cpu, bus, processor, end - time);
++                if count != 0 {
++                    self.fast.time[i] += u64::from(count);
++                    bus.set_fast_cpu_time(processor, self.fast.time[i] - 1);
++                    continue;
++                }
++            }
+             let result = cpu.step(&mut bus.for_cpu(processor));
+             let clocks = cpu.last_clocks();
+             let (next, next_sr) = (cpu.state().pc, cpu.state().sr);
+diff --git a/src/wasm.rs b/src/wasm.rs
+index 83ce230..b9733f0 100644
+--- a/src/wasm.rs
++++ b/src/wasm.rs
+@@ -121,6 +121,18 @@ impl Emulator {
+     pub fn fast_mode(&self) -> bool {
+         self.machine.fast_mode()
+     }
++    #[cfg(feature = "sh2-jit-experiment")]
++    pub fn set_jit_experiment(&mut self, enabled: bool) {
++        self.machine.fast.jit.disabled = !enabled;
++    }
++    #[cfg(feature = "sh2-jit-experiment")]
++    pub fn jit_experiment_stats(&self) -> Vec<f64> {
++        self.machine.fast.jit.stats()
++    }
++    #[cfg(feature = "sh2-jit-experiment")]
++    pub fn jit_experiment_module(&self, opcodes: &[u16]) -> Vec<u8> {
++        crate::cpu::jit::build(opcodes.iter().copied()).1
++    }
+     pub fn advance_frame(&mut self) -> Result<(), JsValue> {
+         self.machine.advance_frame().map_err(js_error)
+     }

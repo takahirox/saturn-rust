@@ -1,0 +1,743 @@
+{
+  "main": "8248825c460492e6cd24bc5d8a5d23f4e1e75d61",
+  "metadata": {
+    "os": "macOS 27.2.1 (26B131)",
+    "cpu": "Apple M4 Max",
+    "ramGiB": 64,
+    "browser": "Chrome 158.0.8127.89",
+    "headless": true,
+    "playwright": "1.58.2",
+    "node": "26.12.1",
+    "rust": "1.100.0 (0ef1bc386)",
+    "wasmBindgen": "0.2.129",
+    "binaryen": "127"
+  },
+  "profile": {
+    "warmupFields": 75,
+    "profiledFields": 180,
+    "symbolizedStandardSectionsIdentical": true,
+    "guest": {
+      "prism-courier": {
+        "samples": 707,
+        "fastRunCpuSelf": 30,
+        "fastRunCpuInclusive": 79,
+        "vdp2RenderBackgroundNormalSelf": 304
+      },
+      "star-collector": {
+        "samples": 690,
+        "fastRunCpuSelf": 37,
+        "fastRunCpuInclusive": 84,
+        "vdp2RenderBackgroundNormalSelf": 323
+      }
+    }
+  },
+  "runtimeFields": {
+    "warmup": 100,
+    "measured": 180,
+    "order": ["AB", "BA", "AB", "BA"]
+  },
+  "runtimeMsColumns": ["ms", "p50FrameMs", "p95FrameMs", "p99FrameMs", "maxFrameMs"],
+  "playerFields": {
+    "warmup": 180,
+    "measuredPerWindow": 180,
+    "windowsPerLaunch": 2
+  },
+  "playerWindowColumns": [
+    "elapsedMs",
+    "p50GapMs",
+    "p95GapMs",
+    "p99GapMs",
+    "maxGapMs",
+    "gapsOver33ms",
+    "minAudioRate",
+    "framesRenderedByAudioWorklet",
+    "underflowFrames",
+    "droppedFrames"
+  ],
+  "experimentStatsColumns": [
+    "compileAttempts",
+    "compileFailures",
+    "invalidations",
+    "liveBlocks",
+    "liveModuleBytes",
+    "masterRetired",
+    "slaveRetired",
+    "blockCalls",
+    "guardSideExits",
+    "isolateCompileAndInstanceMs"
+  ],
+  "prototypePatchSha256": "2ee5d3799b1633254ae8add0922d88f09af5f846ae3db1ab39e0281aab6c3cf6",
+  "artifacts": {
+    "production": {
+      "saturn_rust.js": {
+        "bytes": 39324,
+        "sha256": "95bd08ef2216619a813120b6092fa255e00abd34afcc1ddd1fb2019f6f63bffd"
+      },
+      "saturn_rust_bg.wasm": {
+        "bytes": 2625485,
+        "sha256": "12a0e04f41626bf63788fa86490271fe3c02b1b27743bbc892f71b98cde168e1"
+      },
+      "saturn_rust_compatible_bg.wasm": {
+        "bytes": 2364262,
+        "sha256": "408e6eab7dab296d69bd927e67e05955f7217e552dd7e3d838e99d5793a29ee4"
+      }
+    },
+    "experiment": {
+      "saturn_rust.js": {
+        "bytes": 42672,
+        "sha256": "716dac8e6054f21aac7986c40a223e9086b64584a23ad51119b34673c3e72868"
+      },
+      "saturn_rust_bg.wasm": {
+        "bytes": 2749991,
+        "sha256": "76d3c687b328ecd96c43328093b705c1cc737214efc370ea368f590c0bc318ba"
+      },
+      "saturn_rust_compatible_bg.wasm": {
+        "bytes": 2374783,
+        "sha256": "d02419bdb39c5d3cf9bb6696bc2248904be4d298019a33178b935e91f7ecf776"
+      }
+    }
+  },
+  "guestSha256": {
+    "prism-courier.iso": "8427b45677d5fb9b7f401ebc58f6975b689d77c9741745489a3bc660e2d91137",
+    "star-collector.iso": "a1d85374c7d37b6a547c8504c7c6917d0e1d04b8be23c846f14340f890326150",
+    "hardware-lab.iso": "88cef498f85ac02722aea4c70b19488ee2be0db8aa45a4e647659cb800d72d1b",
+    "hardware-lab.cue": "398e70e871f8b3ed6db6033bb9c34f08c9cd62dd59f87195cdb81e4ec3433f7e",
+    "hardware-lab-audio.bin": "1c86e2d495e7d745dbfe1e4369afa104fb75eae9f042abb61e8fe56d8c67fd1d",
+    "cache-visibility.bin": "0c0dab936b7c8ad769e472432baf708a7276fafee0e7940016a691e12a3a870d",
+    "dense-alu.bin": "aa531e138dda5cbd50bd24ffb0dec616c0af5feb0abeeeec16b7aec99471fba8",
+    "prism-cached.iso": "cabd08140cf65ce3b9e9a18a91bff95777ea34a39b0fab4c23374e235487b802"
+  },
+  "runtime": {
+    "dense-production": {
+      "warmupFields": 100,
+      "timedFields": 180,
+      "guestStateSha256": "79b692621fca53d239bb24b6bf3e327d14190f4df83312bdb35b81b78c5dba04",
+      "combinedFieldsPerSec": {
+        "baseline": 131.837,
+        "pkg": 217.713
+      },
+      "samples": {
+        "baseline": [
+          [1351.7, 7.5, 7.7, 8.1, 8.7],
+          [1351.1, 7.5, 7.7, 7.8, 8.1],
+          [1389.4, 7.7, 7.8, 8, 8.4],
+          [1369.1, 7.6, 7.7, 7.9, 8.5]
+        ],
+        "pkg": [
+          [818.4, 4.5, 4.7, 4.8, 5.1],
+          [817.4, 4.5, 4.6, 4.8, 4.8],
+          [843.2, 4.7, 4.8, 4.9, 5.2],
+          [828.1, 4.6, 4.7, 4.9, 5.3]
+        ]
+      },
+      "experimentStatsLastGuest": [7, 0, 0, 7, 875, 88883406, 0, 11344917, 1875929, 0.7000000476837158]
+    },
+    "dense-same-build": {
+      "warmupFields": 100,
+      "timedFields": 180,
+      "guestStateSha256": "79b692621fca53d239bb24b6bf3e327d14190f4df83312bdb35b81b78c5dba04",
+      "combinedFieldsPerSec": {
+        "baseline": 135.749,
+        "pkg": 215.911
+      },
+      "samples": {
+        "baseline": [
+          [1324.7, 7.3, 7.5, 8.1, 8.5],
+          [1329.8, 7.4, 7.5, 7.6, 8.3],
+          [1330.3, 7.4, 7.5, 7.9, 8.3],
+          [1319.1, 7.3, 7.5, 7.7, 7.9]
+        ],
+        "pkg": [
+          [839.4, 4.7, 4.8, 4.8, 5.3],
+          [833.6, 4.6, 4.8, 4.9, 4.9],
+          [830, 4.6, 4.7, 5.1, 5.4],
+          [831.7, 4.6, 4.7, 4.9, 5.3]
+        ]
+      },
+      "experimentStatsLastGuest": [7, 0, 0, 7, 875, 88883406, 0, 11344917, 1875929, 0.5000002384185791]
+    },
+    "lab-production": {
+      "warmupFields": 100,
+      "timedFields": 180,
+      "guestStateSha256": "20023d76c8e948dd8bb5aec90d96dc335339d3ee0cf9bdbb64f7d5b70e5a993c",
+      "combinedFieldsPerSec": {
+        "baseline": 216.907,
+        "pkg": 221.825
+      },
+      "samples": {
+        "baseline": [
+          [840.3, 4.6, 4.9, 5.3, 5.8],
+          [823.4, 4.6, 4.7, 4.8, 5.3],
+          [829.3, 4.6, 4.8, 5.3, 5.4],
+          [826.4, 4.6, 4.7, 4.8, 5.3]
+        ],
+        "pkg": [
+          [826, 4.6, 4.8, 4.9, 5.3],
+          [810.5, 4.5, 4.7, 4.8, 4.8],
+          [802.9, 4.4, 4.6, 4.8, 5.2],
+          [806.4, 4.5, 4.6, 4.7, 5.2]
+        ]
+      },
+      "experimentStatsLastGuest": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    },
+    "lab-same-build": {
+      "warmupFields": 100,
+      "timedFields": 180,
+      "guestStateSha256": "20023d76c8e948dd8bb5aec90d96dc335339d3ee0cf9bdbb64f7d5b70e5a993c",
+      "combinedFieldsPerSec": {
+        "baseline": 227.949,
+        "pkg": 228.224
+      },
+      "samples": {
+        "baseline": [
+          [799.2, 4.4, 4.6, 5.1, 5.7],
+          [789.1, 4.4, 4.5, 4.7, 4.9],
+          [781, 4.3, 4.5, 4.6, 5.2],
+          [789.3, 4.4, 4.5, 4.6, 5.1]
+        ],
+        "pkg": [
+          [792.4, 4.4, 4.5, 4.7, 5.1],
+          [789.6, 4.4, 4.5, 4.6, 4.7],
+          [782.4, 4.3, 4.5, 4.6, 5],
+          [790.4, 4.4, 4.6, 4.8, 5.1]
+        ]
+      },
+      "experimentStatsLastGuest": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    },
+    "prism-aa": {
+      "warmupFields": 100,
+      "timedFields": 180,
+      "guestStateSha256": "9223852c992322e7ae0ace340fd1bfb7529367704404c281b6ad78715048fd14",
+      "combinedFieldsPerSec": {
+        "baseline": 205.685,
+        "pkg": 205.55
+      },
+      "samples": {
+        "baseline": [
+          [876, 4.9, 5, 5.4, 6],
+          [872.2, 4.8, 5, 5.2, 5.4],
+          [871.6, 4.8, 5, 5.1, 5.5],
+          [880.7, 4.9, 5.1, 5.2, 5.9]
+        ],
+        "pkg": [
+          [873.2, 4.8, 5, 5.1, 5.4],
+          [878.5, 4.9, 5.1, 5.2, 5.3],
+          [873.3, 4.8, 5, 5.1, 5.6],
+          [877.8, 4.9, 5.1, 5.2, 5.5]
+        ]
+      },
+      "experimentStatsLastGuest": null
+    },
+    "prism-cached-production": {
+      "warmupFields": 100,
+      "timedFields": 180,
+      "guestStateSha256": "7f8fa3cff823bb9de9aaf79587d17650b70792147e75e6feabf05fca15e536c1",
+      "combinedFieldsPerSec": {
+        "baseline": 218.367,
+        "pkg": 268.336
+      },
+      "samples": {
+        "baseline": [
+          [825.3, 4.6, 4.7, 5.4, 5.8],
+          [824.6, 4.6, 4.7, 4.8, 5.2],
+          [824.1, 4.6, 4.7, 4.9, 5.4],
+          [823.2, 4.6, 4.7, 4.8, 5.4]
+        ],
+        "pkg": [
+          [670.7, 3.7, 3.8, 4, 4.3],
+          [671, 3.7, 3.8, 3.9, 4],
+          [671.8, 3.7, 3.8, 4, 4.4],
+          [669.7, 3.7, 3.8, 3.9, 4.3]
+        ]
+      },
+      "experimentStatsLastGuest": [5, 0, 0, 5, 520, 397681, 0, 134336, 1024, 0.39999985694885254]
+    },
+    "prism-cached-same-build": {
+      "warmupFields": 100,
+      "timedFields": 180,
+      "guestStateSha256": "7f8fa3cff823bb9de9aaf79587d17650b70792147e75e6feabf05fca15e536c1",
+      "combinedFieldsPerSec": {
+        "baseline": 269.129,
+        "pkg": 268.627
+      },
+      "samples": {
+        "baseline": [
+          [673.4, 3.7, 3.9, 4.4, 4.7],
+          [663.5, 3.7, 3.8, 3.9, 4.2],
+          [663.8, 3.7, 3.8, 3.9, 4.5],
+          [674.6, 3.7, 3.9, 4.1, 4.4]
+        ],
+        "pkg": [
+          [665.5, 3.7, 3.8, 4, 4.3],
+          [668.2, 3.7, 3.9, 4, 4],
+          [667.2, 3.7, 3.9, 3.9, 4.4],
+          [679.4, 3.8, 3.9, 4, 4.6]
+        ]
+      },
+      "experimentStatsLastGuest": [5, 0, 0, 5, 520, 397681, 0, 134336, 1024, 0.4999997615814209]
+    },
+    "prism-cached-startup": {
+      "warmupFields": 0,
+      "timedFields": 100,
+      "guestStateSha256": "6a54080b42b4ce2cb7645e01cf91b9299ba2973d880405119b9ff346cd2496f1",
+      "combinedFieldsPerSec": {
+        "baseline": 260.061,
+        "pkg": 257.848
+      },
+      "samples": {
+        "baseline": [
+          [388.7, 3.7, 4.8, 7.5, 7.6],
+          [383.4, 3.7, 4.3, 7.5, 7.5],
+          [382.3, 3.7, 3.9, 7.5, 7.6],
+          [383.7, 3.7, 4.3, 7.5, 7.5]
+        ],
+        "pkg": [
+          [389, 3.7, 4.1, 8.2, 8.3],
+          [386.2, 3.7, 3.9, 8.1, 8.2],
+          [388.8, 3.7, 4.6, 8.2, 8.3],
+          [387.3, 3.7, 3.9, 8.2, 8.3]
+        ]
+      },
+      "experimentStatsLastGuest": [5, 0, 0, 5, 520, 397681, 0, 134336, 1024, 0.5999999046325684]
+    },
+    "prism-production": {
+      "warmupFields": 100,
+      "timedFields": 180,
+      "guestStateSha256": "9223852c992322e7ae0ace340fd1bfb7529367704404c281b6ad78715048fd14",
+      "combinedFieldsPerSec": {
+        "baseline": 205.14,
+        "pkg": 250.139
+      },
+      "samples": {
+        "baseline": [
+          [879.4, 4.9, 5, 5.6, 5.9],
+          [879.1, 4.9, 5, 5.2, 5.5],
+          [876.7, 4.9, 5, 5.2, 5.5],
+          [874.6, 4.8, 5, 5, 5.7]
+        ],
+        "pkg": [
+          [717.2, 4, 4.1, 4.4, 4.7],
+          [720.2, 4, 4.1, 4.3, 4.3],
+          [720.6, 4, 4.1, 4.2, 4.9],
+          [720.4, 4, 4.1, 4.2, 4.6]
+        ]
+      },
+      "experimentStatsLastGuest": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    },
+    "prism-same-build": {
+      "warmupFields": 100,
+      "timedFields": 180,
+      "guestStateSha256": "9223852c992322e7ae0ace340fd1bfb7529367704404c281b6ad78715048fd14",
+      "combinedFieldsPerSec": {
+        "baseline": 247.661,
+        "pkg": 250.217
+      },
+      "samples": {
+        "baseline": [
+          [756.9, 4.1, 4.7, 4.9, 5.5],
+          [717.4, 4, 4.1, 4.3, 4.6],
+          [715.2, 4, 4.1, 4.2, 4.7],
+          [717.7, 4, 4.1, 4.3, 4.6]
+        ],
+        "pkg": [
+          [719, 4, 4.1, 4.3, 4.9],
+          [721.8, 4, 4.1, 4.2, 4.3],
+          [718.3, 4, 4.1, 4.2, 4.5],
+          [718.4, 4, 4.1, 4.3, 5]
+        ]
+      },
+      "experimentStatsLastGuest": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    },
+    "star-production": {
+      "warmupFields": 100,
+      "timedFields": 180,
+      "guestStateSha256": "241c09f3a6164828edadad2ec9edd0c010d637e9b48260285902fedb4071a65a",
+      "combinedFieldsPerSec": {
+        "baseline": 204.918,
+        "pkg": 259.086
+      },
+      "samples": {
+        "baseline": [
+          [881.3, 4.9, 5, 5.5, 6.1],
+          [879.2, 4.9, 5, 5.1, 5.7],
+          [877.5, 4.9, 5, 5.1, 5.6],
+          [875.6, 4.9, 5, 5.2, 5.8]
+        ],
+        "pkg": [
+          [693.8, 3.9, 4, 4.1, 4.4],
+          [694.8, 3.9, 4, 4.1, 4.1],
+          [695.1, 3.8, 4, 4.1, 4.4],
+          [695.3, 3.8, 4, 4.1, 4.8]
+        ]
+      },
+      "experimentStatsLastGuest": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    },
+    "star-same-build": {
+      "warmupFields": 100,
+      "timedFields": 180,
+      "guestStateSha256": "241c09f3a6164828edadad2ec9edd0c010d637e9b48260285902fedb4071a65a",
+      "combinedFieldsPerSec": {
+        "baseline": 258.314,
+        "pkg": 258.723
+      },
+      "samples": {
+        "baseline": [
+          [704, 3.9, 4, 4.5, 4.9],
+          [697.7, 3.9, 4, 4.2, 4.5],
+          [693.8, 3.8, 4, 4.2, 4.7],
+          [691.8, 3.8, 4, 4.1, 4.6]
+        ],
+        "pkg": [
+          [695.4, 3.9, 4, 4.1, 4.5],
+          [698.2, 3.9, 4, 4.1, 4.1],
+          [693.4, 3.8, 4, 4.1, 4.6],
+          [695.9, 3.9, 4, 4.1, 4.6]
+        ]
+      },
+      "experimentStatsLastGuest": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    }
+  },
+  "player": {
+    "prism-cached-player-1-baseline": {
+      "variant": "baseline",
+      "windows": [
+        [3004.5, 16.7, 20, 21.3, 21.8, 0, 1, 131072, 0, 0],
+        [3013.3, 16.7, 19, 19.8, 21.9, 0, 1, 133120, 0, 0]
+      ],
+      "firstFieldMs": 149,
+      "readyMs": 80.016,
+      "readyRssKiB": 764576,
+      "afterRunRssKiB": 1059872,
+      "experimentStats": null
+    },
+    "prism-cached-player-2-on": {
+      "variant": "on",
+      "windows": [
+        [3010.2, 16.6, 20.2, 21.2, 21.8, 0, 1, 133120, 0, 0],
+        [3011, 16.7, 19, 20.9, 21.6, 0, 1, 133120, 0, 0]
+      ],
+      "firstFieldMs": 148,
+      "readyMs": 70.011,
+      "readyRssKiB": 766560,
+      "afterRunRssKiB": 1064432,
+      "experimentStats": [5, 0, 0, 5, 520, 397681, 0, 134336, 1024, 0]
+    },
+    "prism-cached-player-3-off": {
+      "variant": "off",
+      "windows": [
+        [3009.2, 16.6, 20.5, 21.5, 22.4, 0, 1, 133120, 0, 0],
+        [3010.5, 16.8, 18.7, 19.9, 20.5, 0, 1, 133120, 0, 0]
+      ],
+      "firstFieldMs": 148.8,
+      "readyMs": 85.115,
+      "readyRssKiB": 771072,
+      "afterRunRssKiB": 1063184,
+      "experimentStats": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    },
+    "prism-cached-player-4-off": {
+      "variant": "off",
+      "windows": [
+        [3006.5, 16.7, 20.5, 22.2, 22.5, 0, 1, 133120, 0, 0],
+        [3011.1, 16.7, 18.7, 21.3, 21.5, 0, 1, 133120, 0, 0]
+      ],
+      "firstFieldMs": 143.7,
+      "readyMs": 79.605,
+      "readyRssKiB": 768288,
+      "afterRunRssKiB": 1066688,
+      "experimentStats": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    },
+    "prism-cached-player-5-on": {
+      "variant": "on",
+      "windows": [
+        [3008.1, 16.7, 20.2, 21.1, 21.4, 0, 1, 133120, 0, 0],
+        [3008.1, 16.7, 18.5, 20.6, 22.2, 0, 1, 133120, 0, 0]
+      ],
+      "firstFieldMs": 148,
+      "readyMs": 78.621,
+      "readyRssKiB": 768800,
+      "afterRunRssKiB": 1066032,
+      "experimentStats": [5, 0, 0, 5, 520, 397681, 0, 134336, 1024, 0.19999980926513672]
+    },
+    "prism-cached-player-6-baseline": {
+      "variant": "baseline",
+      "windows": [
+        [3007.9, 16.6, 18.4, 19.5, 19.7, 0, 1, 133120, 0, 0],
+        [3010.2, 16.7, 19.3, 21.6, 22.1, 0, 1, 133120, 0, 0]
+      ],
+      "firstFieldMs": 153.9,
+      "readyMs": 87.104,
+      "readyRssKiB": 766384,
+      "afterRunRssKiB": 1067072,
+      "experimentStats": null
+    },
+    "prism-courier-player-1-baseline": {
+      "variant": "baseline",
+      "windows": [
+        [3008.7, 16.7, 19.1, 21.5, 21.5, 0, 1, 131072, 0, 0],
+        [3011.1, 16.7, 20.3, 21.8, 22.7, 0, 1, 133120, 0, 0]
+      ],
+      "firstFieldMs": 147.2,
+      "readyMs": 72.241,
+      "readyRssKiB": 764672,
+      "afterRunRssKiB": 1062544,
+      "experimentStats": null
+    },
+    "prism-courier-player-2-on": {
+      "variant": "on",
+      "windows": [
+        [3005.7, 16.6, 20.3, 21.3, 21.5, 0, 1, 133120, 0, 0],
+        [3013, 16.7, 19.5, 21, 21.3, 0, 1, 133120, 0, 0]
+      ],
+      "firstFieldMs": 148.7,
+      "readyMs": 85.942,
+      "readyRssKiB": 767344,
+      "afterRunRssKiB": 1059824,
+      "experimentStats": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    },
+    "prism-courier-player-3-off": {
+      "variant": "off",
+      "windows": [
+        [3007, 16.6, 19.6, 21.1, 21.7, 0, 1, 133120, 0, 0],
+        [3008.4, 16.7, 18.6, 19.3, 19.6, 0, 1, 133120, 0, 0]
+      ],
+      "firstFieldMs": 144.5,
+      "readyMs": 77.999,
+      "readyRssKiB": 767984,
+      "afterRunRssKiB": 1058576,
+      "experimentStats": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    },
+    "prism-courier-player-4-off": {
+      "variant": "off",
+      "windows": [
+        [3007.1, 16.7, 18.4, 19.3, 20.8, 0, 1, 133120, 0, 0],
+        [3007.6, 16.6, 20.4, 21.6, 23.2, 0, 1, 133120, 0, 0]
+      ],
+      "firstFieldMs": 155.5,
+      "readyMs": 95.654,
+      "readyRssKiB": 766528,
+      "afterRunRssKiB": 1057920,
+      "experimentStats": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    },
+    "prism-courier-player-5-on": {
+      "variant": "on",
+      "windows": [
+        [3006.9, 16.7, 18.4, 19.4, 20.6, 0, 1, 131072, 0, 0],
+        [3011.9, 16.7, 19.6, 21, 21.2, 0, 1, 133120, 0, 0]
+      ],
+      "firstFieldMs": 148,
+      "readyMs": 87.878,
+      "readyRssKiB": 768880,
+      "afterRunRssKiB": 1059600,
+      "experimentStats": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+    },
+    "prism-courier-player-6-baseline": {
+      "variant": "baseline",
+      "windows": [
+        [3006.8, 16.6, 20, 21.8, 22.3, 0, 1, 133120, 0, 0],
+        [3013.5, 16.7, 19, 20.9, 22.1, 0, 1, 133120, 0, 0]
+      ],
+      "firstFieldMs": 142.7,
+      "readyMs": 71.289,
+      "readyRssKiB": 764640,
+      "afterRunRssKiB": 1059488,
+      "experimentStats": null
+    }
+  },
+  "focusedValidation": {
+    "browser": "158.0.8127.89",
+    "compatible": false,
+    "runs": [
+      {
+        "name": "exact",
+        "fields": [1, 1],
+        "states": [
+          {
+            "master": [7, 11, 3892934658, 11, 15, 7, 15, 6, 24589],
+            "slave": [7, 7, 15],
+            "beforeBreak": 4294967293,
+            "exceptions": 2
+          },
+          {
+            "master": [7, 11, 3892934658, 11, 15, 7, 15, 6, 24589],
+            "slave": [7, 7, 15],
+            "beforeBreak": 4294967293,
+            "exceptions": 2
+          }
+        ],
+        "stats": null
+      },
+      {
+        "name": "relaxed",
+        "fields": [1, 1],
+        "states": [
+          {
+            "master": [7, 11, 3892934658, 11, 15, 7, 15, 6, 24589],
+            "slave": [7, 7, 15],
+            "beforeBreak": 4294967293,
+            "exceptions": 2
+          },
+          {
+            "master": [7, 11, 3892934658, 11, 15, 7, 15, 6, 24589],
+            "slave": [7, 7, 15],
+            "beforeBreak": 4294967293,
+            "exceptions": 2
+          }
+        ],
+        "stats": null
+      },
+      {
+        "name": "same-build-off",
+        "fields": [1, 1],
+        "states": [
+          {
+            "master": [7, 11, 3892934658, 11, 15, 7, 15, 6, 24589],
+            "slave": [7, 7, 15],
+            "beforeBreak": 4294967293,
+            "exceptions": 2
+          },
+          {
+            "master": [7, 11, 3892934658, 11, 15, 7, 15, 6, 24589],
+            "slave": [7, 7, 15],
+            "beforeBreak": 4294967293,
+            "exceptions": 2
+          }
+        ],
+        "stats": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+      },
+      {
+        "name": "jit",
+        "fields": [1, 1],
+        "states": [
+          {
+            "master": [7, 11, 3892934658, 11, 15, 7, 15, 6, 24589],
+            "slave": [7, 7, 15],
+            "beforeBreak": 4294967293,
+            "exceptions": 2
+          },
+          {
+            "master": [7, 11, 3892934658, 11, 15, 7, 15, 6, 24589],
+            "slave": [7, 7, 15],
+            "beforeBreak": 4294967293,
+            "exceptions": 2
+          }
+        ],
+        "stats": [47, 0, 35, 5, 345, 3020, 1651, 776, 2805, 0.8000001907348633]
+      }
+    ],
+    "denseStats": [7, 0, 0, 7, 875, 1586987, 0, 202560, 33494, 0.8000001907348633],
+    "fallbackStats": [1, 1, 0, 0, 0, 0, 0, 0, 0, 1.000000238418579],
+    "fallbackState": ["5", "2041707", 204172, 0, 204172, 204170, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 101707776, 532, 241, 0, 0, 0, 0, 0],
+    "expectedDense": ["5", "2041707", 204172, 0, 204172, 204170, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 101707776, 532, 241, 0, 0, 0, 0, 0],
+    "wrap": {
+      "sr": 241,
+      "registers": [0, 0, 2]
+    },
+    "vectorsChecked": 123,
+    "cost": {
+      "blocks": 256,
+      "generatedBytes": 39040,
+      "generationMs": 0.3000001907348633,
+      "compileMs": 3.6999998092651367,
+      "instantiateMs": 0.3000001907348633,
+      "warmNs": [2.6999999284744263, 2.9000000953674316, 2.6999999284744263, 1.8000000715255737, 1.7999999523162842],
+      "sr": 241,
+      "linearByteLength": 16711680
+    }
+  },
+  "compatibleValidation": {
+    "browser": "158.0.8127.89",
+    "compatible": true,
+    "runs": [
+      {
+        "name": "exact",
+        "fields": [1, 1],
+        "states": [
+          {
+            "master": [7, 11, 3892934658, 11, 15, 7, 15, 6, 24589],
+            "slave": [7, 7, 15],
+            "beforeBreak": 4294967293,
+            "exceptions": 2
+          },
+          {
+            "master": [7, 11, 3892934658, 11, 15, 7, 15, 6, 24589],
+            "slave": [7, 7, 15],
+            "beforeBreak": 4294967293,
+            "exceptions": 2
+          }
+        ],
+        "stats": null
+      },
+      {
+        "name": "relaxed",
+        "fields": [1, 1],
+        "states": [
+          {
+            "master": [7, 11, 3892934658, 11, 15, 7, 15, 6, 24589],
+            "slave": [7, 7, 15],
+            "beforeBreak": 4294967293,
+            "exceptions": 2
+          },
+          {
+            "master": [7, 11, 3892934658, 11, 15, 7, 15, 6, 24589],
+            "slave": [7, 7, 15],
+            "beforeBreak": 4294967293,
+            "exceptions": 2
+          }
+        ],
+        "stats": null
+      },
+      {
+        "name": "same-build-off",
+        "fields": [1, 1],
+        "states": [
+          {
+            "master": [7, 11, 3892934658, 11, 15, 7, 15, 6, 24589],
+            "slave": [7, 7, 15],
+            "beforeBreak": 4294967293,
+            "exceptions": 2
+          },
+          {
+            "master": [7, 11, 3892934658, 11, 15, 7, 15, 6, 24589],
+            "slave": [7, 7, 15],
+            "beforeBreak": 4294967293,
+            "exceptions": 2
+          }
+        ],
+        "stats": [0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+      },
+      {
+        "name": "jit",
+        "fields": [1, 1],
+        "states": [
+          {
+            "master": [7, 11, 3892934658, 11, 15, 7, 15, 6, 24589],
+            "slave": [7, 7, 15],
+            "beforeBreak": 4294967293,
+            "exceptions": 2
+          },
+          {
+            "master": [7, 11, 3892934658, 11, 15, 7, 15, 6, 24589],
+            "slave": [7, 7, 15],
+            "beforeBreak": 4294967293,
+            "exceptions": 2
+          }
+        ],
+        "stats": [47, 0, 35, 5, 345, 3020, 1651, 776, 2805, 0.5999999046325684]
+      }
+    ],
+    "denseStats": [7, 0, 0, 7, 875, 1586987, 0, 202560, 33494, 0.7999999523162842],
+    "fallbackStats": [1, 1, 0, 0, 0, 0, 0, 0, 0, 0.9000000953674316],
+    "vectorsChecked": 123
+  },
+  "validation": {
+    "nativePassed": 1558,
+    "fixtureRegistry": "passed",
+    "nativeClippy": "passed",
+    "wasmClippy": "passed",
+    "fullPinnedBrowserVersion": "145.0.7632.6",
+    "fullPinnedBrowserGroups": 78,
+    "archivedBuildPinnedBrowserGroups": ["sh2Fetch", "interruptEntry", "dmacBus", "hardwareBoundaries"],
+    "fullPinnedBrowserCandidateWasmSha256": "662877548d20dc8704c5e3f5e077abf50172b3fad6873e973d12b462e3286b7f",
+    "chrome158FullscreenTimeoutReproducedOnMain": true
+  }
+}
