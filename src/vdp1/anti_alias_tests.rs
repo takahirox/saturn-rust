@@ -132,3 +132,39 @@ fn rgb_character_dots_decode_end_codes_and_transparency_by_top_bits() {
         [0x801F, 0x4001, 0, 0x83E0, 0x77BE, 0x7FFF, 0, 0xFC00]
     );
 }
+
+#[test]
+fn expanded_rows_count_each_end_code_dot_once() {
+    // An 8x1 RGB row expanded to 16 dots repeats every character dot. The
+    // repeated first end code is one read; the row ends at the second one.
+    let texture = [
+        0x801F, 0x7FFF, 0x83E0, 0x8400, 0xFC00, 0x7FFF, 0x8001, 0x8002,
+    ];
+    let mut words = vec![(0, 2), (4, 0x28), (8, 0x200), (10, 0x0101)];
+    for (i, (x, y)) in [(0u16, 0u16), (15, 0), (15, 0), (0, 0)]
+        .into_iter()
+        .enumerate()
+    {
+        words.push((12 + i * 4, x));
+        words.push((14 + i * 4, y));
+    }
+    let (v, _) = run(&words, &texture);
+    let row = (0..16).map(|x| pixel(&v, x, 0)).collect::<Vec<_>>();
+    assert_eq!(
+        row,
+        [
+            0x801F, 0x801F, 0, 0, 0x83E0, 0x83E0, 0x8400, 0x8400, 0xFC00, 0xFC00, 0, 0, 0, 0, 0, 0
+        ]
+    );
+    // Horizontal flip reads the row from its last dot.
+    words[0] = (0, 0x12);
+    let (v, _) = run(&words, &texture);
+    let row = (0..16).map(|x| pixel(&v, x, 0)).collect::<Vec<_>>();
+    assert_eq!(
+        row,
+        [
+            0x8002, 0x8002, 0x8001, 0x8001, 0, 0, 0xFC00, 0xFC00, 0x8400, 0x8400, 0x83E0, 0x83E0,
+            0, 0, 0, 0
+        ]
+    );
+}

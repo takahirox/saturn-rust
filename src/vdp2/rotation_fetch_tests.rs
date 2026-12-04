@@ -755,9 +755,11 @@ fn high_resolution_normal_background_and_sprite_composition_keep_output_x() {
             v.background(0, x, 0, false).unwrap().rgb,
             spatial_rgb(spatial_color(x + 65))[..3]
         );
+        // A 16-bit framebuffer dot covers two 640-dot outputs (Mednafen;
+        // VDP1 §1.2 defines only 8-bit dots for high resolution).
         assert_eq!(
             v.sprite(&sprites, x, 0).layer.unwrap().rgb,
-            spatial_rgb(spatial_color(x + 129))[..3]
+            spatial_rgb(spatial_color(x / 2 + 129))[..3]
         );
     }
     // Ordinary render/composition picks the sprite's live output-coordinate
@@ -766,8 +768,18 @@ fn high_resolution_normal_background_and_sprite_composition_keep_output_x() {
     for x in 0..16 {
         assert_eq!(
             &frame[x * 4..x * 4 + 4],
-            spatial_rgb(spatial_color(x + 129))
+            spatial_rgb(spatial_color(x / 2 + 129))
         );
+    }
+    // The 1024-dot 8-bit framebuffer supplies one byte per output dot.
+    let mut bytes = Vdp1::default();
+    bytes.write16(crate::vdp1::REGISTERS, 1).unwrap();
+    for x in 0..16 {
+        bytes.draw_buffer_mut()[x] = 0x10 + x as u8;
+    }
+    bytes.vblank_out();
+    for x in 0..16 {
+        assert_eq!(v.sprite_data(&bytes, x, 0), 0x10 + x as u16);
     }
     v.write16(VDP2 + 0xF0, 0).unwrap();
     let frame = v.composite(&sprites).unwrap();

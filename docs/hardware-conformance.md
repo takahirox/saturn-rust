@@ -4561,3 +4561,50 @@ portrait and name order, and its grid portrait now changes one field
 earlier, together with the full-length portrait. The remaining Issue #17
 criteria are unchanged.
 
+## Retail playback: field parity, high-resolution sprites and end codes (2026-12-05)
+
+Related to #17. Local diagnosis with the private JP v1.01 BIOS and retail discs
+(no private media or traces are published) found four more differences from
+Beetle Saturn (built from Mednafen):
+
+- **Sprites shook vertically in double-density interlace.** A title reads
+  TVSTAT at the end of VBLANK and sets FBCR.DIL for the next field from ODD.
+  The model changed ODD at line zero, so a read on the last blank lines
+  returned the ending field. Every other drawn frame used the opposite line
+  parity, and VDP1 text and windows moved by one 480-line row against the
+  backgrounds.
+- **A loading screen occupied the left half in 640-dot mode.** The title draws
+  16-bit sprites for a 320-dot layout while VDP2 scans 640 dots in double
+  interlace. The model read 16-bit dot `x` for output dot `x`.
+- **Expanded sprites lost rows.** A town scene draws 40×40 RGB characters on
+  42×41 quads with end codes enabled. Each row is bounded by an end code on
+  both sides. Expansion repeats some dots, and the model counted a repeated
+  end code twice, which ended the row before its body. Heads showed a
+  horizontal gap.
+- **Relaxed playback showed two portraits for one field again.** Since the
+  previous section, the CPU keeps running during its cycle-steal DMAC block,
+  with no cost for the bus it shares. Machi's selection screen then advanced
+  one field early, as described for #256.
+
+| Behavior | Previous model | Implementation | Evidence |
+| --- | --- | --- | --- |
+| TVSTAT ODD and VCNT parity in interlace | Field parity changed at line zero | `Raster::status_odd` in [timing.rs](../src/timing.rs) reports the next field from Mednafen's vertical-sync line (VTimings, one line early in interlace); the scan parity that selects output rows still changes at line zero | `status_parity_changes_at_vertical_sync_and_scan_parity_at_line_zero` and the updated `vertical_counter_uses_v0_except_for_double_density_field_parity` |
+| 16-bit VDP1 framebuffer with 640/704-dot VDP2 modes | Output dot `x` read 16-bit dot `x` | `Vdp2::sprite_data` in [rotation.rs](../src/vdp2/rotation.rs) reads dot `x/2`. VDP1 §1.2 defines high resolution only with 8-bit dots, which still supply one byte per output dot; Mednafen repeats each 16-bit dot | `high_resolution_normal_background_and_sprite_composition_keep_output_x` now expects the repeated 16-bit dot and checks 8-bit bytes |
+| End codes on expanded rows | Every drawn dot that sampled an end code counted | One count per character dot read (`RasterLine::end_code_dot` in [vdp1.rs](../src/vdp1.rs)): ST-013 §6.3 ends a row on the second end code read, and an expanded dot is one read. Mednafen also counts per texel step | `expanded_rows_count_each_end_code_dot_once` in [anti-alias vectors](../src/vdp1/anti_alias_tests.rs), both directions; it fails on the previous model |
+| Relaxed playback CPU accesses during a cycle-steal DMAC block | No cost | Mednafen's per-access penalty, 23 clocks for 16-byte units outside High Work RAM and 19 otherwise (`Dma::cycle_steal_penalty` in [dma.rs](../src/onchip/dma.rs)); the exact scheduler keeps its unit arbitration | Existing relaxed-playback vectors pass unchanged |
+
+The high-resolution readout and the relaxed penalty follow a reference
+emulator, not a manual or hardware measurement. Locally:
+
+- The name-entry and dialogue screens no longer alternate between two
+  vertical positions. Before the fix, 198 rows changed every field.
+- The loading screen matches Beetle's layout.
+- The town character draws its whole head, matching Beetle's frames for the
+  same texture.
+- Across twelve selection moves, relaxed frames show no doubled portrait;
+  they differ from exact frames only by name redraw timing.
+- The previous section's portrait scene shows no dark field in relaxed
+  playback for fields 7,000–11,000.
+
+The remaining Issue #17 criteria are unchanged.
+

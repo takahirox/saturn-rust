@@ -105,6 +105,9 @@ struct RasterLine {
     dot: i32,
     last: i32,
     end_codes: u8,
+    /// Character dot of the last end code counted: an expanded dot repeats
+    /// one read and is counted once.
+    end_code_dot: Option<usize>,
     texture: Option<TextureLine>,
     /// Sprite and polygon rows fill each diagonal step with one extra dot.
     anti_alias: bool,
@@ -375,6 +378,9 @@ impl Vdp1 {
     }
     pub(crate) fn rotated_scanout(&self) -> bool {
         self.tvmr & 2 != 0
+    }
+    pub(crate) fn eight_bit_scanout(&self) -> bool {
+        self.tvmr & 1 != 0
     }
     pub(crate) fn exclusive_scanout(&self) -> bool {
         self.tvmr & 7 == 4
@@ -1344,6 +1350,7 @@ impl Vdp1 {
             dot: 0,
             last: a.distance(b),
             end_codes: 0,
+            end_code_dot: None,
             texture: None,
             anti_alias: kind <= 4,
             anti_aliased: false,
@@ -1482,9 +1489,15 @@ impl Vdp1 {
                 // leaves the dot transparent (reference VDP1). The dot
                 // itself counts an end code, not its extra dot.
                 if end && c[2] & 0x80 == 0 {
-                    if extra || high_speed {
+                    // ST-013 §6.3: a row ends when two end codes are read.
+                    // Expansion repeats one character dot without another
+                    // read, so its repeats do not count again (Mednafen also
+                    // counts per texel step). Otherwise a doubled outline end
+                    // code ended Shining Force III's expanded sprite rows.
+                    if extra || high_speed || line.end_code_dot == Some(pixel) {
                         return;
                     }
+                    line.end_code_dot = Some(pixel);
                     line.end_codes += 1;
                     if line.end_codes == 2 {
                         line.dot = line.last;

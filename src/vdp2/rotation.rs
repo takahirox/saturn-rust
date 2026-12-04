@@ -210,7 +210,17 @@ impl Vdp2 {
             } else {
                 y
             };
-            return sprites.display_pixel(x, row);
+            // VDP1 §1.2 defines high resolution with 8-bit dots, one byte per
+            // 640/704 dot. It does not define a 16-bit framebuffer there;
+            // Mednafen reads 16-bit cell x/2, repeating each dot twice. Code R's
+            // loading screen draws 16-bit sprites for a 320-dot layout in
+            // 640-dot double interlace and relies on that repetition.
+            let column = if self.word(0) & 2 != 0 && !sprites.eight_bit_scanout() {
+                x / 2
+            } else {
+                x
+            };
+            return sprites.display_pixel(column, row);
         }
         // ST-058 p.159: line starts are signed Q10.9 and horizontal
         // increments signed Q2.9. Discard seven low Q16 bits BEFORE adding
@@ -915,7 +925,7 @@ mod tests {
             let mut v = Vdp2::default();
             v.write16(VDP2, 0x80C0).unwrap();
             v.write16(VDP2 + 0xBE, 0x8000).unwrap();
-            v.scan_field(odd);
+            v.scan_field(odd, odd);
             for base in [0, 0x80] {
                 for (off, value) in [
                     (0, 0x0FFFFFC0),

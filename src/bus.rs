@@ -1525,7 +1525,8 @@ impl Bus {
                     .deadline(self.raster.active_clocks() + self.raster.clocks_to_line_zero());
                 self.smpc.vblank_out_after(active);
                 self.vdp1.begin_field();
-                self.vdp2.scan_field(self.raster.odd());
+                self.vdp2
+                    .scan_field(self.raster.odd(), self.raster.status_odd());
                 if self.render_video() && self.raster.line == 0 {
                     self.vdp2.begin_scanline(0);
                 }
@@ -1540,7 +1541,8 @@ impl Bus {
         }
         let (h, v) = self.raster.counters();
         self.vdp2.counters(h, v);
-        self.vdp2.scan_field(self.raster.odd());
+        self.vdp2
+            .scan_field(self.raster.odd(), self.raster.status_odd());
     }
 
     /// SMPC §§2.3.9–10: PLL change resets the listed LSIs, not work RAM,
@@ -2765,6 +2767,14 @@ impl CpuBus<'_> {
                 );
             }
             if self.bus.fast_running {
+                if first {
+                    // A cycle-steal DMAC block returns the bus after each
+                    // unit; relaxed playback charges its share per access.
+                    let chip = &self.bus.onchip[self.processor as usize];
+                    chip.add_external_wait_clocks(
+                        chip.dma.cycle_steal_penalty(chip.serial_dma_requests()),
+                    );
+                }
                 self.post_fast_write(write, first, base, waits_before);
             }
         }

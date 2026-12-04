@@ -110,8 +110,32 @@ impl Raster {
         self.phase %= self.line_clocks();
         self.line %= self.field_lines();
     }
+    /// Field parity of the image being scanned. It changes at line zero.
     pub(crate) fn odd(&self) -> bool {
         self.mode & 0xC0 == 0 || self.fields.is_multiple_of(2)
+    }
+    /// TVSTAT ODD and the VCNT parity bit report the field that the next
+    /// vertical sync starts. In interlace, Mednafen toggles that parity when
+    /// the vertical counter reaches the vertical-sync phase (its VTimings
+    /// table, one line early in interlace), not at line zero. Games read
+    /// ODD at the end of VBLANK to choose the VDP1 DIL line parity for the
+    /// next field. The modelled edge is the start of that line.
+    pub(crate) fn status_odd(&self) -> bool {
+        let odd = self.odd();
+        if self.mode & 4 == 0 && self.mode & 0xC0 != 0 && self.line >= self.vsync_line() {
+            !odd
+        } else {
+            odd
+        }
+    }
+    fn vsync_line(&self) -> u16 {
+        let height = self.mode >> 4 & 3;
+        let start = if self.pal {
+            [0x103, 0x10B, 0x113, 0x113][usize::from(height)]
+        } else {
+            [0xED, 0xF5, 0xED, 0xF5][usize::from(height)]
+        };
+        start - 1
     }
     pub(crate) fn display_lines(&self) -> u16 {
         if self.mode & 4 != 0 {
@@ -166,7 +190,7 @@ impl Raster {
             self.phase / 4 * 2
         };
         let vertical = if self.mode & 4 == 0 && self.mode & 0xC0 == 0xC0 {
-            self.line * 2 + u16::from(!self.odd())
+            self.line * 2 + u16::from(!self.status_odd())
         } else {
             self.line
         };
@@ -435,8 +459,11 @@ mod tests {
                         (511, 511, 1022, 1023),
                     ] {
                         r.line = line;
+                        // Lines from the NTSC 224-line vertical-sync edge
+                        // (236) report the next field's parity.
+                        let next_field = horizontal < 4 && interlace != 0 && line >= 236;
                         let expected = if horizontal < 4 && interlace == 0xC0 {
-                            if field % 2 == 0 {
+                            if (field % 2 == 0) != next_field {
                                 double_odd
                             } else {
                                 double_even
@@ -453,6 +480,52 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+    #[test]
+    fn status_parity_changes_at_vertical_sync_and_scan_parity_at_line_zero() {
+        // Mednafen VTimings vsync begin (NTSC 0xED/0xF5, PAL 0x103/0x10B/
+        // 0x113), one line early in interlace.
+        for (pal, height, edge) in [
+            (false, 0, 236),
+            (false, 0x10, 244),
+            (true, 0, 258),
+            (true, 0x10, 266),
+            (true, 0x20, 274),
+        ] {
+            for interlace in [0x80, 0xC0] {
+                let mut r = Raster {
+                    pal,
+                    ..Raster::default()
+                };
+                r.configure(0x8000 | height | interlace);
+                for field in 0..2 {
+                    r.fields = field;
+                    let odd = field == 0;
+                    for line in [0, edge - 1] {
+                        r.line = line;
+                        assert_eq!(
+                            (r.odd(), r.status_odd()),
+                            (odd, odd),
+                            "{pal} {height:X} {line}"
+                        );
+                    }
+                    r.line = edge;
+                    assert_eq!(
+                        (r.odd(), r.status_odd()),
+                        (odd, !odd),
+                        "{pal} {height:X} {edge}"
+                    );
+                }
+            }
+            let mut r = Raster {
+                pal,
+                ..Raster::default()
+            };
+            r.configure(0x8000 | height);
+            r.fields = 1;
+            r.line = edge;
+            assert!(r.status_odd(), "non-interlace stays odd");
         }
     }
     #[test]
