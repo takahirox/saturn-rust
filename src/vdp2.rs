@@ -29,6 +29,7 @@ pub struct Vdp2 {
     live_counters: (u16, u16),
     pub(crate) pal: bool,
     odd: bool,
+    status_odd: bool,
     latched_counters: Cell<(u16, u16)>,
     external_latched: Cell<bool>,
     pub(crate) scanning: Vec<u8>,
@@ -61,6 +62,7 @@ impl Default for Vdp2 {
             live_counters: (0, 0),
             pal: false,
             odd: true,
+            status_odd: true,
             latched_counters: Cell::new((0, 0)),
             external_latched: Cell::new(false),
             scanning: Vec::new(),
@@ -164,6 +166,7 @@ impl Vdp2 {
             live_counters: self.live_counters,
             pal: self.pal,
             odd: self.odd,
+            status_odd: self.status_odd,
             latched_counters: Cell::new(self.latched_counters.get()),
             external_latched: Cell::new(self.external_latched.get()),
             scanning: self.scanning.clone(),
@@ -221,7 +224,7 @@ impl Vdp2 {
             return Ok(u16::from(self.external_latched.replace(false)) << 9
                 | u16::from(self.vblank || self.word(0) & 0x8000 == 0) << 3
                 | u16::from(self.hblank) << 2
-                | u16::from(self.odd || self.word(0) & 0xC0 == 0) << 1
+                | u16::from(self.status_odd || self.word(0) & 0xC0 == 0) << 1
                 | u16::from(self.pal));
         }
         match offset {
@@ -235,8 +238,11 @@ impl Vdp2 {
         }
         Ok(self.word(offset))
     }
-    pub(crate) fn scan_field(&mut self, odd: bool) {
+    /// `odd` selects the output rows of the field being scanned;
+    /// `status_odd` is the parity TVSTAT reports (see `Raster::status_odd`).
+    pub(crate) fn scan_field(&mut self, odd: bool, status_odd: bool) {
         self.odd = odd;
+        self.status_odd = status_odd;
     }
     pub(crate) fn counters(&mut self, horizontal: u16, vertical: u16) {
         self.live_counters = (horizontal & 0x3FF, vertical & 0x3FF);

@@ -286,6 +286,32 @@ impl Dma {
                     && (c.control & 0x200 != 0 || Self::requested(c, serial))
             })
     }
+    /// Relaxed playback's cost per CPU external access while a cycle-steal
+    /// block transfers. Mednafen adds 23 clocks for 16-byte units outside
+    /// high work RAM and 19 otherwise to every CPU external access while a
+    /// channel runs; the exact scheduler arbitrates each unit instead.
+    pub(crate) fn cycle_steal_penalty(&self, serial: [bool; 2]) -> u32 {
+        if self.operation & 7 != 1 {
+            return 0;
+        }
+        self.channels
+            .iter()
+            .filter(|c| {
+                c.control & 3 == 1
+                    && c.control & 0x10 == 0
+                    && (c.control & 0x200 != 0 || Self::requested(c, serial))
+            })
+            .map(|c| {
+                if c.control >> 10 & 3 == 3 && c.source & c.destination & 0x0600_0000 != 0x0600_0000
+                {
+                    23
+                } else {
+                    19
+                }
+            })
+            .max()
+            .unwrap_or(0)
+    }
     pub(crate) fn burst_requested(&self, serial: [bool; 2]) -> bool {
         self.operation & 7 == 1
             && self

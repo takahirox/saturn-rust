@@ -6701,7 +6701,9 @@ library, all hardware tests and debugger instruction steps.
   advance over the same interval. CPUs yield while an SCU DMA owns the bus,
   and a CPU also yields while its own burst DMAC block is active. A
   cycle-steal block returns the bus after each unit, so the CPU keeps
-  executing, as in the exact scheduler and Mednafen.
+  executing, as in the exact scheduler and Mednafen. Each of its external
+  accesses then pays Mednafen's per-access DMA penalty (23 clocks for 16-byte
+  units outside High Work RAM, 19 otherwise) for the units it waits behind.
 - External CPU stores are posted as in the exact scheduler's write buffer:
   acceptance costs one clock, and the next external access of that CPU waits
   for the beats to finish.

@@ -167,7 +167,7 @@ fn scheduled_normal_layers_use_selected_rows_retain_words_and_exclude_cell_scrol
                     if layer < 2 {
                         reg(&mut v, 0x9A, 1 << (layer * 8));
                     }
-                    v.scan_field(field == 0);
+                    v.scan_field(field == 0, field == 0);
                     let line = code + 2;
                     for phase in (0..160).step_by(4) {
                         v.acquire_display(field, line, phase, (phase as usize / 4) % 8);
@@ -268,7 +268,7 @@ fn rotation_sizes_parameters_fields_and_independent_rbg1_density_have_literal_pi
                         reg(&mut v, 0xB0, parameter);
                         reg(&mut v, 0x22, code << 12 | code << 8 | selected);
                         for field in 0..2u64 {
-                            v.scan_field(field == 0);
+                            v.scan_field(field == 0, field == 0);
                             for line in 0..4u16 {
                                 v.begin_scanline(line as usize);
                                 for x in 0..35 {
@@ -347,7 +347,7 @@ fn rotation_mosaic_precedes_translation_scaling_and_coefficient_coordinates() {
                 long(&mut v, table + 0x4C, kx);
                 long(&mut v, table + 0x50, ky);
                 for field in 0..2 {
-                    v.scan_field(field == 0);
+                    v.scan_field(field == 0, field == 0);
                     for line in 0..5u16 {
                         for x in 0..20 {
                             let sy = 5 + usize::from(line) * ky as usize / 65536;
@@ -398,7 +398,7 @@ fn field_boundary_size_enable_and_scroll_updates_refetch_normal_image_rows() {
     ] {
         reg(&mut v, 0x22, mosaic);
         reg(&mut v, 0x74, scroll);
-        v.scan_field(field.is_multiple_of(2));
+        v.scan_field(field.is_multiple_of(2), field.is_multiple_of(2));
         for phase in (0..64).step_by(4) {
             v.acquire_display(field, 0, phase, phase as usize / 4 % 8);
         }
@@ -537,7 +537,7 @@ fn minimum_mosaic_selects_source_row_before_each_applicable_color_decoder() {
                 v.vram[address..address + data.len()].copy_from_slice(data);
                 v.cram[2..4].copy_from_slice(&0x801Fu16.to_be_bytes());
                 v.acquire_rotation_display(&Vdp1::default(), 0, 3, 8, 2);
-                v.scan_field(true);
+                v.scan_field(true, true);
                 v.begin_scanline(3);
                 v.scan_to(&Vdp1::default(), 3, 3);
                 assert_eq!(

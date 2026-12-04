@@ -168,7 +168,8 @@ impl Renderer {
                 Some(RasterEvent::VBlankOut) => {
                     self.video.hblank = self.raster.line != 0;
                     self.video.vblank = false;
-                    self.video.scan_field(self.raster.odd());
+                    self.video
+                        .scan_field(self.raster.odd(), self.raster.status_odd());
                     if self.raster.line == 0 {
                         self.video.begin_scanline(0);
                     }
@@ -189,7 +190,8 @@ impl Renderer {
             }
             let (h, v) = self.raster.counters();
             self.video.counters(h, v);
-            self.video.scan_field(self.raster.odd());
+            self.video
+                .scan_field(self.raster.odd(), self.raster.status_odd());
             if slots {
                 self.acquire();
             }

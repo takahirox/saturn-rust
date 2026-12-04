@@ -24,6 +24,7 @@ fn incremental_texture_coordinates_match_division_at_every_phase_and_live_parity
                                 dot: start,
                                 last: steps,
                                 end_codes: 0,
+                                end_code_dot: None,
                                 texture: None,
                                 anti_alias: false,
                                 anti_aliased: false,

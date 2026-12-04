@@ -1712,7 +1712,8 @@ impl Bus {
         }
         let (h, v) = self.raster.counters();
         self.vdp2.counters(h, v);
-        self.vdp2.scan_field(self.raster.odd());
+        self.vdp2
+            .scan_field(self.raster.odd(), self.raster.status_odd());
         if transactions {
             self.advance_bus_transaction()?;
             self.sample_interrupts();
