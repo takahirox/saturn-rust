@@ -8,6 +8,8 @@ mod access;
 mod composition_tests;
 mod fetch;
 #[cfg(test)]
+mod line_memo_tests;
+#[cfg(test)]
 mod mosaic_tests;
 mod rotation;
 #[cfg(test)]
@@ -22,6 +24,10 @@ pub struct Vdp2 {
     registers: [u8; 0x120],
     validated_pal: Cell<Option<bool>>,
     access_cache: RefCell<access::AccessCache>,
+    /// Line rendering: each normal screen's last resolved eight-dot group.
+    cell_memo: [Cell<Option<CellMemo>>; 4],
+    #[cfg(test)]
+    disable_cell_memo: bool,
     pub vram: Vec<u8>,
     pub cram: Vec<u8>,
     pub vblank: bool,
@@ -47,6 +53,15 @@ pub struct Vdp2 {
     line_tables: tables::LineTables,
     pub(crate) display_fetch: fetch::DisplayFetch,
 }
+/// A normal screen's character lookup for eight source dots: the source
+/// group (`sx / 8`), `sy`, control and format, and the resolved character
+/// base, dot row, horizontal flip, palette and special bits.
+#[derive(Clone, Copy)]
+struct CellMemo {
+    key: (usize, usize, u16, u16),
+    cell: Option<(usize, usize, bool, usize, u16)>,
+}
+
 impl Default for Vdp2 {
     fn default() -> Self {
         Self {
@@ -55,6 +70,9 @@ impl Default for Vdp2 {
             registers: [0; 0x120],
             validated_pal: Cell::new(None),
             access_cache: RefCell::default(),
+            cell_memo: Default::default(),
+            #[cfg(test)]
+            disable_cell_memo: false,
             vram: vec![0; 0x80000],
             cram: vec![0; 0x1000],
             vblank: false,
@@ -834,6 +852,8 @@ impl Vdp2 {
                 usize::from(self.word(0x2C) >> (layer * 8) & 7) * 256,
                 self.word(0x2C) >> (layer * 8 + 4) & 3,
             )
+        } else if self.line_rendering_lookup() {
+            self.memoized_tile(layer, ctl, format, sx, sy)?
         } else {
             self.tile(layer, ctl, format, sx, sy, &mut linear_name)?
         };
@@ -847,6 +867,41 @@ impl Vdp2 {
         self.plan_sample(layer, sample);
         self.plan_linear_tile(layer, x, y, sx, sample, linear_name);
         Some(sample)
+    }
+    /// `tile` for one of the eight dots of a source group. The group's
+    /// first dot performs the lookup, including its name reads; the others
+    /// would re-read the same retained pattern-name words, which changes
+    /// nothing, and reach the same character row.
+    fn memoized_tile(
+        &self,
+        layer: usize,
+        ctl: u16,
+        format: u16,
+        sx: usize,
+        sy: usize,
+    ) -> Option<(usize, usize, usize, u16)> {
+        #[cfg(test)]
+        if self.disable_cell_memo {
+            return self.tile(layer, ctl, format, sx, sy, &mut None);
+        }
+        let key = (sx / 8, sy, ctl, format);
+        let memo = &self.cell_memo[layer];
+        let cell = match memo.get() {
+            Some(m) if m.key == key => m.cell,
+            _ => {
+                let cell = self.tile(layer, ctl, format, sx, sy, &mut None).map(
+                    |(base, pixel, palette, special)| {
+                        // Flipped dots count down from 7; the row is shared.
+                        (base, pixel & !7, pixel & 7 != sx & 7, palette, special)
+                    },
+                );
+                memo.set(Some(CellMemo { key, cell }));
+                cell
+            }
+        };
+        let (base, row, flip, palette, special) = cell?;
+        let dot = if flip { 7 - (sx & 7) } else { sx & 7 };
+        Some((base, row + dot, palette, special))
     }
     // Keep output geometry and unaffected screens in the hardware TV mode.
     // See docs/vdp2-mosaic.md for the field/output/source coordinate table.
@@ -987,6 +1042,9 @@ impl Vdp2 {
         history: &mut [[u8; 3]; 2],
         pixels: &mut [u8],
     ) -> Result<(), String> {
+        for memo in &self.cell_memo {
+            memo.set(None);
+        }
         let (_, height) = self.dimensions();
         let width = columns.len();
         if self.word(0) & 0x8000 == 0 && self.word(0) & 0x100 == 0 {
