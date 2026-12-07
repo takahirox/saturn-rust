@@ -463,7 +463,28 @@ impl super::Bus {
     pub(crate) fn video_journal_enabled(&self) -> bool {
         self.video_domain.is_some()
     }
+    /// Relaxed line rendering: event-free advances are held and joined, so
+    /// their front changes need only be read when the held advance is sent.
+    pub(super) fn video_front_deferred(&mut self) -> bool {
+        #[cfg(test)]
+        if self.eager_front {
+            return false;
+        }
+        self.video_domain
+            .as_mut()
+            .is_some_and(|domain| domain.get_mut().line_rendering)
+    }
+    /// Attach the front changes still marked in VDP1 to the held advance.
+    /// They were all made during that advance's span.
+    pub(crate) fn settle_video_front(&mut self) {
+        if let Some(domain) = &mut self.video_domain
+            && let Some((_, held)) = &mut domain.get_mut().quiet
+        {
+            held.extend(self.vdp1.take_display_journal());
+        }
+    }
     pub(super) fn record_video_command(&mut self, command: Command) {
+        self.settle_video_front();
         if let Some(domain) = &mut self.video_domain {
             domain.get_mut().push(command);
         }
@@ -477,17 +498,21 @@ impl super::Bus {
         if self.video_domain.is_none() {
             return;
         }
-        let after = self.vdp1.take_display_journal();
         if event.is_none() {
-            assert!(
-                after.is_empty(),
-                "unexpected front write after raster event"
-            );
+            // Deferred front changes stay marked in VDP1 (see
+            // `settle_video_front`); otherwise an event-free edge writes none.
+            if !self.video_front_deferred() {
+                assert!(
+                    self.vdp1.take_display_journal().is_empty(),
+                    "unexpected front write after raster event"
+                );
+            }
             if let Some(domain) = &mut self.video_domain {
                 domain.get_mut().push_quiet_advance(clocks, before);
             }
             return;
         }
+        let after = self.vdp1.take_display_journal();
         let endpoint = match event {
             Some(RasterEvent::HBlankIn) => match self.vdp1.take_changed_front() {
                 Some(surface) => Endpoint::FrameChange(surface, after),

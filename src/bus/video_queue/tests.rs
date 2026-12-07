@@ -765,3 +765,96 @@ fn quiet_advances_apply_front_changes_in_order_before_the_next_raster_event() {
     assert_eq!(a.video.scanning, b.video.scanning);
     assert_eq!(a.raster.counters(), b.raster.counters());
 }
+
+#[test]
+fn deferred_front_changes_reach_the_renderer_at_every_raster_event_and_bus_write() {
+    // Relaxed line rendering reads an event-free advance's front changes
+    // only when the held advance is recorded. A twin reads them after each
+    // advance. The renderers must hold the same front whenever they render.
+    let twin = |eager| {
+        let mut bus = Bus::default();
+        assert!(bus.enable_video_journal(true));
+        bus.set_fast_video(true);
+        bus.eager_front = eager;
+        bus
+    };
+    let (mut lazy, mut eager) = (twin(false), twin(true));
+    let mut seed = 0x9E37_79B9u32;
+    let mut next = move || {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        seed
+    };
+    let (mut deferred, mut events, mut writes) = (0, 0, 0);
+    for _ in 0..40_000 {
+        let roll = next();
+        let render = match roll % 8 {
+            0..=3 => {
+                let offset = next() as usize % (crate::vdp1::BUFFER_SIZE - 64);
+                let bytes: Vec<u8> = (0..1 + next() % 64).map(|_| next() as u8).collect();
+                for bus in [&mut lazy, &mut eager] {
+                    bus.vdp1.write_front(offset, &bytes);
+                }
+                false
+            }
+            4..=6 => {
+                let delta = (1 + next() % 300).min(lazy.fast_device_deadline());
+                let event = lazy.raster.clocks_to_event() <= delta;
+                for bus in [&mut lazy, &mut eager] {
+                    bus.fast_devices(delta).unwrap();
+                }
+                let held = |bus: &mut Bus| {
+                    bus.video_domain
+                        .as_mut()
+                        .unwrap()
+                        .get_mut()
+                        .quiet
+                        .as_ref()
+                        .map(|(_, held)| held.len())
+                };
+                if !event && held(&mut lazy) == Some(0) && held(&mut eager) != Some(0) {
+                    deferred += 1;
+                }
+                events += usize::from(event);
+                event
+            }
+            _ => {
+                writes += 1;
+                for bus in [&mut lazy, &mut eager] {
+                    bus.record_video_command(Command::Register {
+                        address: VDP2 + 0x70,
+                        value: roll as u16 & 0x7FF,
+                    });
+                }
+                true
+            }
+        };
+        if render {
+            for bus in [&mut lazy, &mut eager] {
+                bus.drain_video_journal();
+            }
+            let (a, b) = (
+                &lazy.video_domain.as_ref().unwrap().borrow().renderer,
+                &eager.video_domain.as_ref().unwrap().borrow().renderer,
+            );
+            assert!(a.sprites.display_surface() == b.sprites.display_surface());
+            assert_eq!(a.raster.counters(), b.raster.counters());
+            assert!(a.video.scanning == b.video.scanning);
+        }
+    }
+    for bus in [&mut lazy, &mut eager] {
+        bus.settle_video_front();
+        bus.drain_video_journal();
+    }
+    let (a, b) = (
+        &lazy.video_domain.as_ref().unwrap().borrow().renderer,
+        &eager.video_domain.as_ref().unwrap().borrow().renderer,
+    );
+    assert!(a.sprites.display_surface() == b.sprites.display_surface());
+    assert!(a.sprites.display_surface() == lazy.vdp1.display_surface());
+    assert!(
+        deferred > 1000 && events > 100 && writes > 1000,
+        "{deferred} {events} {writes}"
+    );
+}
