@@ -268,6 +268,10 @@ pub(super) struct Domain {
     renderer: Renderer,
     external: bool,
     pending_clocks: u32,
+    /// Relaxed line rendering observes the display only at raster events
+    /// and flushes, so a run of event-free advances becomes one command.
+    line_rendering: bool,
+    quiet: Option<(u32, Vec<FrontPatch>)>,
     #[cfg(not(target_arch = "wasm32"))]
     outgoing: VecDeque<Vec<u8>>,
 }
@@ -287,11 +291,76 @@ impl Domain {
             renderer,
             external: false,
             pending_clocks: 0,
+            line_rendering: false,
+            quiet: None,
             #[cfg(not(target_arch = "wasm32"))]
             outgoing: VecDeque::new(),
         })
     }
-    pub(super) fn push(&mut self, command: Command) {
+    /// An advance that ended on no raster event. In line rendering its
+    /// front changes join the next advance, applied before that advance's
+    /// own changes; the renderer scans nothing until then.
+    pub(super) fn push_quiet_advance(&mut self, clocks: u32, before: Vec<FrontPatch>) {
+        if !self.line_rendering {
+            self.push(Command::Advance {
+                clocks,
+                before,
+                endpoint: Endpoint::None,
+            });
+            return;
+        }
+        match &mut self.quiet {
+            Some((total, patches))
+                if total
+                    .checked_add(clocks)
+                    .is_some_and(|t| t <= wire::MAX_CLOCKS) =>
+            {
+                *total += clocks;
+                patches.extend(before);
+            }
+            _ => {
+                self.flush_quiet();
+                self.quiet = Some((clocks, before));
+            }
+        }
+    }
+    fn flush_quiet(&mut self) {
+        if let Some((clocks, before)) = self.quiet.take() {
+            self.push_command(Command::Advance {
+                clocks,
+                before,
+                endpoint: Endpoint::None,
+            });
+        }
+    }
+    pub(super) fn push(&mut self, mut command: Command) {
+        if let Some((clocks, mut before)) = self.quiet.take() {
+            match &mut command {
+                Command::Advance {
+                    clocks: next,
+                    before: next_before,
+                    ..
+                } if next
+                    .checked_add(clocks)
+                    .is_some_and(|t| t <= wire::MAX_CLOCKS) =>
+                {
+                    *next += clocks;
+                    before.append(next_before);
+                    *next_before = before;
+                }
+                _ => self.push_command(Command::Advance {
+                    clocks,
+                    before,
+                    endpoint: Endpoint::None,
+                }),
+            }
+        }
+        if let Command::LineRendering(enabled) = command {
+            self.line_rendering = enabled;
+        }
+        self.push_command(command);
+    }
+    fn push_command(&mut self, command: Command) {
         if self.external
             && let Command::Advance { clocks, .. } = &command
         {
@@ -307,6 +376,7 @@ impl Domain {
         }
     }
     pub(super) fn drain(&mut self) {
+        self.flush_quiet();
         if self.external {
             if self.journal.is_empty() {
                 return;
@@ -404,6 +474,16 @@ impl super::Bus {
             return;
         }
         let after = self.vdp1.take_display_journal();
+        if event.is_none() {
+            assert!(
+                after.is_empty(),
+                "unexpected front write after raster event"
+            );
+            if let Some(domain) = &mut self.video_domain {
+                domain.get_mut().push_quiet_advance(clocks, before);
+            }
+            return;
+        }
         let endpoint = match event {
             Some(RasterEvent::HBlankIn) => match self.vdp1.take_changed_front() {
                 Some(surface) => Endpoint::FrameChange(surface, after),

@@ -6919,3 +6919,37 @@ not what limits the relaxed paths. A Chrome profile of the playback Worker at
 1× during the movie shows 95% of its busy time inside Wasm
 `advance_frame_fast`, at about 8.9 ms per field. That is 1.1× the native
 board time, so JavaScript and transport overhead are small.
+
+### Joined event-free video advances
+
+In the Chaos Seed dialogue, the relaxed board recorded about 63,500 `Advance`
+commands per field: one per device catch-up. Most carried VDP1 front-buffer
+changes, and the journal reached 1.54 MB per field in 16 transport chunks. The
+renderer applies an advance's front changes at its final step, just before
+the raster edge. In line rendering it observes the display buffer only at
+raster events and at flushes. A run of advances that cross no raster event can
+therefore become one advance. Their front changes are kept in order, followed
+by the next advance's own changes, and applied before the same edge.
+
+The video domain now holds event-free advances in relaxed line rendering and
+joins them into the next advance. Any other command, a drain or the clock
+bound first emits the held advance unchanged. The exact scheduler's
+slot-driven rendering still records every advance. The joined journal is
+0.90 MB in one chunk per field.
+
+Renderer images and instruction hashes match main from cold start to field
+11,000 of Chaos Seed and 4,500 of Machi. A domain test pushes overlapping
+front changes through a joined and a separate advance and compares the
+renderer's front and scan. It fails if the held changes are dropped or
+reordered.
+
+| Chaos Seed dialogue | Main | Joined advances |
+| --- | ---: | ---: |
+| Native board | 10.1 ms/field | 9.6 ms/field |
+| Native VDP2 rendering | 10.8 ms/field | 9.2 ms/field |
+| `--throttle 2.7` player | 20.0 fields/s | 22.3 fields/s |
+
+Two other journal changes were measured and not kept. One stored front changes
+in a single shared buffer instead of one vector per span. The other coalesced
+contiguous VDP2 VRAM writes. Both left native board and render time unchanged
+or slower.
