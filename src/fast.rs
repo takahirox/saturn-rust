@@ -21,12 +21,24 @@ const MAX_DELAY: u32 = 256;
 /// Longest backward branch treated as a candidate polling loop.
 const LOOP_SPAN: u32 = 64;
 
+/// Outcome of a run of the direct tier (`Cpu::step_relaxed`).
+enum Relaxed {
+    Declined,
+    Retired,
+    Idle,
+}
+
 #[derive(Default)]
 pub(crate) struct Fast {
     pub(crate) enabled: bool,
     /// Main clock at which each CPU issues its next instruction.
     time: [u64; 2],
     idle: [Option<LoopHead>; 2],
+    /// Differential tests compare the direct tier with the ordinary step.
+    #[cfg(test)]
+    step_only: bool,
+    #[cfg(test)]
+    direct: u64,
 }
 
 /// Architectural state at a short loop head. Devices do not change within
@@ -215,6 +227,12 @@ impl Machine {
                 }
                 CpuStatus::Faulted(error) => return Err(wrap(error)),
             }
+            // A deferred interrupt is retried after the next instruction.
+            match self.fast_relaxed_run(processor, end, check_irq) {
+                Relaxed::Idle => return Ok(()),
+                Relaxed::Retired => continue,
+                Relaxed::Declined => (),
+            }
             let (cpu, bus) = if slave {
                 (&mut self.slave, &mut self.bus)
             } else {
@@ -241,6 +259,64 @@ impl Machine {
         Ok(())
     }
 
+    /// Retire directly issued instructions until one needs the ordinary step,
+    /// with the same per-instruction delay and idle-loop rule. A `single`
+    /// run returns after one instruction.
+    fn fast_relaxed_run(&mut self, processor: Processor, end: u64, single: bool) -> Relaxed {
+        #[cfg(test)]
+        if self.fast.step_only {
+            return Relaxed::Declined;
+        }
+        if !self.bus.relaxed_tier_allowed(processor) {
+            return Relaxed::Declined;
+        }
+        let i = processor as usize;
+        let cpu = if processor == Processor::Slave {
+            &mut self.slave
+        } else {
+            &mut self.cpu
+        };
+        let mut bus = self.bus.for_cpu(processor);
+        let time = &mut self.fast.time[i];
+        let mut retired = 0;
+        let mut outcome = Relaxed::Retired;
+        loop {
+            bus.set_fast_time(*time);
+            let pc = cpu.state().pc;
+            let Some(states) = cpu.step_relaxed(&mut bus) else {
+                break;
+            };
+            retired += 1;
+            let next = cpu.state().pc;
+            if next < pc && pc - next <= LOOP_SPAN {
+                let head = LoopHead::capture(cpu, bus.fast_writes());
+                if self.fast.idle[i] == Some(head) {
+                    // As the ordinary step: the idle branch's bus clocks are
+                    // charged to the next instruction.
+                    outcome = Relaxed::Idle;
+                    break;
+                }
+                self.fast.idle[i] = Some(head);
+            }
+            *time += u64::from(bus.main_delay(states.min(MAX_STATES)).min(MAX_DELAY));
+            if single || *time >= end {
+                break;
+            }
+        }
+        if retired == 0 {
+            return Relaxed::Declined;
+        }
+        bus.count_relaxed_instructions(retired);
+        #[cfg(test)]
+        {
+            self.fast.direct += retired;
+        }
+        if matches!(outcome, Relaxed::Idle) {
+            *time = end;
+        }
+        outcome
+    }
+
     /// Instruction states plus accumulated bus waits. Without a clock domain,
     /// the interpreter's multiplier/pipeline interlocks are not meaningful, and
     /// waits recorded by device DMA are not this instruction's; bound both.
@@ -257,3 +333,6 @@ impl Machine {
         }
     }
 }
+
+#[cfg(test)]
+mod tier_tests;

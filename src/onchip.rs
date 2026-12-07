@@ -1002,6 +1002,10 @@ impl OnChip {
             && self.ubc.borrow().comparisons_disabled()
             && !self.dma.address_error
     }
+    /// No CPU break comparison can observe the relaxed direct tier's issue.
+    pub(crate) fn relaxed_tier_allowed(&self) -> bool {
+        self.standby || self.ubc.borrow().comparisons_disabled()
+    }
     pub(crate) fn cached_batch_allowed(&self) -> bool {
         self.resident_issue_allowed() && !self.dma.active() && !self.dma.in_progress()
     }

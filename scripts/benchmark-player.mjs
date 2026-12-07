@@ -15,10 +15,12 @@ const {values} = parseArgs({options:{
   seconds:{type:"string",default:"5"},runs:{type:"string",default:"6"},capture:{type:"string"},
   fields:{type:"string"},"display-filter":{type:"string"},
   "min-colors":{type:"string",default:"1"},label:{type:"string",default:"player"},
-  unpaced:{type:"boolean",default:false},gpu:{type:"boolean",default:false},"expect-sound-worker":{type:"boolean",default:false},
+  unpaced:{type:"boolean",default:false},throttle:{type:"string",default:"1"},gpu:{type:"boolean",default:false},"expect-sound-worker":{type:"boolean",default:false},
 }});
 const web = resolve(values.web), pkg = resolve(values.pkg ?? web + "/pkg"), label = values.label;
 const warmup = Number(values.warmup), seconds = Number(values.seconds), runs = Number(values.runs), minColors = Number(values["min-colors"]);
+const throttle = Number(values.throttle);
+assert(Number.isFinite(throttle) && throttle >= 1, "throttle must be a CPU slowdown factor of at least 1");
 const fixedFields = values.fields === undefined ? null : Number(values.fields);
 assert(fixedFields === null || (Number.isSafeInteger(fixedFields) && fixedFields > 0), "fields must be a positive integer");
 assert(values["display-filter"] === undefined || ["clean", "composite", "s-video", "rgb"].includes(values["display-filter"]));
@@ -44,9 +46,9 @@ const events = values.buttons ? (await readFile(values.buttons,"utf8")).split(/\
 }) : [];
 assert(events.every((event,i)=>!i||event[0]>events[i-1][0]),"controller fields must increase");
 const assets = new Map(), hashes = {};
-for (const file of ["index.html", "style.css", "app.js", "bios-library.js", "crt-display.js", "audio.js", "audio-worklet.js", "video-render-client.js", "video-worker.js", "worker-emulator.js", "playback-client.js", "playback-worker.js", "console-saves.js", "sound-client.js", "sound-worker.js"]) {
+for (const file of ["index.html", "style.css", "app.js", "bios-library.js", "disc-library.js", "crt-display.js", "audio.js", "audio-worklet.js", "video-render-client.js", "video-worker.js", "worker-emulator.js", "playback-client.js", "playback-worker.js", "console-saves.js", "sound-client.js", "sound-worker.js"]) {
   try { const bytes = await readFile(web + "/" + file); assets.set("/" + file, bytes); hashes[file] = createHash("sha256").update(bytes).digest("hex"); }
-  catch (error) { if (error.code !== "ENOENT" || !["bios-library.js", "crt-display.js", "worker-emulator.js", "playback-client.js", "playback-worker.js", "console-saves.js", "sound-client.js", "sound-worker.js"].includes(file)) throw error; }
+  catch (error) { if (error.code !== "ENOENT" || !["bios-library.js", "disc-library.js", "crt-display.js", "worker-emulator.js", "playback-client.js", "playback-worker.js", "console-saves.js", "sound-client.js", "sound-worker.js"].includes(file)) throw error; }
 }
 for (const file of ["saturn_rust.js", "saturn_rust_bg.wasm", "saturn_rust_compatible_bg.wasm"]) {
   try {
@@ -54,6 +56,33 @@ for (const file of ["saturn_rust.js", "saturn_rust_bg.wasm", "saturn_rust_compat
   } catch (error) {
     if (file !== "saturn_rust_compatible_bg.wasm" || error.code !== "ENOENT") throw error;
   }
+}
+if (throttle > 1) {
+  // Approximate a slower phone CPU inside the Workers: time every outermost
+  // Wasm export call and busy-wait for (throttle - 1) times its duration.
+  // Debt accumulates so coarse Worker timers stay unbiased on average.
+  const prelude = `{
+    const factor = ${throttle - 1}; let depth = 0, debt = 0;
+    const wrap = exports => Object.fromEntries(Object.entries(exports).map(([name, value]) =>
+      [name, typeof value !== "function" ? value : function (...args) {
+        if (depth++) try { return value.apply(this, args); } finally { depth--; }
+        const started = performance.now();
+        try { return value.apply(this, args); } finally {
+          depth--; debt += (performance.now() - started) * factor;
+          if (debt >= 1) { const spin = performance.now(), until = spin + debt; while (performance.now() < until); debt -= performance.now() - spin; }
+        }
+      }]));
+    const result = value => value instanceof WebAssembly.Instance ? { exports: wrap(value.exports) }
+      : { ...value, instance: { exports: wrap(value.instance.exports) } };
+    const streaming = WebAssembly.instantiateStreaming, instantiate = WebAssembly.instantiate;
+    WebAssembly.instantiateStreaming = async (...args) => result(await streaming(...args));
+    WebAssembly.instantiate = async (...args) => {
+      const value = await instantiate(...args);
+      return value instanceof WebAssembly.Instance ? value : result(value);
+    };
+  }\n`;
+  for (const file of ["/playback-worker.js", "/video-worker.js", "/sound-worker.js"])
+    if (assets.has(file)) assets.set(file, Buffer.concat([Buffer.from(prelude), assets.get(file)]));
 }
 const server = createServer((req, res) => {
   const name = new URL(req.url, "http://localhost").pathname;
@@ -66,6 +95,20 @@ let browser, progress;
 try {
   server.listen(0, "127.0.0.1"); await once(server, "listening");
   browser = await chromium.launch({ headless:true, channel:process.env.BROWSER_CHANNEL, args:values.gpu ? ["--enable-gpu"] : [] });
+  const throttled = new Set();
+  if (throttle > 1) {
+    // Chrome's CPU throttling slows pages only; Worker targets reject it.
+    const cdp = await browser.newBrowserCDPSession();
+    const slow = async ({targetInfo:{targetId,type}}) => {
+      if (type !== "page" || throttled.has(targetId)) return;
+      throttled.add(targetId);
+      const {sessionId} = await cdp.send("Target.attachToTarget", {targetId, flatten:false});
+      await cdp.send("Target.sendMessageToTarget", {sessionId,
+        message:JSON.stringify({id:1, method:"Emulation.setCPUThrottlingRate", params:{rate:throttle}})});
+    };
+    cdp.on("Target.targetCreated", event => slow(event).catch(() => {}));
+    await cdp.send("Target.setDiscoverTargets", {discover:true});
+  }
   const page = await browser.newPage(), errors = [], requests = [];
   page.on("pageerror", error => errors.push(error.message));
   const origin = `http://127.0.0.1:${server.address().port}`;
@@ -204,7 +247,7 @@ try {
     assert.equal(final.display.status, "", "CRT must render instead of falling back");
     assert(windows.every(window => window.gpuDraws >= window.fields && window.uploads === window.fields), "every field must be uploaded and drawn");
   }
-  const result = { label,normalProductionUi:true,paced:!values.unpaced,localBiosProvided:Boolean(values.bios),localMediaProvided:Boolean(values.disc),AudioWorklet:true,notStrictPrivateStateDifferential:true,
+  const result = { label,normalProductionUi:true,paced:!values.unpaced,cpuThrottle:throttle,throttledPages:throttled.size,localBiosProvided:Boolean(values.bios),localMediaProvided:Boolean(values.disc),AudioWorklet:true,notStrictPrivateStateDifferential:true,
     browser:browser.version(),displayFilter:values["display-filter"] ?? "default",hashes,warmup,fixedFields,inputEvents:events.length,windows,final,errors,
     combinedFps:windows.reduce((sum,w)=>sum+w.fields,0)*1000/windows.reduce((sum,w)=>sum+w.elapsed,0) };
   console.log(JSON.stringify(result,null,2));
