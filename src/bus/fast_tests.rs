@@ -118,7 +118,7 @@ fn drawing() -> Bus {
 fn draw_clocks(bus: &mut Bus) -> u32 {
     let mut clocks = 0;
     while bus.vdp1.busy() {
-        bus.fast_devices(1).unwrap();
+        bus.fast_devices(1, 1).unwrap();
         clocks += 1;
         assert!(clocks < 100_000);
     }

@@ -1998,28 +1998,11 @@ impl Bus {
     /// True if the allocation is settled until another operation or clock
     /// and no live IRQ input changed. With the external bus already owned, a
     /// local CPU grant can settle the allocator without changing an IRQ.
-    pub(crate) fn grant_bus_transaction(&mut self) -> bool {
-        // Drop canceled DRAM work before allocating a replacement bus beat.
-        // A retained manual-reset drain is still active and keeps its grant.
-        self.sound.main_ram_request(self.sound_ram_request());
-        #[cfg(any(test, feature = "sound-worker"))]
-        self.observe_sound_rendezvous();
-        if self.transactions.active.is_some()
-            && (self.reuse_dmac_boundary_grant()
-                || [Processor::Master, Processor::Slave].into_iter().all(|p| {
-                    let i = p as usize;
-                    let journal = self.transactions.journals[i].borrow();
-                    journal.pending_write.is_none()
-                        && journal.waiting.is_none_or(|t| t.address < 0xFFFF_FE00)
-                        && self.dmac_quiescent(p)
-                }))
-        {
-            return true;
-        }
-        // Cache hits and internal execution do not queue an external cycle.
-        // An accepted group/drain, pending refresh or DMA still needs the
-        // arbiter even when neither CPU has issued a request.
-        if self.transactions.active.is_none()
+    /// Cache hits and internal execution do not queue an external cycle.
+    /// An accepted group/drain, pending refresh or DMA still needs the
+    /// arbiter even when neither CPU has issued a request.
+    fn arbiter_idle(&self) -> bool {
+        self.transactions.active.is_none()
             && !self.transactions.dmac_yield
             && self.transactions.cpu_group.is_none()
             && self.transactions.reset_owner.is_none()
@@ -2038,7 +2021,36 @@ impl Bus {
                     && journal.vector_waiting.is_none()
                     && self.dmac_quiescent(p)
             })
+    }
+    /// Relaxed playback: no beat is active, queued or due, so arbitration,
+    /// beat completion and the bus deadline are no-ops until a device or
+    /// DMA request changes that.
+    pub(super) fn arbiter_quiet(&self) -> bool {
+        self.arbiter_idle()
+            && self.transactions.internal.iter().all(Option::is_none)
+            && self.transactions.journals[..2]
+                .iter()
+                .all(|j| j.borrow().pipeline_wait.is_none())
+    }
+    pub(crate) fn grant_bus_transaction(&mut self) -> bool {
+        // Drop canceled DRAM work before allocating a replacement bus beat.
+        // A retained manual-reset drain is still active and keeps its grant.
+        self.sound.main_ram_request(self.sound_ram_request());
+        #[cfg(any(test, feature = "sound-worker"))]
+        self.observe_sound_rendezvous();
+        if self.transactions.active.is_some()
+            && (self.reuse_dmac_boundary_grant()
+                || [Processor::Master, Processor::Slave].into_iter().all(|p| {
+                    let i = p as usize;
+                    let journal = self.transactions.journals[i].borrow();
+                    journal.pending_write.is_none()
+                        && journal.waiting.is_none_or(|t| t.address < 0xFFFF_FE00)
+                        && self.dmac_quiescent(p)
+                }))
         {
+            return true;
+        }
+        if self.arbiter_idle() {
             return true;
         }
         #[cfg(any(test, feature = "sound-worker"))]
