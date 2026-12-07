@@ -710,3 +710,58 @@ fn queued_clock_spans_coalesce_without_crossing_owned_memory_writes_or_reset() {
     assert_eq!(renderer.frames(), 0);
     assert!(renderer.video.pal);
 }
+
+#[test]
+fn quiet_advances_apply_front_changes_in_order_before_the_next_raster_event() {
+    let board = Bus::default();
+    let to_event = board.raster.clocks_to_event();
+    assert!(to_event > 3);
+    let patches = |offset: usize, bytes: &[u8]| {
+        vec![FrontPatch {
+            offset,
+            bytes: bytes.to_vec(),
+        }]
+    };
+    let domain = || {
+        let mut domain = Domain::new(&board.vdp2, &board.raster, &board.vdp1).unwrap();
+        domain.push(Command::LineRendering(true));
+        domain
+    };
+    let (mut joined, mut separate) = (domain(), domain());
+    // Overlapping front changes: their order decides the final bytes.
+    joined.push_quiet_advance(3, patches(0, &[0x12, 0x34, 0x56, 0x78]));
+    joined.push(Command::Advance {
+        clocks: to_event - 3,
+        before: patches(2, &[0x9A, 0xBC]),
+        endpoint: Endpoint::None,
+    });
+    assert_eq!(
+        joined.journal.len(),
+        2,
+        "one joined advance after LineRendering"
+    );
+    for (clocks, before) in [
+        (3, patches(0, &[0x12, 0x34, 0x56, 0x78])),
+        (to_event - 3, patches(2, &[0x9A, 0xBC])),
+    ] {
+        separate.push_command(Command::Advance {
+            clocks,
+            before,
+            endpoint: Endpoint::None,
+        });
+    }
+    for domain in [&mut joined, &mut separate] {
+        domain.drain();
+    }
+    let (a, b) = (&joined.renderer, &separate.renderer);
+    assert_eq!(
+        &a.sprites.display_surface().bytes[..4],
+        &[0x12, 0x34, 0x9A, 0xBC]
+    );
+    assert_eq!(
+        a.sprites.display_surface().bytes,
+        b.sprites.display_surface().bytes
+    );
+    assert_eq!(a.video.scanning, b.video.scanning);
+    assert_eq!(a.raster.counters(), b.raster.counters());
+}
