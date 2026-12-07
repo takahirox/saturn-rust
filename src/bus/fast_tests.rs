@@ -338,3 +338,84 @@ fn relaxed_catch_ups_skip_front_changes_only_while_the_bus_is_quiet() {
     assert!(front(&merged) == front(&exact));
     assert!(front(&merged) == merged.vdp1.display_surface());
 }
+
+#[test]
+fn relaxed_catch_ups_keep_a_deadline_read_before_a_beat_that_starts_vdp1() {
+    // A DMA beat that completes just after a catch-up can start VDP1. The
+    // per-deadline loop keeps the deadline it read before that beat until
+    // the next catch-up; merging must not reread it, or sprite-draw end
+    // (and the SCU DMA it starts) would move.
+    for scu_start in [false, true] {
+        let target = if scu_start { 11 } else { 18 };
+        let (mut merged, mut exact) = (blank_erasing_board(false), blank_erasing_board(true));
+        for bus in [&mut merged, &mut exact] {
+            // END at the command table head.
+            bus.write16(VRAM, 0x8000).unwrap();
+            // PTMR = 1 as the DMA source word.
+            bus.write32(HIGH_WRAM + 0x100, 0x0001_8421).unwrap();
+            for i in 0..0x400u32 {
+                bus.write32(HIGH_WRAM + 0x1000 + i * 4, 0xA5A5_0000 ^ i)
+                    .unwrap();
+            }
+            // SCU DMA level 0 started by sprite draw end (factor 6).
+            for (offset, value) in [
+                (0x00, HIGH_WRAM + 0x1000),
+                (0x04, 0x05E0_1000),
+                (0x08, 0x1000),
+                (0x0C, 0x101),
+                (0x14, 6),
+                (0x10, 0x100),
+            ] {
+                bus.write32(0x05FE_0000 + offset, value).unwrap();
+            }
+        }
+        let idle = |bus: &Bus| {
+            let control = bus.onchip[0].read32(crate::onchip::DMAC + 12).unwrap();
+            control & 1 == 0 || control & 2 != 0
+        };
+        let mut starts = 0;
+        for step in 0..20_000u32 {
+            let erasing = merged.fast_device_deadline(true) != merged.fast_device_deadline(false);
+            let near = (40..=80).contains(&merged.fast_device_deadline(true)) && !erasing;
+            if near && idle(&merged) && idle(&exact) && !merged.scu.dma_pending() {
+                starts += 1;
+                // The PTMR write then completes exactly at a catch-up.
+                while merged.fast_device_deadline(true) > target {
+                    for bus in [&mut merged, &mut exact] {
+                        bus.fast_advance(1).unwrap();
+                    }
+                }
+                for bus in [&mut merged, &mut exact] {
+                    if scu_start {
+                        // SCU DMA level 1, started immediately, writes PTMR.
+                        for (offset, value) in [
+                            (0x20, HIGH_WRAM + 0x100),
+                            (0x24, REGISTERS + 4),
+                            (0x28, 4),
+                            (0x2C, 0x101),
+                            (0x34, 7),
+                            (0x30, 0x101),
+                        ] {
+                            bus.write32(0x05FE_0000 + offset, value).unwrap();
+                        }
+                    } else {
+                        start_block_to(bus, 1, 1, REGISTERS + 4);
+                    }
+                }
+            }
+            for bus in [&mut merged, &mut exact] {
+                bus.fast_advance(128).unwrap();
+            }
+            assert_eq!(merged.main_clocks, exact.main_clocks);
+            assert!(merged.vdp1 == exact.vdp1, "scu {scu_start} step {step}");
+            for i in 0..0x400u32 {
+                assert_eq!(
+                    merged.read32(0x05E0_1000 + i * 4),
+                    exact.read32(0x05E0_1000 + i * 4),
+                    "scu {scu_start} word {i} step {step}"
+                );
+            }
+        }
+        assert!(starts > 10, "{starts}");
+    }
+}

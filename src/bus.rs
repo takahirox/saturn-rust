@@ -563,7 +563,7 @@ pub struct Bus {
     /// Tests compare deferred front reads with per-advance reads.
     #[cfg(test)]
     pub(crate) eager_front: bool,
-    /// Tests compare merged catch-ups with per-front-change catch-ups.
+    /// Tests compare merged catch-ups with catch-ups at every VDP1 deadline.
     #[cfg(test)]
     pub(crate) fast_front_events: bool,
     #[cfg(test)]
@@ -1468,15 +1468,27 @@ impl Bus {
         // at their next event or the end of the slice.
         let mut lag = 0;
         // Devices are not advanced while only bus beats complete, so their
-        // deadline stays valid until the next catch-up. While the bus is
-        // quiet, nothing observes VDP1's front changes before the next
-        // device event, so they need not end a catch-up.
-        let mut devices = self.fast_device_deadline(true).max(1);
-        let mut merged = true;
+        // deadline stays valid until the next catch-up, even if a beat
+        // completing after it changes a device.
+        let mut devices = self.fast_device_deadline(false).max(1);
+        // `devices` was read where all devices had caught up, and no beat
+        // has completed since.
+        let mut current = true;
+        // `devices` omits VDP1 front changes: while the bus is quiet,
+        // nothing observes them before the next device event.
+        let mut merged = false;
         while remaining != 0 {
-            if merged && !self.fast_bus_quiet() {
+            let quiet = self.fast_bus_quiet();
+            // Tests compare with catch-ups at every VDP1 deadline.
+            #[cfg(test)]
+            let quiet = quiet && !self.fast_front_events;
+            if quiet && current && !merged {
+                devices = self.fast_device_deadline(true).max(1);
+                merged = true;
+            } else if !quiet && merged {
                 // Return to the catch-ups that front changes would have
-                // made: none of them has been observed yet.
+                // made: none of them has been observed yet. Only device
+                // catch-ups have changed the devices since the merged read.
                 merged = false;
                 loop {
                     let deadline = self.fast_device_deadline(false).max(1);
@@ -1492,6 +1504,7 @@ impl Bus {
                     }
                 }
             }
+            current = false;
             self.grant_bus_transaction();
             let delta = remaining
                 .min(devices - lag)
@@ -1505,8 +1518,11 @@ impl Bus {
             remaining -= delta;
             if lag == devices || remaining == 0 {
                 self.fast_devices(std::mem::take(&mut lag))?;
-                devices = self.fast_device_deadline(true).max(1);
-                merged = true;
+                devices = self.fast_device_deadline(false).max(1);
+                merged = false;
+                // A quiet iteration completes no beat below, so this
+                // reading stays current for the next iteration.
+                current = quiet;
             }
             self.advance_bus_transaction()?;
         }
@@ -1598,8 +1614,6 @@ impl Bus {
     }
     /// `quiet`: the bus is quiet, so VDP1 front changes need no catch-up.
     fn fast_device_deadline(&self, quiet: bool) -> u32 {
-        #[cfg(test)]
-        let quiet = quiet && !self.fast_front_events;
         self.onchip[0]
             .clocks_to_event()
             .min(if self.slave_enabled {

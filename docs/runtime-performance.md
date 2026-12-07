@@ -7039,6 +7039,15 @@ as several. When a beat is pending, catch-ups use every VDP1 deadline as
 before. If the bus is ever busy inside a merged span, the board first catches
 up at each skipped front change, which reproduces the per-change sequence.
 
+A deadline read at a catch-up stays in force until the next catch-up, even
+when a beat completing just afterwards changes a device, for example by
+starting VDP1. A span is therefore merged only from a point where no beat has
+completed since the deadlines were read: the start of a slice, or a catch-up
+made while the bus was quiet. An independent review found that the first
+version also merged after a busy catch-up, which moved sprite-draw end when a
+DMA beat wrote PTMR at that point. A second board test reproduces that case
+with an SH-2 DMAC and with SCU DMA.
+
 | Chaos Seed dialogue | Main | Merged catch-ups |
 | --- | ---: | ---: |
 | Native board | 7.6 ms/field | 5.6 ms/field |
@@ -7048,7 +7057,7 @@ Renderer images, audio and instruction hashes match main from cold start to
 field 11,000 of Chaos Seed and 4,500 of Machi. A board test erases the
 displayed buffer in every VBlank while SH-2 DMAC blocks write VDP1 VRAM or the
 drawing framebuffer. It compares VDP1, the clocks and the DMAC with a board
-that keeps every VDP1 deadline. It fails if catch-ups also skip front changes
+running the previous loop. It fails if catch-ups also skip front changes
 while beats run.
 
 The player gains little because the video Worker is now saturated: at
