@@ -55,10 +55,18 @@ fn scene(seed: u32) -> Vdp2 {
     for at in [0xF8, 0xFA] {
         write(at, 0x0707 & (rng.next() as u16 | 0x0101));
     }
-    // Every bank lets each normal screen read names and characters.
+    // Every bank lets each normal screen read names and characters, and
+    // banks B0/B1 also give NBG0/1 vertical cell scroll reads (C/D).
     for bank in 0..4 {
-        write(0x10 + bank * 4, 0x0123);
+        write(0x10 + bank * 4, if bank >= 2 { 0xCD23 } else { 0x0123 });
         write(0x12 + bank * 4, 0x4567);
+    }
+    // Vertical cell scroll on half of the scenes: sy then varies within a
+    // source group that straddles two scroll columns.
+    if rng.next() & 1 != 0 {
+        write(0x9A, 0x0101);
+        write(0x9C, 0x0002); // table at 0x40000 (bank B0)
+        write(0x9E, 0);
     }
     v
 }
@@ -82,5 +90,25 @@ fn relaxed_line_rendering_resolves_characters_like_per_dot_lookup() {
             memo.scanning.chunks(4).any(|p| p[..3] != [0, 0, 0]),
             "seed {seed}"
         );
+    }
+}
+
+#[test]
+fn relaxed_line_rendering_clears_resolved_characters_between_render_calls() {
+    // A bus write can split a line's rendering; a register change between
+    // the parts must reach the rest of the line.
+    let sprites = Vdp1::default();
+    for seed in 0..64 {
+        let (mut memo, mut direct) = (scene(seed), scene(seed));
+        direct.disable_cell_memo = true;
+        for v in [&mut memo, &mut direct] {
+            v.scan_to(&sprites, 0, 157);
+            for layer in 0..4u32 {
+                let pnc = v.word(0x30 + layer as usize * 2) ^ 0x0007;
+                v.write16(VDP2 + 0x30 + layer * 2, pnc).unwrap();
+            }
+            v.scan_to(&sprites, 0, 320);
+        }
+        assert!(memo.scanning == direct.scanning, "seed {seed}");
     }
 }
