@@ -61,16 +61,9 @@ fn compare(
             m.advance_frame().unwrap();
         }
         cached |= direct.bus.cache_control(crate::bus::Processor::Master) & 1 != 0;
-        assert_eq!(
-            direct.cpu_state(),
-            stepped.cpu_state(),
-            "master, field {field}"
-        );
-        assert_eq!(
-            direct.slave_state(),
-            stepped.slave_state(),
-            "slave, field {field}"
-        );
+        // Whole CPUs, including pipeline, multiplier and fetch bookkeeping.
+        assert!(direct.cpu == stepped.cpu, "master, field {field}");
+        assert!(direct.slave == stepped.slave, "slave, field {field}");
         assert_eq!(direct.clocks(), stepped.clocks(), "field {field}");
         assert_eq!(
             direct.drain_audio(8192),
@@ -130,4 +123,39 @@ fn direct_tier_matches_the_ordinary_step_in_the_original_disc_game() {
     };
     let buttons = [(60, 8), (90, 0), (100, 8), (220, 0)];
     assert!(compare(machine(), machine(), 260, &buttons, false) > 100_000);
+}
+
+#[test]
+fn direct_tier_retries_a_deferred_nmi_after_each_instruction() {
+    // BRA, then ADD #1,R0 in its delay slot and after it. An NMI pending in
+    // the slot is accepted right after the slot, as in the ordinary loop.
+    let run = |step_only: bool| {
+        let mut m = Machine::new();
+        m.set_fast_mode(true);
+        let code = crate::bus::HIGH_WRAM + 0x100;
+        let handler = crate::bus::HIGH_WRAM + 0x4000;
+        let mut rom = vec![0; crate::bus::BIOS_SIZE];
+        rom[0..4].copy_from_slice(&code.to_be_bytes());
+        rom[4..8].copy_from_slice(&(crate::bus::HIGH_WRAM + 0x10000).to_be_bytes());
+        rom[44..48].copy_from_slice(&handler.to_be_bytes());
+        m.bus.load_bios(&rom).unwrap();
+        m.bus.write16(code, 0xA000).unwrap();
+        for i in 1..1000 {
+            m.bus.write16(code + 2 * i, 0x7001).unwrap();
+        }
+        m.bus.write16(handler, 0xAFFE).unwrap();
+        m.bus.write16(handler + 2, 0x0009).unwrap();
+        m.cpu = crate::cpu::Cpu::power_on(&m.bus.for_cpu(Processor::Master)).unwrap();
+        m.cpu_reset_vectors = [None, None];
+        m.cpu.step(&mut m.bus.for_cpu(Processor::Master)).unwrap();
+        assert_eq!(m.cpu_state().pc, code + 2);
+        m.nmi_pending = true;
+        m.fast.step_only = step_only;
+        m.bus.set_fast_running(true);
+        m.fast.time = [0; 2];
+        m.fast_run_cpu(Processor::Master, 300).unwrap();
+        assert_eq!((m.cpu_state().r[0], m.cpu_state().exceptions), (1, 1));
+        m.cpu
+    };
+    assert!(run(false) == run(true));
 }

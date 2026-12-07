@@ -14,6 +14,9 @@ use super::{
 };
 use crate::bus::Memory;
 
+/// Operand addresses are checked to be RAM or BIOS before any effect.
+const READ: &str = "RAM, BIOS and cache reads cannot fail";
+
 enum Operation {
     Scalar(scalar::Kind),
     Load(u32, u32),
@@ -134,8 +137,8 @@ impl Cpu {
         } else {
             return None;
         };
-        // RAM, BIOS and cache accesses cannot fail.
-        bus.relaxed_commit_fetch(pc, fetch).ok()?;
+        bus.relaxed_commit_fetch(pc, fetch)
+            .expect("RAM, BIOS and cache fetches cannot fail");
         // The unscheduled step's issue bookkeeping (no bus clock).
         let states = instruction.states(self.state.sr & T != 0);
         self.load_pipeline.issue_overlap = 0;
@@ -163,9 +166,9 @@ impl Cpu {
             Operation::Scalar(kind) => scalar::execute(kind, opcode, s),
             Operation::Load(address, width) => {
                 let value = match width {
-                    1 => bus.relaxed_read(address, 1).ok()? as i8 as u32,
-                    2 => bus.relaxed_read(address, 2).ok()? as i16 as u32,
-                    _ => bus.relaxed_read(address, 4).ok()?,
+                    1 => bus.relaxed_read(address, 1).expect(READ) as i8 as u32,
+                    2 => bus.relaxed_read(address, 2).expect(READ) as i16 as u32,
+                    _ => bus.relaxed_read(address, 4).expect(READ),
                 };
                 commit_mov_load(s, opcode, value);
                 memory = true;
@@ -175,7 +178,8 @@ impl Cpu {
                 width,
                 value,
             } => {
-                bus.relaxed_write(address, width, value).ok()?;
+                bus.relaxed_write(address, width, value)
+                    .expect("RAM writes cannot fail");
                 if opcode & 0xF004 == 0x2004 || opcode & 0xF0FF == 0x4022 {
                     s.r[usize::from(opcode >> 8 & 15)] = address;
                 }
@@ -183,7 +187,7 @@ impl Cpu {
                 memory = true;
             }
             Operation::LoadPr(address) => {
-                let value = bus.relaxed_read(address, 4).ok()?;
+                let value = bus.relaxed_read(address, 4).expect(READ);
                 let n = usize::from(opcode >> 8 & 15);
                 s.r[n] = s.r[n].wrapping_add(4);
                 s.pr = value;
@@ -224,16 +228,16 @@ impl Cpu {
                 }
             }
             Operation::Mac(width, first, second) => {
-                let read = |bus: &mut _, address| -> Option<i64> {
-                    let value = Memory::relaxed_read(bus, address, width).ok()?;
-                    Some(if width == 2 {
+                let read = |bus: &mut _, address| {
+                    let value = Memory::relaxed_read(bus, address, width).expect(READ);
+                    if width == 2 {
                         i64::from(value as i16)
                     } else {
                         i64::from(value as i32)
-                    })
+                    }
                 };
-                let a = read(bus, first)?;
-                let b = read(bus, second)?;
+                let a = read(bus, first);
+                let b = read(bus, second);
                 commit_mac(s, opcode, width, [a, b]);
             }
             Operation::Branch(branch) => {
@@ -256,7 +260,11 @@ impl Cpu {
             self.load_pipeline.load_split(false);
             self.load_pipeline.retain_ex(ex + u64::from(interlock) + 1);
         }
-        if direct || next_branch.is_some() || s.delay_target.is_some() {
+        if direct || next_branch.is_some() {
+            // As the unscheduled redirect, which clears the IF pipeline.
+            bus.sh2_discard_prefetch();
+            self.fetch.clear();
+        } else if s.delay_target.is_some() {
             bus.sh2_discard_prefetch();
         }
         s.pc = s.delay_target.take().unwrap_or(sequential);

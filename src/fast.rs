@@ -227,8 +227,9 @@ impl Machine {
                 }
                 CpuStatus::Faulted(error) => return Err(wrap(error)),
             }
-            // A deferred interrupt is retried after the next instruction.
-            match self.fast_relaxed_run(processor, end, check_irq) {
+            // A deferred IRQ or NMI is retried after the next instruction.
+            let deferred = check_irq || (!slave && self.nmi_pending);
+            match self.fast_relaxed_run(processor, end, deferred) {
                 Relaxed::Idle => return Ok(()),
                 Relaxed::Retired => continue,
                 Relaxed::Declined => (),

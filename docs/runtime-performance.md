@@ -6843,15 +6843,19 @@ per-instruction delay and idle-loop rule. The tier runs only while no UBC
 comparison is armed or pending, so the skipped UBC observations could not
 match. It declines before any side effect on everything else: device and
 on-chip accesses, exceptions, SR updates and slot-illegal instructions. The
-ordinary step then runs that instruction. While an interrupt is deferred by
-a delay slot, the tier retires one instruction at a time, as the ordinary
-loop retries acceptance after each instruction.
+ordinary step then runs that instruction. While an IRQ or NMI is deferred
+by a delay slot or an inhibiting instruction, the tier retires one
+instruction at a time, as the ordinary loop retries acceptance after each
+instruction. Taken branches clear the CPU's IF pipeline state as the
+unscheduled redirect does.
 
 The tier is a pure refactoring of relaxed playback. Per-field framebuffer,
 audio and both CPUs' retired-instruction hashes from cold start to field
 4,500 of Machi are identical to main 4e16a35. `src/fast/tier_tests.rs` checks
-the same equality every field on the original mixed hardware guest, with
-caches off and on, and on the original disc game, against the ordinary step.
+against the ordinary step every field: whole CPU structures (including
+pipeline, multiplier and fetch bookkeeping), clocks and audio. It runs the
+original mixed hardware guest with caches off and on, and the original disc
+game. A further test covers an NMI deferred by a delay slot.
 
 Native board time per field (single thread, video transport, Sound on the
 board thread):
