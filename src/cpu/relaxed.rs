@@ -334,6 +334,12 @@ impl Cpu {
                 .finish_at(access, None, &mut self.load_pipeline);
         }
         self.multiplier.clock += u64::from(self.last_clocks);
+        if device {
+            // As the ordinary step after retirement: a device read of the
+            // last-written UBC register activates queued break conditions,
+            // which can match this instruction.
+            bus.instruction_break(pc, true);
+        }
         Some(Ok((self.last_clocks, device)))
     }
 }

@@ -138,7 +138,12 @@ fn assert_epochs(direct: &Machine, stepped: &Machine) {
 }
 
 /// Power on the master at `code` in High Work RAM and run one relaxed slice.
-fn run_program(code: &[u16], nmi: bool, step_only: bool) -> Machine {
+fn run_program(
+    code: &[u16],
+    nmi: bool,
+    step_only: bool,
+    setup: impl Fn(&mut Machine, u32),
+) -> Machine {
     let mut m = Machine::new();
     m.set_fast_mode(true);
     let start = crate::bus::HIGH_WRAM + 0x100;
@@ -147,6 +152,7 @@ fn run_program(code: &[u16], nmi: bool, step_only: bool) -> Machine {
     rom[0..4].copy_from_slice(&start.to_be_bytes());
     rom[4..8].copy_from_slice(&(crate::bus::HIGH_WRAM + 0x10000).to_be_bytes());
     rom[44..48].copy_from_slice(&handler.to_be_bytes());
+    rom[48..52].copy_from_slice(&handler.to_be_bytes());
     m.bus.load_bios(&rom).unwrap();
     for (i, word) in code.iter().enumerate() {
         m.bus.write16(start + 2 * i as u32, *word).unwrap();
@@ -161,6 +167,7 @@ fn run_program(code: &[u16], nmi: bool, step_only: bool) -> Machine {
         assert_eq!(m.cpu_state().pc, start + 2);
         m.nmi_pending = true;
     }
+    setup(&mut m, start);
     m.fast.step_only = step_only;
     m.bus.set_fast_running(true);
     m.fast.time = [0; 2];
@@ -184,7 +191,8 @@ fn direct_tier_issues_on_chip_accesses_in_the_ordinary_order() {
         0xAFFE, // BRA $
         0x0009, // NOP
     ];
-    let [direct, stepped] = [false, true].map(|step_only| run_program(&code, false, step_only));
+    let [direct, stepped] =
+        [false, true].map(|step_only| run_program(&code, false, step_only, |_, _| ()));
     assert_eq!(direct.cpu_state().r[1..3], [14, 7]);
     assert!(direct.fast.direct > 0);
     assert!(direct.cpu == stepped.cpu);
@@ -198,8 +206,37 @@ fn direct_tier_retries_a_deferred_nmi_after_each_instruction() {
     // the slot is accepted right after the slot, as in the ordinary loop.
     let mut code = vec![0xA000];
     code.resize(1000, 0x7001);
-    let [direct, stepped] = [false, true].map(|step_only| run_program(&code, true, step_only));
+    let [direct, stepped] =
+        [false, true].map(|step_only| run_program(&code, true, step_only, |_, _| ()));
     let s = direct.cpu_state();
     assert_eq!((s.r[0], s.exceptions), (1, 1));
+    assert!(direct.cpu == stepped.cpu);
+}
+
+#[test]
+fn direct_tier_checks_breaks_after_a_device_access() {
+    // Reading the last-written UBC register activates the queued channel A
+    // conditions (native mode, break after execution) on that same read.
+    let code = [
+        0xD101, // MOV.L @(4,PC),R1 (BRCR)
+        0x6011, // MOV.W @R1,R0
+        0xAFFE, // BRA $
+        0x0009, // NOP
+        0xFFFF, // literal 0xFFFFFF78
+        0xFF78,
+    ];
+    let setup = |m: &mut Machine, start: u32| {
+        let mut bus = m.bus.for_cpu(Processor::Master);
+        bus.write32(0xFFFF_FF40, start + 2).unwrap(); // BARA
+        bus.write32(0xFFFF_FF44, 0).unwrap(); // BAMRA
+        bus.write16(0xFFFF_FF48, 0x54).unwrap(); // BBRA: CPU fetch read
+        bus.write16(0xFFFF_FF78, 0x1400).unwrap(); // BRCR: native, PCBA
+    };
+    let [mut direct, mut stepped] =
+        [false, true].map(|step_only| run_program(&code, false, step_only, setup));
+    // The power-on mask (I = 15) keeps the level-15 break pending.
+    let pending = |m: &mut Machine| m.bus.for_cpu(Processor::Master).break_pending();
+    assert!(pending(&mut stepped));
+    assert!(pending(&mut direct));
     assert!(direct.cpu == stepped.cpu);
 }

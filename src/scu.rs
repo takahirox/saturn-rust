@@ -325,20 +325,13 @@ impl Scu {
         self.abus.request_refresh();
     }
     pub(crate) fn clocks_to_event(&self) -> u32 {
-        self.timer_clocks_to_event().min(self.dsp_clocks_to_event())
-    }
-    /// Timer 1, whose interrupt other devices' events can interleave with.
-    pub(crate) fn timer_clocks_to_event(&self) -> u32 {
-        self.timer1_remaining.unwrap_or(u32::MAX)
-    }
-    /// The next DSP instruction. The DSP observes no other device; its
-    /// effects are its DMA, through bus beats, and its end interrupt.
-    pub(crate) fn dsp_clocks_to_event(&self) -> u32 {
-        if self.dsp.instruction_pending() {
-            2 - self.dsp_phase
-        } else {
-            u32::MAX
-        }
+        self.timer1_remaining
+            .unwrap_or(u32::MAX)
+            .min(if self.dsp.instruction_pending() {
+                2 - self.dsp_phase
+            } else {
+                u32::MAX
+            })
     }
     pub(crate) fn advance_clocks(&mut self, clocks: u32) -> Result<(), ScuError> {
         self.abus.advance(clocks);

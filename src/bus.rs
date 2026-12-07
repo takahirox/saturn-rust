@@ -1456,15 +1456,10 @@ impl Bus {
         // Devices are not advanced while only bus beats complete, so their
         // deadline stays valid until the next catch-up.
         let mut devices = self.fast_device_deadline().max(1);
-        // The SCU alone also catches up at each SCU DSP instruction, which
-        // only affects the bus (DMA) and the CPUs (its end interrupt).
-        let mut scu_lag = 0;
-        let mut dsp = self.scu.dsp_clocks_to_event().max(1);
         while remaining != 0 {
             self.grant_bus_transaction();
             let delta = remaining
                 .min(devices - lag)
-                .min(dsp - scu_lag)
                 .min(self.bus_main_deadline().max(1));
             // Devices catch up later; charge this beat's VDP1 port ownership
             // now instead of sampling whichever beat is active at catch-up.
@@ -1472,26 +1467,10 @@ impl Bus {
             self.charge_fast_vdp1_busy(ownership, delta);
             self.main_clocks = self.main_clocks.wrapping_add(u64::from(delta));
             lag += delta;
-            scu_lag += delta;
             remaining -= delta;
             if lag == devices || remaining == 0 {
-                self.fast_devices(std::mem::take(&mut lag), std::mem::take(&mut scu_lag))?;
+                self.fast_devices(std::mem::take(&mut lag))?;
                 devices = self.fast_device_deadline().max(1);
-                dsp = self.scu.dsp_clocks_to_event().max(1);
-            } else if scu_lag == dsp {
-                self.scu.advance_clocks(std::mem::take(&mut scu_lag))?;
-                dsp = self.scu.dsp_clocks_to_event().max(1);
-                // On an idle bus, further DSP instructions before the next
-                // device event need no arbitration, unless one starts DMA.
-                if self.arbiter_quiet() {
-                    while !self.scu.dma_pending() && dsp < remaining.min(devices - lag) {
-                        self.main_clocks = self.main_clocks.wrapping_add(u64::from(dsp));
-                        lag += dsp;
-                        remaining -= dsp;
-                        self.scu.advance_clocks(dsp)?;
-                        dsp = self.scu.dsp_clocks_to_event().max(1);
-                    }
-                }
             }
             self.advance_bus_transaction()?;
         }
@@ -1516,14 +1495,13 @@ impl Bus {
         Ok(command)
     }
     /// Advance the main-clock devices together over `delta`, which never
-    /// crosses one of their own events. The SCU may already be partly
-    /// caught up; it advances by its own `scu` clocks.
-    fn fast_devices(&mut self, delta: u32, scu: u32) -> Result<(), ScuError> {
+    /// crosses one of their own events.
+    fn fast_devices(&mut self, delta: u32) -> Result<(), ScuError> {
         self.onchip[0].advance_to_event(delta);
         if self.slave_enabled {
             self.onchip[1].advance_to_event(delta);
         }
-        self.scu.advance_clocks(scu)?;
+        self.scu.advance_clocks(delta)?;
         if self.advance_fast_vdp1(delta)? {
             self.scu.signal(13);
         }
@@ -1586,7 +1564,7 @@ impl Bus {
             })
             // Line rendering needs no VRAM access-slot edges.
             .min(self.raster.clocks_to_event())
-            .min(self.scu.timer_clocks_to_event())
+            .min(self.scu.clocks_to_event())
             // VDP1 steps its own pixel and fetch edges inside one advance;
             // only command boundaries are visible to other devices.
             .min(self.vdp1.clocks_to_observable_event())
