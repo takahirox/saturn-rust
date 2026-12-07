@@ -355,8 +355,11 @@ impl Domain {
                 }),
             }
         }
-        if let Command::LineRendering(enabled) = command {
-            self.line_rendering = enabled;
+        // The renderer's reset returns to slot-driven rendering.
+        match command {
+            Command::LineRendering(enabled) => self.line_rendering = enabled,
+            Command::Reset { .. } => self.line_rendering = false,
+            _ => (),
         }
         self.push_command(command);
     }
@@ -421,6 +424,7 @@ impl super::Bus {
             .push(Command::FrontSurface(self.vdp1.display_surface()));
         if self.fast_video {
             domain.journal.push(Command::LineRendering(true));
+            domain.line_rendering = true;
         }
         self.video_domain = Some(Box::new(std::cell::RefCell::new(domain)));
         self.vdp1.enable_display_journal(true);

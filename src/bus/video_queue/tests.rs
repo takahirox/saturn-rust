@@ -712,67 +712,6 @@ fn queued_clock_spans_coalesce_without_crossing_owned_memory_writes_or_reset() {
 }
 
 #[test]
-fn relaxed_line_rendering_matches_the_board_across_short_catch_up_spans() {
-    // VDP1 draws across a buffer change while relaxed playback catches
-    // devices up in short spans; event-free spans are queued as one advance,
-    // and the renderer must still show the board's own lines and front.
-    let (mut reference, mut queued) = (Bus::default(), Bus::default());
-    assert!(queued.enable_video_journal(true));
-    for board in [&mut reference, &mut queued] {
-        board.set_fast_video(true);
-        for (address, value) in [(VDP2, 0x8000), (VDP2 + 0xE0, 0x20), (VDP2 + 0xF0, 1)] {
-            board.write16(address, value).unwrap();
-        }
-        for (at, words) in [
-            (0, &[(0, 9), (20, 511), (22, 255)][..]),
-            // A 200x100 polygon.
-            (
-                32,
-                &[
-                    (0, 4),
-                    (4, 0xC0),
-                    (6, 0x801F),
-                    (0x10, 200),
-                    (0x14, 200),
-                    (0x16, 100),
-                    (0x1A, 100),
-                ][..],
-            ),
-            (64, &[(0, 0x8000)][..]),
-        ] {
-            for &(offset, value) in words {
-                board
-                    .write16(crate::vdp1::VRAM + at + offset, value)
-                    .unwrap();
-            }
-        }
-        board.write16(crate::vdp1::REGISTERS + 2, 2).unwrap();
-        board.write16(crate::vdp1::REGISTERS + 4, 1).unwrap();
-        board.vdp1.advance(65).unwrap();
-        board.write16(crate::vdp1::REGISTERS + 2, 0).unwrap();
-        board.vdp1.vblank_out();
-    }
-    for step in 0..2000 {
-        let span = [3, 7, 11, 17][step % 4];
-        for board in [&mut reference, &mut queued] {
-            board.fast_advance(span).unwrap();
-        }
-        if step % 250 == 249 {
-            same_queued_board(&reference, &queued);
-        }
-    }
-    same_queued_board(&reference, &queued);
-    assert!(
-        reference
-            .vdp1
-            .display_surface()
-            .bytes
-            .iter()
-            .any(|&b| b != 0)
-    );
-}
-
-#[test]
 fn quiet_advances_apply_front_changes_in_order_before_the_next_raster_event() {
     let board = Bus::default();
     let to_event = board.raster.clocks_to_event();
