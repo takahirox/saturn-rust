@@ -4608,3 +4608,44 @@ emulator, not a manual or hardware measurement. Locally:
 
 The remaining Issue #17 criteria are unchanged.
 
+
+## Retail playback: relaxed DMAC beats and 16-byte cycle steal (2026-12-07)
+
+Related to #17. Local diagnosis with the private JP v1.01 BIOS and retail discs
+(no private media or traces are published) found that relaxed playback still
+differed from the exact scheduler on Machi's protagonist selection:
+
+- **The name, date and time flickered when the protagonist changed.** The
+  title copies the new portrait (25 KB in 16-byte units) from Low Work RAM to
+  VDP1 VRAM with the master's cycle-steal DMAC, then redraws the name texture.
+  Relaxed playback also charged the DMAC's own beats the previous section's
+  per-access penalty, the CPU's posted-store accounting and a second VDP1
+  port charge. The copy took 280 lines instead of the exact scheduler's 47.
+  The name texture was then rewritten in the next field while VDP1 drew it,
+  and one field showed only the first two characters.
+- **With the copy at the exact speed, one field per move showed a wrong
+  portrait edge.** The exact scheduler grants the master no peripheral-bus
+  access for the whole 16-byte block, so its DMAOR write after CHCR waits 47
+  lines. Relaxed playback kept executing and rewrote the VDP1 command table
+  about 14 lines early, across a field boundary.
+
+| Behavior | Previous model | Implementation | Evidence |
+| --- | --- | --- | --- |
+| SH-2 DMAC beats in relaxed playback | The arbiter's beat time plus the CPU's posted-store drain, the cycle-steal penalty and a per-access VDP1 port charge | `CpuBus::reserve_external` ([bus.rs](../src/bus.rs)) applies those only to CPU accesses; `Bus::grant_cpu_beat` passes `dmac` | `relaxed_dmac_beats_take_the_arbiter_timing_without_cpu_charges` in [relaxed vectors](../src/bus/fast_tests.rs): a two-unit block takes 196 clocks in both schedulers (780 relaxed before) |
+| CPU peripheral access during its own 16-byte cycle-steal block, relaxed | The CPU kept executing | `Bus::fast_dmac_holds_bus` holds the CPU from that access until the block ends (`Dma::sixteen_byte_cycle_steal` in [dma.rs](../src/onchip/dma.rs)) | `relaxed_peripheral_access_waits_for_a_sixteen_byte_cycle_steal_block` (byte-unit blocks and external accesses do not hold) and `exact_scheduler_peripheral_accesses_record_no_relaxed_hold` |
+
+The second row mirrors the exact scheduler, not a manual or hardware
+measurement. Mednafen does not stall the CPU there, but it copies the portrait
+in 73 lines, and its CPU starts the name redraw at line 114 (the exact
+scheduler: line 116). Whether the SH7604 withholds the peripheral bus for a
+whole 16-byte block remains open. Locally:
+
+- Across twelve selection moves, relaxed frames equal exact frames, except
+  for two fields with small differences that the build before #285 also
+  showed. No field shows a partial name or a wrong portrait edge.
+- On a new route to the earlier portrait scene, fields 7,000–14,000 show one
+  dark field in relaxed playback and none in exact scheduling. The build
+  before #285 shows nineteen and the previous build two. Holding the CPU for
+  every cycle-steal block gives eighteen.
+
+The remaining Issue #17 criteria are unchanged.

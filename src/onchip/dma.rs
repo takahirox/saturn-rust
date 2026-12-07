@@ -312,6 +312,17 @@ impl Dma {
             .max()
             .unwrap_or(0)
     }
+    /// An enabled cycle-steal block of 16-byte units (auto-request or
+    /// requested). The exact scheduler grants the owning CPU no peripheral
+    /// access until such a block ends; see `Bus::fast_dmac_holds_bus`.
+    pub(crate) fn sixteen_byte_cycle_steal(&self, serial: [bool; 2]) -> bool {
+        self.operation & 7 == 1
+            && self.channels.iter().any(|c| {
+                c.control & 0x13 == 1
+                    && c.control >> 10 & 3 == 3
+                    && (c.control & 0x200 != 0 || Self::requested(c, serial))
+            })
+    }
     pub(crate) fn burst_requested(&self, serial: [bool; 2]) -> bool {
         self.operation & 7 == 1
             && self

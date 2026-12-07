@@ -1355,6 +1355,7 @@ impl Bus {
             transfer.write.is_some(),
             transfer.first,
             transfer.last,
+            dmac,
         );
         let i = processor as usize;
         let mut remaining = self.cpu_bus_clocks[i]
