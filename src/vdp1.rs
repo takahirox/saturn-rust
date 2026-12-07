@@ -262,6 +262,98 @@ struct Erasing {
     row_wait: u32,
 }
 
+/// Front-buffer bytes changed since the journal was last taken. Only the
+/// bytes' final values matter to the consumer, which applies a whole drain
+/// at once, so the drain reads them from the front when it is taken.
+#[cfg(any(test, feature = "video-worker"))]
+#[cfg_attr(test, derive(PartialEq, Eq))]
+struct FrontJournal {
+    /// One bit per front byte.
+    dirty: Vec<u64>,
+    /// Indices of nonzero `dirty` words, in marking order.
+    words: Vec<u32>,
+    /// Changes to a front that a swap has since replaced, read before it.
+    settled: Vec<crate::bus::video_queue::FrontPatch>,
+}
+#[cfg(any(test, feature = "video-worker"))]
+impl FrontJournal {
+    fn new() -> Self {
+        Self {
+            dirty: vec![0; BUFFER_SIZE / 64],
+            words: Vec::new(),
+            settled: Vec::new(),
+        }
+    }
+    fn mark(&mut self, offset: usize, width: usize) {
+        let (mut at, end) = (offset, offset + width);
+        while at < end {
+            let word = at / 64;
+            let bit = at % 64;
+            let count = (end - at).min(64 - bit);
+            let bits = if count == 64 {
+                u64::MAX
+            } else {
+                ((1u64 << count) - 1) << bit
+            };
+            let slot = &mut self.dirty[word];
+            if *slot == 0 {
+                self.words.push(word as u32);
+            }
+            *slot |= bits;
+            at += count;
+        }
+    }
+    /// Maximal runs of marked bytes in ascending order, with their current
+    /// values in `front`.
+    fn take(&mut self, front: &[u8]) -> Vec<crate::bus::video_queue::FrontPatch> {
+        let mut patches = std::mem::take(&mut self.settled);
+        if self.words.is_empty() {
+            return patches;
+        }
+        self.words.sort_unstable();
+        let mut run: Option<(usize, usize)> = None;
+        for &word in &self.words {
+            let word = word as usize;
+            let mut bits = std::mem::take(&mut self.dirty[word]);
+            while bits != 0 {
+                let low = bits.trailing_zeros() as usize;
+                let len = (!(bits >> low)).trailing_zeros() as usize;
+                let start = word * 64 + low;
+                match &mut run {
+                    Some((_, end)) if *end == start => *end += len,
+                    _ => {
+                        if let Some((a, b)) = run {
+                            patches.push(crate::bus::video_queue::FrontPatch {
+                                offset: a,
+                                bytes: front[a..b].to_vec(),
+                            });
+                        }
+                        run = Some((start, start + len));
+                    }
+                }
+                bits = if low + len >= 64 {
+                    0
+                } else {
+                    bits & !(((1u64 << len) - 1) << low)
+                };
+            }
+        }
+        self.words.clear();
+        if let Some((a, b)) = run {
+            patches.push(crate::bus::video_queue::FrontPatch {
+                offset: a,
+                bytes: front[a..b].to_vec(),
+            });
+        }
+        patches
+    }
+    /// The front is about to be replaced: read its pending changes now.
+    fn settle(&mut self, front: &[u8]) {
+        let patches = self.take(front);
+        self.settled = patches;
+    }
+}
+
 #[cfg_attr(test, derive(PartialEq, Eq))]
 pub struct Vdp1 {
     owned_texture_runs: bool,
@@ -273,7 +365,7 @@ pub struct Vdp1 {
     #[cfg(any(test, feature = "kernel-experiment"))]
     display_erase_row_counts: [u64; 3],
     #[cfg(any(test, feature = "video-worker"))]
-    display_journal: Option<Vec<crate::bus::video_queue::FrontPatch>>,
+    display_journal: Option<FrontJournal>,
     pub vram: Vec<u8>,
     buffers: [Vec<u8>; 2],
     draw: usize,
@@ -415,7 +507,7 @@ impl Vdp1 {
     }
     #[cfg(any(test, feature = "video-worker"))]
     pub fn enable_display_journal(&mut self, enabled: bool) {
-        self.display_journal = enabled.then(Vec::new);
+        self.display_journal = enabled.then(FrontJournal::new);
         self.changed_front = None;
     }
     #[cfg(any(test, feature = "video-worker"))]
@@ -423,28 +515,18 @@ impl Vdp1 {
     /// producer must publish a new surface snapshot after that swap; patch
     /// offsets refer to the front that existed when the write completed.
     pub fn take_display_journal(&mut self) -> Vec<crate::bus::video_queue::FrontPatch> {
+        let front = &self.buffers[self.draw ^ 1];
         self.display_journal
             .as_mut()
-            .map_or_else(Vec::new, std::mem::take)
+            .map_or_else(Vec::new, |journal| journal.take(front))
     }
     #[cfg(any(test, feature = "video-worker"))]
     fn record_display_write(&mut self, buffer: usize, offset: usize, width: usize) {
         if buffer != (self.draw ^ 1) {
             return;
         }
-        let Some(journal) = &mut self.display_journal else {
-            return;
-        };
-        let bytes = &self.buffers[buffer][offset..offset + width];
-        if let Some(last) = journal.last_mut()
-            && last.offset + last.bytes.len() == offset
-        {
-            last.bytes.extend_from_slice(bytes);
-        } else {
-            journal.push(crate::bus::video_queue::FrontPatch {
-                offset,
-                bytes: bytes.to_vec(),
-            });
+        if let Some(journal) = &mut self.display_journal {
+            journal.mark(offset, width);
         }
     }
     #[cfg(any(test, feature = "video-worker"))]
@@ -561,6 +643,10 @@ impl Vdp1 {
         }
         let change = self.fbcr & 2 == 0 || self.fb_request && self.fbcr & 1 != 0;
         if change {
+            #[cfg(any(test, feature = "video-worker"))]
+            if let Some(journal) = &mut self.display_journal {
+                journal.settle(&self.buffers[self.draw ^ 1]);
+            }
             self.draw ^= 1;
             #[cfg(any(test, feature = "video-worker"))]
             if self.display_journal.is_some() {
@@ -591,6 +677,13 @@ impl Vdp1 {
             self.running = false;
             self.auto_start_pending = true;
         }
+    }
+    /// A front change as VDP1 drawing or display erase records it.
+    #[cfg(test)]
+    pub(crate) fn write_front(&mut self, offset: usize, bytes: &[u8]) {
+        let front = self.draw ^ 1;
+        self.buffers[front][offset..offset + bytes.len()].copy_from_slice(bytes);
+        self.record_display_write(front, offset, bytes.len());
     }
     #[cfg(any(test, feature = "video-worker"))]
     pub(crate) fn take_changed_front(&mut self) -> Option<DisplaySurface> {

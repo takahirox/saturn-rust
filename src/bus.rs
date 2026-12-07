@@ -560,6 +560,9 @@ pub struct Bus {
     pub(crate) boundary_grant_reuses: [u64; 2],
     #[cfg(test)]
     pub(crate) dmac_settled_grant: bool,
+    /// Tests compare deferred front reads with per-advance reads.
+    #[cfg(test)]
+    pub(crate) eager_front: bool,
     #[cfg(test)]
     pub(crate) dmac_settled_grant_uses: [u64; 2],
     #[cfg(any(test, feature = "kernel-experiment"))]
@@ -771,6 +774,8 @@ impl Default for Bus {
             boundary_grant_reuses: [0; 2],
             #[cfg(test)]
             dmac_settled_grant: true,
+            #[cfg(test)]
+            eager_front: false,
             #[cfg(test)]
             dmac_settled_grant_uses: [0; 2],
             #[cfg(any(test, feature = "kernel-experiment"))]
@@ -1505,9 +1510,15 @@ impl Bus {
         if self.advance_fast_vdp1(delta)? {
             self.scu.signal(13);
         }
-        #[cfg(any(test, feature = "video-worker"))]
-        let video_before = self.vdp1.take_display_journal();
         let raster_event = self.raster.advance(delta);
+        // An event-free advance in line rendering leaves its front changes
+        // marked; they are read when the held advance is next recorded.
+        #[cfg(any(test, feature = "video-worker"))]
+        let video_before = if raster_event.is_none() && self.video_front_deferred() {
+            Vec::new()
+        } else {
+            self.vdp1.take_display_journal()
+        };
         self.raster_event(raster_event);
         #[cfg(any(test, feature = "video-worker"))]
         self.record_video_advance(delta, video_before, raster_event);

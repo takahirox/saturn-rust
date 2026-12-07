@@ -6986,3 +6986,36 @@ Two other journal changes were measured and not kept. One stored front changes
 in a single shared buffer instead of one vector per span. The other coalesced
 contiguous VDP2 VRAM writes. Both left native board and render time unchanged
 or slower.
+
+### Marked front-buffer changes
+
+The joined journal still carried about 63,400 front changes per field in the
+Chaos Seed dialogue, each a separate two-byte span. VDP1 draws into the
+displayed buffer there, and successive pixels were never adjacent within one
+catch-up. Recording a change allocated a span, and holding an event-free
+advance moved the spans again. Together these took about a fifth of board
+time, and the renderer applied every span separately.
+
+The consumer applies a drained set of front changes at one time, so only each
+byte's final value matters. VDP1 now marks changed front bytes in a bitmap.
+Taking the journal reads the marked bytes from the current front, as maximal
+runs in offset order. A frame change first reads any marks against the front
+it replaces. In relaxed line rendering, an event-free advance leaves its marks
+in place. They are read when the held advance is next recorded: by the next
+advance, before any other command, and when the relaxed field ends. The
+renderer observes the front only at those points. The exact scheduler still
+reads the marks after every advance.
+
+The dialogue now sends about 270 runs per field. The journal shrinks from 0.90
+to 0.40 MB per field; most of the rest is the front snapshot at each frame
+change.
+
+| Chaos Seed dialogue | Main | Marked front changes |
+| --- | ---: | ---: |
+| Native board | 9.4 ms/field | 7.9 ms/field |
+| Native VDP2 rendering | 6.7 ms/field | 5.7 ms/field |
+| `--throttle 2.7` player | 36.7 fields/s | 41.7 fields/s |
+
+Machi does not draw into its displayed buffer, so its times are unchanged.
+Renderer images, audio and instruction hashes match main from cold start to
+field 11,000 of Chaos Seed and 4,500 of Machi.

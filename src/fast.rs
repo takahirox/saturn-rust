@@ -107,6 +107,9 @@ impl Machine {
         self.bus.set_fast_running(true);
         let result = self.run_fast_fields(target);
         self.bus.set_fast_running(false);
+        // Front changes are marked only while a relaxed field runs.
+        #[cfg(any(test, feature = "video-worker"))]
+        self.bus.settle_video_front();
         result?;
         self.cpu_ready = [
             self.fast.time[0].max(self.bus.main_clocks),
