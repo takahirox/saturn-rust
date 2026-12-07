@@ -419,3 +419,183 @@ fn relaxed_catch_ups_keep_a_deadline_read_before_a_beat_that_starts_vdp1() {
         assert!(starts > 10, "{starts}");
     }
 }
+
+#[test]
+fn relaxed_catch_ups_match_the_previous_loop_while_vdp1_draws() {
+    // VDP1 draws real commands while erasing the displayed buffer. DMA and
+    // the CPU write PTMR, DMA blocks contend for VDP1's ports, sprite-draw
+    // end starts SCU DMA, and slices vary. Compare with the previous loop.
+    for seed0 in 1..=3u32 {
+        let mut skipped = 0;
+        let (mut merged, mut exact) = (blank_erasing_board(false), blank_erasing_board(true));
+        for bus in [&mut merged, &mut exact] {
+            // System clip, local coordinates, a polygon, a polyline, END.
+            let mut cmd = |n: u32, words: &[(u32, u16)]| {
+                for &(w, v) in words {
+                    bus.write16(VRAM + n * 32 + w * 2, v).unwrap();
+                }
+            };
+            cmd(0, &[(0, 0x0009), (10, 319), (11, 223)]);
+            cmd(1, &[(0, 0x000A), (6, 0), (7, 0)]);
+            cmd(
+                2,
+                &[
+                    (0, 0x0004),
+                    (2, 0x00C0),
+                    (3, 0x7C1F),
+                    (6, 10),
+                    (7, 10),
+                    (8, 200),
+                    (9, 20),
+                    (10, 180),
+                    (11, 150),
+                    (12, 20),
+                    (13, 120),
+                ],
+            );
+            cmd(
+                3,
+                &[
+                    (0, 0x0005),
+                    (2, 0x00C3),
+                    (3, 0x83E0),
+                    (6, 0),
+                    (7, 0),
+                    (8, 100),
+                    (9, 60),
+                    (10, 120),
+                    (11, 200),
+                    (12, 5),
+                    (13, 90),
+                ],
+            );
+            cmd(4, &[(0, 0x8000)]);
+            bus.write32(HIGH_WRAM + 0x100, 0x0001_8421).unwrap();
+            for i in 0..0x400u32 {
+                bus.write32(HIGH_WRAM + 0x1000 + i * 4, 0xA5A5_0000 ^ i)
+                    .unwrap();
+            }
+            for (offset, value) in [
+                (0x00, HIGH_WRAM + 0x1000),
+                (0x04, 0x05E0_1000),
+                (0x08, 0x200),
+                (0x0C, 0x101),
+                (0x14, 6),
+                (0x10, 0x100),
+            ] {
+                bus.write32(0x05FE_0000 + offset, value).unwrap();
+            }
+        }
+        let mut seed = seed0.wrapping_mul(0x9E37_79B9) | 1;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        let idle = |bus: &Bus| {
+            let c = bus.onchip[0].read32(crate::onchip::DMAC + 12).unwrap();
+            c & 1 == 0 || c & 2 != 0
+        };
+        let mut actions = [0u32; 5];
+        for step in 0..30_000u32 {
+            if merged.fast_device_deadline(true) != merged.fast_device_deadline(false) {
+                skipped += 1;
+            }
+            let r = next();
+            let kind = r % 23;
+            if kind < 4 && idle(&merged) {
+                // Optional alignment to a device deadline.
+                if r & 0x100 != 0 {
+                    let target = 1 + (r >> 9) % 40;
+                    let mut guard = 0;
+                    while merged.fast_device_deadline(false) > target && guard < 4000 {
+                        for bus in [&mut merged, &mut exact] {
+                            bus.fast_advance(1).unwrap();
+                        }
+                        guard += 1;
+                    }
+                }
+                actions[kind as usize] += 1;
+                for bus in [&mut merged, &mut exact] {
+                    match kind {
+                        0 => start_block_to(bus, 1, 1, REGISTERS + 4),
+                        1 => start_block_to(bus, (r >> 20) & 3, 1 + (r >> 22) % 32, VRAM + 0x2000),
+                        2 => start_block_to(
+                            bus,
+                            (r >> 20) & 3,
+                            1 + (r >> 22) % 32,
+                            crate::vdp1::FRAMEBUFFER + 0x400,
+                        ),
+                        _ => {
+                            if !bus.scu.dma_pending() {
+                                for (offset, value) in [
+                                    (0x20, HIGH_WRAM + 0x100),
+                                    (0x24, REGISTERS + 4),
+                                    (0x28, 4),
+                                    (0x2C, 0x101),
+                                    (0x34, 7),
+                                    (0x30, 0x101),
+                                ] {
+                                    bus.write32(0x05FE_0000 + offset, value).unwrap();
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if kind == 4 {
+                actions[4] += 1;
+                for bus in [&mut merged, &mut exact] {
+                    bus.vdp1.write16(REGISTERS + 4, 1).unwrap();
+                }
+            }
+            let slice = 1 + next() % 300;
+            for bus in [&mut merged, &mut exact] {
+                bus.fast_advance(slice).unwrap();
+            }
+            assert_eq!(
+                merged.main_clocks, exact.main_clocks,
+                "seed {seed0} step {step}"
+            );
+            assert!(merged.vdp1 == exact.vdp1, "vdp1 seed {seed0} step {step}");
+            assert_eq!(
+                merged.scu.dma_pending(),
+                exact.scu.dma_pending(),
+                "seed {seed0} step {step}"
+            );
+            assert_eq!(
+                merged.read32(0x05FE_00A4),
+                exact.read32(0x05FE_00A4),
+                "ist seed {seed0} step {step}"
+            );
+            for a in [8u32, 12, 0x30] {
+                assert_eq!(
+                    merged.onchip[0].read32(crate::onchip::DMAC + a),
+                    exact.onchip[0].read32(crate::onchip::DMAC + a),
+                    "dmac seed {seed0} step {step}"
+                );
+            }
+            if step % 64 == 0 {
+                for i in 0..0x80u32 {
+                    assert_eq!(
+                        merged.read32(0x05E0_1000 + i * 4),
+                        exact.read32(0x05E0_1000 + i * 4)
+                    );
+                }
+            }
+        }
+        for bus in [&mut merged, &mut exact] {
+            bus.settle_video_front();
+            bus.drain_video_journal();
+        }
+        let front = |bus: &Bus| {
+            let domain = bus.video_domain.as_ref().unwrap().borrow();
+            domain.renderer.sprites.display_surface()
+        };
+        assert!(front(&merged) == front(&exact));
+        assert!(front(&merged) == merged.vdp1.display_surface());
+        assert!(actions.iter().all(|&n| n > 50), "seed {seed0} {actions:?}");
+        assert!(skipped > 1000, "seed {seed0} {skipped}");
+        assert_eq!(merged.fast_front_replays, 0);
+    }
+}
