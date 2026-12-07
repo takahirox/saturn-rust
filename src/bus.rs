@@ -486,6 +486,9 @@ pub struct Bus {
     /// instruction, and at which its posted external write finishes.
     fast_cpu_time: [Cell<u64>; 2],
     fast_posted_until: [Cell<u64>; 2],
+    /// Relaxed playback: the CPU accessed its peripherals during its own
+    /// 16-byte cycle-steal block (see `fast_dmac_holds_bus`).
+    fast_peripheral_stall: [Cell<bool>; 2],
     #[cfg(test)]
     literal_display: bool,
     #[cfg(test)]
@@ -692,6 +695,7 @@ impl Default for Bus {
             fast_running: false,
             fast_cpu_time: [Cell::new(0), Cell::new(0)],
             fast_posted_until: [Cell::new(0), Cell::new(0)],
+            fast_peripheral_stall: [Cell::new(false), Cell::new(false)],
             #[cfg(test)]
             literal_display: false,
             #[cfg(test)]
@@ -836,9 +840,27 @@ impl Bus {
     /// so relaxed playback holds the owning CPU. A cycle-steal block returns
     /// the bus after every unit and the exact scheduler then accepts the
     /// CPU's waiting accesses; Mednafen likewise halts the CPU only in burst.
+    ///
+    /// One exception follows the exact scheduler: during a 16-byte-unit
+    /// cycle-steal block it grants the owning CPU no peripheral-bus access
+    /// until the block ends (Machi stops its master for the whole 45-line
+    /// portrait copy at the DMAOR write after CHCR). A relaxed CPU that
+    /// makes such an access is held from then until the block ends.
     pub(crate) fn fast_dmac_holds_bus(&self, processor: Processor) -> bool {
         let chip = &self.onchip[processor as usize];
-        chip.dma.holds_external_bus(chip.serial_dma_requests())
+        if chip.dma.holds_external_bus(chip.serial_dma_requests()) {
+            return true;
+        }
+        let stalled = &self.fast_peripheral_stall[processor as usize];
+        if stalled.get()
+            && chip
+                .dma
+                .sixteen_byte_cycle_steal(chip.serial_dma_requests())
+        {
+            return true;
+        }
+        stalled.set(false);
+        false
     }
     pub(crate) fn set_fast_running(&mut self, running: bool) {
         self.fast_running = running;
@@ -846,6 +868,9 @@ impl Bus {
             // Exact steps restart from completed bus state.
             self.fast_posted_until.iter().for_each(|until| until.set(0));
             self.fast_vdp1_busy.iter().for_each(|busy| busy.set(0));
+            self.fast_peripheral_stall
+                .iter()
+                .for_each(|stall| stall.set(false));
         }
     }
     /// Relaxed playback: the CPU's issue clock for posted-write accounting.
@@ -2707,10 +2732,35 @@ impl CpuBus<'_> {
         first: bool,
         last: bool,
     ) {
-        self.reserve_external(address, width, write, first, last);
+        self.reserve_external(address, width, write, first, last, false);
         self.observe_external_data(address, width, value, write);
     }
-    fn reserve_external(&self, address: u32, width: usize, write: bool, first: bool, last: bool) {
+    /// Relaxed playback issues peripheral accesses functionally; record one
+    /// made while the exact scheduler would withhold the peripheral bus.
+    fn note_fast_peripheral_access(&self) {
+        let i = self.processor as usize;
+        let chip = &self.bus.onchip[i];
+        if self.bus.fast_running
+            && chip
+                .dma
+                .sixteen_byte_cycle_steal(chip.serial_dma_requests())
+        {
+            self.bus.fast_peripheral_stall[i].set(true);
+        }
+    }
+    /// `dmac` marks a scheduled SH-2 DMAC beat. Its duration comes from the
+    /// arbiter, which also charges its VDP1 port ownership, so the relaxed
+    /// CPU adjustments below (posted stores, the cycle-steal penalty and the
+    /// per-access VDP1 charge) apply only to the CPU's own accesses.
+    fn reserve_external(
+        &self,
+        address: u32,
+        width: usize,
+        write: bool,
+        first: bool,
+        last: bool,
+        dmac: bool,
+    ) {
         if (0xFFFF8000..0xFFFFC000).contains(&address) && write && width == 2 {
             let i = self.processor as usize;
             let states = self.bus.onchip[i]
@@ -2754,7 +2804,8 @@ impl CpuBus<'_> {
                     ),
                 );
             }
-            if self.bus.fast_running && (vdp1::VRAM..vdp1::REGISTERS).contains(&physical) {
+            let relaxed_cpu = self.bus.fast_running && !dmac;
+            if relaxed_cpu && (vdp1::VRAM..vdp1::REGISTERS).contains(&physical) {
                 // The SCU bridges the access as 16-bit B-bus cycles, each
                 // holding the VDP1 port for the access's cycles and waits.
                 let waits = self.bus.onchip[self.processor as usize]
@@ -2766,10 +2817,10 @@ impl CpuBus<'_> {
                     base.saturating_add(waits).saturating_mul(halves),
                 );
             }
-            if self.bus.fast_running {
+            if relaxed_cpu {
                 if first {
                     // A cycle-steal DMAC block returns the bus after each
-                    // unit; relaxed playback charges its share per access.
+                    // unit; relaxed playback charges its share per CPU access.
                     let chip = &self.bus.onchip[self.processor as usize];
                     chip.add_external_wait_clocks(
                         chip.dma.cycle_steal_penalty(chip.serial_dma_requests()),
@@ -2924,6 +2975,7 @@ impl Memory for CpuBus<'_> {
                     .scheduled_external(address, 1, None, true, true, false)
                     .map(|v| v as u8);
             }
+            self.note_fast_peripheral_access();
             let value = self.bus.onchip[self.processor as usize].read8(address)?;
             self.observe(address, 1, u32::from(value), false);
             return Ok(value);
@@ -2946,6 +2998,7 @@ impl Memory for CpuBus<'_> {
                     .scheduled_external(address, 2, None, true, true, false)
                     .map(|v| v as u16);
             }
+            self.note_fast_peripheral_access();
             let value = self.bus.onchip[self.processor as usize].read16(address)?;
             self.observe(address, 2, u32::from(value), false);
             return Ok(value);
@@ -2970,6 +3023,7 @@ impl Memory for CpuBus<'_> {
             if self.scheduled {
                 return self.scheduled_external(address, 4, None, true, true, false);
             }
+            self.note_fast_peripheral_access();
             let value = self.bus.onchip[self.processor as usize].read32(address)?;
             self.observe(address, 4, value, false);
             return Ok(value);
@@ -3003,6 +3057,7 @@ impl Memory for CpuBus<'_> {
                     .scheduled_external(address, 1, Some(u32::from(value)), true, true, false)
                     .map(|_| ());
             }
+            self.note_fast_peripheral_access();
             self.bus.onchip[self.processor as usize].write8(address, value)?;
             self.observe(address, 1, u32::from(value), true);
             return Ok(());
@@ -3041,6 +3096,7 @@ impl Memory for CpuBus<'_> {
                     .scheduled_external(address, 2, Some(u32::from(value)), true, true, false)
                     .map(|_| ());
             }
+            self.note_fast_peripheral_access();
             self.bus.onchip[self.processor as usize].write16(address, value)?;
             self.observe(address, 2, u32::from(value), true);
             return Ok(());
@@ -3060,6 +3116,7 @@ impl Memory for CpuBus<'_> {
                     .scheduled_external(address, 4, Some(value), true, true, false)
                     .map(|_| ());
             }
+            self.note_fast_peripheral_access();
             self.bus.onchip[self.processor as usize].write32(address, value)?;
             self.observe(address, 4, value, true);
             return Ok(());

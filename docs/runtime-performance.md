@@ -6704,6 +6704,10 @@ library, all hardware tests and debugger instruction steps.
   executing, as in the exact scheduler and Mednafen. Each of its external
   accesses then pays Mednafen's per-access DMA penalty (23 clocks for 16-byte
   units outside High Work RAM, 19 otherwise) for the units it waits behind.
+  The DMAC's own beats take the arbiter's timing without that penalty,
+  posted-store accounting or a second VDP1 port charge. As in the exact
+  scheduler, a CPU that accesses its on-chip peripherals during its own
+  16-byte cycle-steal block waits until the block ends.
 - External CPU stores are posted as in the exact scheduler's write buffer:
   acceptance costs one clock, and the next external access of that CPU waits
   for the beats to finish.

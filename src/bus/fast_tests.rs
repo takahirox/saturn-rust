@@ -138,3 +138,120 @@ fn relaxed_vdp1_drawing_waits_for_charged_port_clocks_at_catch_up() {
     plotted.charge_fast_vdp1_busy((false, true), 1000);
     assert!(draw_clocks(&mut plotted) > free);
 }
+
+/// Main clocks until the last word of a cycle-steal auto-request block of
+/// two 16-byte units from High Work RAM reaches VDP1 VRAM, and the CPU
+/// waits the block left behind.
+fn cycle_steal_block_clocks(relaxed_playback: bool) -> (u64, u32) {
+    let mut bus = if relaxed_playback {
+        relaxed()
+    } else {
+        Bus::default()
+    };
+    for i in 0..8 {
+        bus.write32(HIGH_WRAM + 0x100 + i * 4, 0x1234_0000 + i)
+            .unwrap();
+    }
+    for (offset, value) in [
+        (0, HIGH_WRAM + 0x100),
+        (4, VRAM + 0x2000),
+        (8, 8),
+        // Incrementing addresses, 16-byte units, auto-request cycle steal.
+        (12, 0x5E01),
+        (0x30, 1),
+    ] {
+        bus.onchip[0]
+            .write32(crate::onchip::DMAC + offset, value)
+            .unwrap();
+    }
+    let start = bus.main_clocks;
+    while bus.read32(VRAM + 0x201C) != Ok(0x1234_0007) {
+        if relaxed_playback {
+            bus.fast_advance(1).unwrap();
+        } else {
+            bus.advance_clocks(1).unwrap();
+        }
+        assert!(bus.main_clocks - start < 10_000);
+    }
+    for i in 0..8 {
+        assert_eq!(bus.read32(VRAM + 0x2000 + i * 4), Ok(0x1234_0000 + i));
+    }
+    assert_ne!(
+        bus.onchip[0].read32(crate::onchip::DMAC + 12).unwrap() & 2,
+        0
+    );
+    (
+        bus.main_clocks - start,
+        bus.cpu_main_delay(Processor::Master, 1),
+    )
+}
+
+#[test]
+fn relaxed_dmac_beats_take_the_arbiter_timing_without_cpu_charges() {
+    // Posted-store drains, the cycle-steal penalty and the per-access VDP1
+    // charge model the CPU's accesses. A Machi portrait copy that paid them
+    // on its own beats ran six times longer and overlapped the name text.
+    let exact = cycle_steal_block_clocks(false);
+    assert_eq!(cycle_steal_block_clocks(true), exact);
+    assert_eq!(exact.1, 1);
+}
+
+/// Starts an auto-request cycle-steal block of `units` units of `size`
+/// (0 = byte, 3 = 16 bytes) from High Work RAM to VDP1 VRAM on the master.
+fn start_cycle_steal_block(bus: &mut Bus, size: u32, units: u32) {
+    let longwords = if size == 3 { 4 } else { 1 };
+    for (offset, value) in [
+        (0, HIGH_WRAM + 0x100),
+        (4, VRAM + 0x2000),
+        (8, units * longwords),
+        (12, 0x5201 | size << 10),
+        (0x30, 1),
+    ] {
+        bus.onchip[0]
+            .write32(crate::onchip::DMAC + offset, value)
+            .unwrap();
+    }
+}
+
+#[test]
+fn relaxed_peripheral_access_waits_for_a_sixteen_byte_cycle_steal_block() {
+    // The exact scheduler withholds the peripheral bus from the owning CPU
+    // for a whole 16-byte cycle-steal block. Cache hits and external
+    // accesses before that keep running, as in a byte-unit block.
+    for (size, held) in [(3, true), (0, false)] {
+        let mut bus = relaxed();
+        start_cycle_steal_block(&mut bus, size, 8);
+        assert!(!bus.fast_dmac_holds_bus(Processor::Master));
+        bus.for_cpu(Processor::Master)
+            .read32(HIGH_WRAM + 0x100)
+            .unwrap();
+        assert!(!bus.fast_dmac_holds_bus(Processor::Master));
+        bus.for_cpu(Processor::Master)
+            .write32(crate::onchip::DMAC + 0x30, 1)
+            .unwrap();
+        assert_eq!(
+            bus.fast_dmac_holds_bus(Processor::Master),
+            held,
+            "size {size}"
+        );
+        while bus.onchip[0].read32(crate::onchip::DMAC + 12).unwrap() & 2 == 0 {
+            assert!(bus.fast_dmac_holds_bus(Processor::Master) == held);
+            bus.fast_advance(16).unwrap();
+        }
+        assert!(!bus.fast_dmac_holds_bus(Processor::Master));
+        // The next block needs a new peripheral access to hold the CPU.
+        start_cycle_steal_block(&mut bus, size, 8);
+        assert!(!bus.fast_dmac_holds_bus(Processor::Master));
+    }
+}
+
+#[test]
+fn exact_scheduler_peripheral_accesses_record_no_relaxed_hold() {
+    let mut bus = Bus::default();
+    start_cycle_steal_block(&mut bus, 3, 8);
+    bus.for_cpu(Processor::Master)
+        .write32(crate::onchip::DMAC + 0x30, 1)
+        .unwrap();
+    bus.set_fast_running(true);
+    assert!(!bus.fast_dmac_holds_bus(Processor::Master));
+}
