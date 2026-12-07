@@ -1649,6 +1649,9 @@ impl Bus {
         self.display_deadline = 0;
         self.system_clock.select(fast);
         self.raster.select_clock(fast);
+        // The held advance keeps the replaced front's last changes.
+        #[cfg(any(test, feature = "video-worker"))]
+        self.settle_video_front();
         self.vdp1 = Vdp1::default();
         #[cfg(any(test, feature = "video-worker"))]
         {
@@ -1918,6 +1921,8 @@ impl Bus {
     pub(crate) fn reset_volatile(&mut self) {
         let pal = self.raster.pal;
         #[cfg(any(test, feature = "video-worker"))]
+        self.settle_video_front();
+        #[cfg(any(test, feature = "video-worker"))]
         let video_domain = self.video_domain.take();
         let backup = std::mem::take(&mut self.backup);
         let cartridge = std::mem::take(&mut self.cartridge);
@@ -1951,6 +1956,8 @@ impl Bus {
         let media = self.cd.media().cloned();
         let cover_open = self.cd.cover_open();
         let pal = self.raster.pal;
+        #[cfg(any(test, feature = "video-worker"))]
+        self.settle_video_front();
         #[cfg(any(test, feature = "video-worker"))]
         let video_domain = self.video_domain.take();
         let backup = std::mem::take(&mut self.backup);

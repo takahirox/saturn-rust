@@ -83,7 +83,8 @@ fn display_journal_reads_each_marked_byte_once_from_the_front_in_offset_order() 
         let mut marked = vec![false; BUFFER_SIZE];
         for _ in 0..next() % 300 {
             let width = [1, 2, 2, 64, 70, 700][next() % 6];
-            let offset = next() % (BUFFER_SIZE - width);
+            // Include the last byte and the final bitmap word.
+            let offset = next() % (BUFFER_SIZE - width + 1);
             let front = v.draw ^ 1;
             for byte in &mut v.buffers[front][offset..offset + width] {
                 *byte = next() as u8;
@@ -95,6 +96,7 @@ fn display_journal_reads_each_marked_byte_once_from_the_front_in_offset_order() 
             v.buffers[back][offset] ^= 0xFF;
             v.record_display_write(back, offset, 1);
         }
+
         let patches = v.take_display_journal();
         let mut end = 0;
         for (i, patch) in patches.iter().enumerate() {
@@ -131,13 +133,17 @@ fn display_journal_reads_pending_front_changes_before_a_swap_replaces_the_front(
     v.buffers[front ^ 1][10..12].copy_from_slice(&[0x56, 0x78]);
     v.vblank_out();
     assert_eq!(v.display_pixel(5, 0), 0x5678);
+    // A later change to the new front follows the replaced front's bytes.
+    v.write_front(10, &[0x9A, 0xBC]);
     let patches = v.take_display_journal();
-    assert_eq!(patches.len(), 1);
+    assert_eq!(patches.len(), 2);
     assert_eq!(patches[0].offset, 10);
     assert_eq!(
         patches[0].bytes,
         [0x12, 0x34],
         "bytes of the replaced front"
     );
+    assert_eq!(patches[1].offset, 10);
+    assert_eq!(patches[1].bytes, [0x9A, 0xBC]);
     assert!(v.take_display_journal().is_empty());
 }
