@@ -406,6 +406,18 @@ impl Cache {
             },
         ))
     }
+    /// Relaxed playback: a cache hit without its replacement update, for
+    /// cached RAM or BIOS (never the SMPC, whose width rules need the bus).
+    #[inline]
+    pub(crate) fn relaxed_peek<const N: usize>(
+        &self,
+        address: u32,
+    ) -> Option<([u8; N], CacheTouch)> {
+        if (0x0010_0000..0x0018_0000).contains(&(address & 0x1FFF_FFFF)) {
+            return None;
+        }
+        self.peek_cached_touch(address)
+    }
     pub(crate) fn publish_touch(&mut self, touch: CacheTouch) {
         self.touch(usize::from(touch.set), usize::from(touch.way));
     }

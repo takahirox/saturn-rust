@@ -6785,3 +6785,98 @@ register execution with a shared Wasm mailbox. In the normal player, the mixed
 dual-CPU guest fell from 59.81 to 19.97 presented fields/s on desktop Chrome.
 The findings, differential controls and reproduction patch are archived with
 the report. Related to #138 and #17.
+
+## Phone-class playback (#288)
+
+### Approximating a Pixel 7
+
+A Pixel 7 (Tensor G2, Cortex-X1 big core) has about 1/2.7 of the single-thread
+performance of the Apple M4 Max measurement host (Geekbench 6 single-core
+≈1,450 against ≈3,950). Chrome's CDP CPU throttling cannot approximate it:
+Worker targets reject `Emulation.setCPUThrottlingRate` ("Operation is only
+supported for pages, not workers"), and all emulation runs in Workers.
+`scripts/benchmark-player.mjs --throttle N` therefore throttles the page
+through CDP and prepends a prelude to the playback, video and sound Worker
+scripts. The prelude times every outermost call of a Wasm export and
+busy-waits for (N − 1) times its duration. The debt accumulates across calls,
+so coarse Worker timers stay unbiased. JavaScript outside Wasm and the
+AudioWorklet thread run at desktop speed. `--throttle 2.7` is the Pixel 7
+approximation used below. The benchmark also serves `disc-library.js`, which
+the player has imported since it was added; without it the page never became
+ready.
+
+Reproduce one window (local Custom BIOS and Machi Disc 1; the private files
+are never served beyond the local benchmark page):
+
+```sh
+BROWSER_CHANNEL=chrome node scripts/benchmark-player.mjs --bios BIOS \
+  --disc "Sound Novel Machi Disc 1 (J) (T-34001G).cue" \
+  --track "Sound Novel Machi Disc 1 (J) (T-34001G).bin" \
+  --buttons boot-input.tsv --warmup 3960 --fields 300 --runs 1 --throttle 2.7
+```
+
+`boot-input.tsv` is the clock-screen input used for the relaxed-playback
+measurements (Right six times, then A). The windows start at fields 540 (BIOS
+logo), 1500 (Chunsoft logo), 2700 (title) and 3960 (opening movie).
+
+### Direct SH-2 tier
+
+Relaxed playback already issues CPU accesses without a bus clock. Each
+instruction still went through the exact interpreter's pipeline machinery:
+fetch and load pipelines, MOV access and multiplier scheduling, and the UBC
+observation of every fetch and operand. Masters in these scenes retire
+228,000–247,000 instructions per field, at about 38 ns each natively.
+
+`Cpu::step_relaxed` (`src/cpu/relaxed.rs`) retires the common instructions
+directly:
+
+- register operations;
+- branches and delay slots;
+- MOV loads and stores, STS.L/LDS.L PR, and MAC.W/MAC.L of RAM or BIOS;
+- register multiplies and transfers to or from system registers other than SR.
+
+Fetches, operands, cache refills, write-buffer timing and bus waits use the
+same `CpuBus` paths as the ordinary step. Cache hits complete with the same
+replacement update and retained instruction word. The tier also keeps the
+same load-pipeline and multiplier bookkeeping, execution states,
+per-instruction delay and idle-loop rule. The tier runs only while no UBC
+comparison is armed or pending, so the skipped UBC observations could not
+match. It declines before any side effect on everything else: device and
+on-chip accesses, exceptions, SR updates and slot-illegal instructions. The
+ordinary step then runs that instruction. While an IRQ or NMI is deferred
+by a delay slot or an inhibiting instruction, the tier retires one
+instruction at a time, as the ordinary loop retries acceptance after each
+instruction. Taken branches clear the CPU's IF pipeline state as the
+unscheduled redirect does.
+
+The tier is a pure refactoring of relaxed playback. Per-field framebuffer,
+audio and both CPUs' retired-instruction hashes from cold start to field
+4,500 of Machi are identical to main 4e16a35. `src/fast/tier_tests.rs` checks
+against the ordinary step every field: whole CPU structures (including
+pipeline, multiplier and fetch bookkeeping), clocks and audio. It runs the
+original mixed hardware guest with caches off and on, and the original disc
+game. A further test covers an NMI deferred by a delay slot.
+
+Native board time per field (single thread, video transport, Sound on the
+board thread):
+
+| Scene | Before | Direct tier |
+| --- | ---: | ---: |
+| BIOS logo | 13.7 ms | 9.6 ms |
+| Chunsoft logo | 11.5 ms | 7.8 ms |
+| Title | 6.5 ms | 5.0 ms |
+| Opening movie | 12.2 ms | 8.2 ms |
+
+Paced player at `--throttle 2.7` (Chrome 158, 300-field windows):
+
+| Scene | Before (main 4e16a35) | Direct tier |
+| --- | ---: | ---: |
+| BIOS logo | 26.5 fields/s | 32.9 fields/s |
+| Chunsoft logo | 32.6 fields/s | 41.1 fields/s |
+| Title | 54.4 fields/s | 60.9 fields/s |
+| Opening movie | 32.3 fields/s | 40.5 fields/s |
+
+The remaining movie board time is CPU external accesses and cache refills
+(about 25%), Sound (about 15%), VDP1 (about 8%) and DMA bus transactions
+(about 7%). A 256-clock relaxed slice saved under 5%, so per-slice overhead is
+not the limit. #288 remains open for the next increments.

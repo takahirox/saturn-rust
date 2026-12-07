@@ -170,8 +170,54 @@ impl fmt::Display for BusError {
 
 impl std::error::Error for BusError {}
 
+/// How the relaxed tier's side-effect-free instruction peek is completed.
+#[derive(Clone, Copy)]
+pub struct RelaxedFetch(RelaxedSource);
+
+#[derive(Clone, Copy)]
+enum RelaxedSource {
+    /// The second word of the previous longword fetch.
+    Retained,
+    /// A cache hit, already completed.
+    Hit,
+    /// Ordinary fetch of RAM or BIOS outside the cache.
+    Memory,
+}
+
 /// The interpreter fetches through this boundary; it owns no memory pointers.
 pub trait Memory {
+    /// Relaxed playback: the instruction word at an even `pc` without side
+    /// effects, when the ordinary fetch would come from the retained word,
+    /// the cache or RAM/BIOS. Adapters without relaxed playback decline.
+    fn relaxed_peek_fetch(&self, _pc: u32) -> Option<(u16, RelaxedFetch)> {
+        None
+    }
+    /// Complete a peeked fetch exactly as the ordinary fetch would.
+    fn relaxed_commit_fetch(&self, pc: u32, _fetch: RelaxedFetch) -> Result<(), BusError> {
+        self.fetch16(pc).map(|_| ())
+    }
+    /// Relaxed playback: an aligned CPU access here reaches only RAM or BIOS
+    /// (or the cache), so it has no device effect and cannot fail.
+    fn relaxed_memory(&self, _address: u32, _write: bool) -> bool {
+        false
+    }
+    /// A `relaxed_memory` operand read, zero-extended, with no armed break
+    /// comparison to observe it.
+    fn relaxed_read(&self, address: u32, width: u32) -> Result<u32, BusError> {
+        match width {
+            1 => self.read8(address).map(u32::from),
+            2 => self.read16(address).map(u32::from),
+            _ => self.read32(address),
+        }
+    }
+    /// A `relaxed_memory` operand write, with no armed break comparison.
+    fn relaxed_write(&mut self, address: u32, width: u32, value: u32) -> Result<(), BusError> {
+        match width {
+            1 => self.write8(address, value as u8),
+            2 => self.write16(address, value as u16),
+            _ => self.write32(address, value),
+        }
+    }
     /// Journaled interrupt-controller effects at the entry microsequence's
     /// defined phases. Architectural fixtures have no board endpoint.
     fn sh2_clear_nmi(&mut self) {}
@@ -885,6 +931,15 @@ impl Bus {
     }
     pub(crate) fn fast_writes(&self) -> u64 {
         self.fast_writes.get()
+    }
+    #[cfg(test)]
+    pub(crate) fn cache_control(&self, processor: Processor) -> u8 {
+        self.cache[processor as usize].borrow().control()
+    }
+    /// Relaxed playback's direct tier for one CPU: no CPU break comparison
+    /// can observe its issue, so fetches skip the UBC.
+    pub(crate) fn relaxed_tier_allowed(&self, processor: Processor) -> bool {
+        self.onchip[processor as usize].relaxed_tier_allowed()
     }
     pub(crate) fn set_fast_video(&mut self, enabled: bool) {
         if self.fast_video == enabled {
@@ -2526,6 +2581,21 @@ impl Memory for Bus {
 }
 
 impl CpuBus<'_> {
+    /// Relaxed playback: the CPU's main clock for posted-store accounting.
+    pub(crate) fn set_fast_time(&self, time: u64) {
+        self.bus.fast_cpu_time[self.processor as usize].set(time);
+    }
+    /// Relaxed playback: main clocks for an instruction's states and waits.
+    pub(crate) fn main_delay(&self, states: u32) -> u32 {
+        self.bus.cpu_main_delay(self.processor, states)
+    }
+    pub(crate) fn fast_writes(&self) -> u64 {
+        self.bus.fast_writes.get()
+    }
+    /// Instructions the relaxed tier retired, for on-chip issue ordering.
+    pub(crate) fn count_relaxed_instructions(&self, count: u64) {
+        self.bus.onchip[self.processor as usize].count_cached_instructions(count);
+    }
     /// Relaxed playback treats a polling loop as idle only if it wrote nothing.
     fn note_write(&self) {
         let writes = &self.bus.fast_writes;
@@ -2925,6 +2995,84 @@ impl CpuBus<'_> {
     }
 }
 impl Memory for CpuBus<'_> {
+    fn relaxed_peek_fetch(&self, pc: u32) -> Option<(u16, RelaxedFetch)> {
+        let i = self.processor as usize;
+        if let Some((next, word)) = self.bus.instruction_word[i].get()
+            && next == pc
+        {
+            return Some((word, RelaxedFetch(RelaxedSource::Retained)));
+        }
+        if self.cached {
+            let mut cache = self.bus.cache[i].borrow_mut();
+            if let Some((bytes, touch)) = cache.relaxed_peek::<4>(pc & !3) {
+                // A hit completes now, as `fetch16` would: if the instruction
+                // is declined, the ordinary fetch repeats the same touch and
+                // retains the same second word.
+                cache.publish_touch(touch);
+                let [a, b, c, d] = bytes;
+                let retained = &self.bus.instruction_word[i];
+                return Some(if pc & 2 == 0 {
+                    retained.set(Some((pc + 2, u16::from_be_bytes([c, d]))));
+                    (u16::from_be_bytes([a, b]), RelaxedFetch(RelaxedSource::Hit))
+                } else {
+                    retained.set(None);
+                    (u16::from_be_bytes([c, d]), RelaxedFetch(RelaxedSource::Hit))
+                });
+            }
+        }
+        if !self.relaxed_memory(pc, false) {
+            return None;
+        }
+        let word = u16::from_be_bytes(self.bus.read::<2>(Bus::physical(pc)).ok()?);
+        Some((word, RelaxedFetch(RelaxedSource::Memory)))
+    }
+    fn relaxed_commit_fetch(&self, pc: u32, fetch: RelaxedFetch) -> Result<(), BusError> {
+        // As `fetch16`; the caller checked that no break comparison is armed.
+        let retained = &self.bus.instruction_word[self.processor as usize];
+        match fetch.0 {
+            RelaxedSource::Retained => retained.set(None),
+            RelaxedSource::Hit => (),
+            RelaxedSource::Memory => {
+                self.fetch16(pc)?;
+            }
+        }
+        Ok(())
+    }
+    fn relaxed_memory(&self, address: u32, write: bool) -> bool {
+        if address >= 0x4000_0000 {
+            return false;
+        }
+        let physical = Bus::physical(address);
+        (!write && physical < BIOS_SIZE as u32)
+            || (LOW_WRAM..LOW_WRAM + WRAM_SIZE as u32).contains(&physical)
+            || (HIGH_WRAM..HIGH_WRAM + WRAM_SIZE as u32).contains(&physical)
+    }
+    fn relaxed_read(&self, address: u32, width: u32) -> Result<u32, BusError> {
+        fn hit<const N: usize>(bus: &CpuBus, address: u32) -> Result<u32, BusError> {
+            if bus.cached {
+                let mut cache = bus.bus.cache[bus.processor as usize].borrow_mut();
+                if let Some((bytes, touch)) = cache.relaxed_peek::<N>(address) {
+                    cache.publish_touch(touch);
+                    return Ok(bytes.iter().fold(0, |v, b| v << 8 | u32::from(*b)));
+                }
+            }
+            let bytes = bus.read::<N>(address, false)?;
+            Ok(bytes.iter().fold(0, |v, b| v << 8 | u32::from(*b)))
+        }
+        match width {
+            1 => hit::<1>(self, address),
+            2 => hit::<2>(self, address),
+            _ => hit::<4>(self, address),
+        }
+    }
+    fn relaxed_write(&mut self, address: u32, width: u32, value: u32) -> Result<(), BusError> {
+        self.note_write();
+        match width {
+            1 => self.write(address, [value as u8]),
+            2 => self.write(address, (value as u16).to_be_bytes()),
+            _ => self.write(address, value.to_be_bytes()),
+        }
+    }
     fn check_exception_access(&self, address: u32, write: Option<u32>) -> Result<(), BusError> {
         self.bus.check_smpc_width(address, 4, write)
     }

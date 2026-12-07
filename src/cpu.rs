@@ -7,6 +7,7 @@ mod fetch;
 mod interrupt_tests;
 mod memory;
 mod multiplier;
+mod relaxed;
 mod scalar;
 #[cfg(test)]
 mod scalar_step_tests;
