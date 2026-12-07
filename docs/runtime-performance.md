@@ -6919,3 +6919,37 @@ not what limits the relaxed paths. A Chrome profile of the playback Worker at
 1× during the movie shows 95% of its busy time inside Wasm
 `advance_frame_fast`, at about 8.9 ms per field. That is 1.1× the native
 board time, so JavaScript and transport overhead are small.
+
+### Character lookups in relaxed line rendering
+
+A gameplay scene of another retail game, Chaos Seed (portrait dialogue,
+fields 9,000–11,000 with a local recorded input), needs 10.2 ms of board time
+and 10.8 ms of VDP2 rendering per field natively. With
+`--throttle 2.7`, the paced player presented only 20.0 fields/s. The renderer
+resolves every dot of every normal screen independently: pattern-name address
+and read, character base, access checks, palette and flips.
+
+Relaxed playback renders each line from live memory, without access-slot
+planning. A character lookup therefore depends only on registers, VRAM and the
+retained pattern-name words, and none of these change during one render call.
+For eight consecutive source dots of a screen, the group's first dot resolves
+the character. The other dots reuse its base, dot row, flip, palette and special
+bits. They would re-read the same retained pattern-name words, which changes
+nothing. The memo is cleared at every render call, and it applies only to normal
+screens drawn from character patterns. Bitmaps, rotation screens and the exact
+scheduler's slot-driven acquisition are unchanged.
+
+Per-field renderer images, audio and instruction hashes match main from cold
+start to field 11,000 of Chaos Seed and to field 4,500 of Machi. A randomized
+test renders 64 scenes over 16 lines with four screens each. The scenes vary
+name formats, flips, character sizes, color formats, plane sizes and
+fractional scroll, and change VRAM between lines. The test compares the memo
+against per-dot lookup.
+
+| Chaos Seed dialogue | Main | Character memo |
+| --- | ---: | ---: |
+| Native VDP2 rendering | 10.8 ms/field | 8.4 ms/field |
+| `--throttle 2.7` player | 20.0 fields/s | 31.7 fields/s |
+
+A per-line memo of the scroll origin and step gave no measurable gain and was
+not kept.

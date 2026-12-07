@@ -226,6 +226,13 @@ impl Vdp2 {
     // Identify the source group before address wrapping or character-number
     // lookup. Repeated characters in later groups must issue fresh transfers;
     // enlargement may consume one group's packed data across multiple cycles.
+    /// Relaxed line rendering reads live memory without slot planning, so a
+    /// character lookup depends only on registers, VRAM and the retained
+    /// pattern-name words, none of which change during one render call.
+    pub(super) fn line_rendering_lookup(&self) -> bool {
+        let fetch = &self.display_fetch;
+        self.beam_rendering && !self.clocked && !fetch.scheduled && !fetch.planning
+    }
     pub(super) fn fetch_group(&self, group: (usize, usize)) {
         let fetch = &self.display_fetch;
         if fetch.planning {
