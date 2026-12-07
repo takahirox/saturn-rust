@@ -196,6 +196,9 @@ pub trait Memory {
     fn relaxed_commit_fetch(&self, pc: u32, _fetch: RelaxedFetch) -> Result<(), BusError> {
         self.fetch16(pc).map(|_| ())
     }
+    /// Relaxed playback: one instruction issues, before its operands, as
+    /// the ordinary step's issue counts it for on-chip ordering (DIVU).
+    fn relaxed_issue(&self) {}
     /// Relaxed playback: an aligned CPU access here reaches only RAM or BIOS
     /// (or the cache), so it has no device effect and cannot fail.
     fn relaxed_memory(&self, _address: u32, _write: bool) -> bool {
@@ -935,6 +938,10 @@ impl Bus {
     #[cfg(test)]
     pub(crate) fn cache_control(&self, processor: Processor) -> u8 {
         self.cache[processor as usize].borrow().control()
+    }
+    #[cfg(test)]
+    pub(crate) fn instruction_epoch(&self, processor: Processor) -> u64 {
+        self.onchip[processor as usize].private_poll_epoch()
     }
     /// Relaxed playback's direct tier for one CPU: no CPU break comparison
     /// can observe its issue, so fetches skip the UBC.
@@ -2592,10 +2599,6 @@ impl CpuBus<'_> {
     pub(crate) fn fast_writes(&self) -> u64 {
         self.bus.fast_writes.get()
     }
-    /// Instructions the relaxed tier retired, for on-chip issue ordering.
-    pub(crate) fn count_relaxed_instructions(&self, count: u64) {
-        self.bus.onchip[self.processor as usize].count_cached_instructions(count);
-    }
     /// Relaxed playback treats a polling loop as idle only if it wrote nothing.
     fn note_write(&self) {
         let writes = &self.bus.fast_writes;
@@ -3037,6 +3040,9 @@ impl Memory for CpuBus<'_> {
             }
         }
         Ok(())
+    }
+    fn relaxed_issue(&self) {
+        self.bus.onchip[self.processor as usize].count_cached_instructions(1);
     }
     fn relaxed_memory(&self, address: u32, write: bool) -> bool {
         if address >= 0x4000_0000 {

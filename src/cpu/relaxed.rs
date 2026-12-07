@@ -10,7 +10,8 @@
 //! updates, is declined before any side effect, for the ordinary step.
 
 use super::{
-    Branch, Cpu, CpuStatus, T, commit_mac, commit_mov_load, scalar, set_special, special, timing,
+    Branch, Cpu, CpuError, CpuStatus, T, commit_mac, commit_mov_load, scalar, set_special, special,
+    timing,
 };
 use crate::bus::Memory;
 
@@ -19,11 +20,13 @@ const READ: &str = "RAM, BIOS and cache reads cannot fail";
 
 enum Operation {
     Scalar(scalar::Kind),
-    Load(u32, u32),
+    /// Address, width and whether the operand is outside RAM and BIOS.
+    Load(u32, u32, bool),
     Store {
         address: u32,
         width: u32,
         value: u32,
+        device: bool,
     },
     Branch(Branch),
     /// Register multiply, CLRMAC or STS MACH/MACL.
@@ -31,7 +34,7 @@ enum Operation {
     /// MAC.W/MAC.L: operand width and the Rn and Rm operand addresses.
     Mac(u32, u32, u32),
     /// LDS.L @Rm+, PR.
-    LoadPr(u32),
+    LoadPr(u32, bool),
     /// STC/STS to Rn and LDC/LDS from Rm, except SR and the MAC registers.
     System,
 }
@@ -64,11 +67,15 @@ fn store(opcode: u16, s: &super::CpuState) -> Option<(u32, u32, u32)> {
 }
 
 impl Cpu {
-    /// Retire one instruction directly, returning its execution states, or
-    /// decline with no side effect. The caller has checked that no break
-    /// comparison is armed or pending.
+    /// Retire one instruction directly, returning its execution states and
+    /// whether it accessed a device or on-chip register, or decline with no
+    /// side effect. A device access fails as in the ordinary step. The caller
+    /// has checked that no break comparison is armed or pending.
     #[inline]
-    pub(crate) fn step_relaxed(&mut self, bus: &mut impl Memory) -> Option<u32> {
+    pub(crate) fn step_relaxed(
+        &mut self,
+        bus: &mut impl Memory,
+    ) -> Option<Result<(u32, bool), CpuError>> {
         let s = &self.state;
         if s.status != CpuStatus::Running || s.address_error_pending {
             return None;
@@ -87,28 +94,37 @@ impl Cpu {
         let aligned = |address: u32, width: u32, write| {
             address & (width - 1) == 0 && bus.relaxed_memory(address, write)
         };
+        // A MOV operand outside RAM and BIOS goes through the ordinary
+        // memory operations. Operands the ordinary step latches as address
+        // errors, and the SDRAM mode register, decline.
+        let route = |address: u32, width: u32, write, pc_relative| {
+            if address & (width - 1) != 0 {
+                return None;
+            }
+            if bus.relaxed_memory(address, write) {
+                return Some(false);
+            }
+            let invalid = (address >= 0xFFFF_FF00 && width == 1)
+                || ((0xFFFF_FE00..0xFFFF_FF00).contains(&address) && width == 4)
+                || (pc_relative && matches!(address >> 29, 2 | 3 | 7))
+                || (0xFFFF_8000..0xFFFF_C000).contains(&address);
+            (!invalid).then_some(true)
+        };
         let operation = if let Some(kind) = instruction.prepared_scalar() {
             Operation::Scalar(kind)
         } else if let Some((address, width)) = instruction.prepared_load(opcode, s) {
-            if !aligned(address, width, false) {
-                return None;
-            }
-            Operation::Load(address, width)
+            let pc_relative = matches!(opcode >> 12, 9 | 0xD);
+            Operation::Load(address, width, route(address, width, false, pc_relative)?)
         } else if let Some((address, width, value)) = store(opcode, s) {
-            if !aligned(address, width, true) {
-                return None;
-            }
             Operation::Store {
                 address,
                 width,
                 value,
+                device: route(address, width, true, false)?,
             }
         } else if opcode & 0xF0FF == 0x4026 {
             let address = s.r[usize::from(opcode >> 8 & 15)];
-            if !aligned(address, 4, false) {
-                return None;
-            }
-            Operation::LoadPr(address)
+            Operation::LoadPr(address, route(address, 4, false, false)?)
         } else if matches!(opcode & 0xF0FF, 0x0002 | 0x0012 | 0x0022 | 0x002A)
             || matches!(opcode & 0xF0FF, 0x401E | 0x402E | 0x402A)
         {
@@ -139,6 +155,7 @@ impl Cpu {
         };
         bus.relaxed_commit_fetch(pc, fetch)
             .expect("RAM, BIOS and cache fetches cannot fail");
+        bus.relaxed_issue();
         // The unscheduled step's issue bookkeeping (no bus clock).
         let states = instruction.states(self.state.sr & T != 0);
         self.load_pipeline.issue_overlap = 0;
@@ -162,32 +179,70 @@ impl Cpu {
         let mut direct = false;
         let mut inhibit = false;
         let mut memory = false;
+        let mut device = false;
+        let fault = |s: &mut super::CpuState, source| {
+            let error = CpuError::Bus { pc, source }.with_instruction(opcode);
+            s.status = CpuStatus::Faulted(error.clone());
+            Some(Err(error))
+        };
+        let read = |bus: &mut _, address, width, outside: bool| {
+            if !outside {
+                return Ok(Memory::relaxed_read(bus, address, width).expect(READ));
+            }
+            match width {
+                1 => Memory::read8(bus, address).map(u32::from),
+                2 => Memory::read16(bus, address).map(u32::from),
+                _ => Memory::read32(bus, address),
+            }
+        };
         match operation {
             Operation::Scalar(kind) => scalar::execute(kind, opcode, s),
-            Operation::Load(address, width) => {
+            Operation::Load(address, width, outside) => {
+                let value = match read(bus, address, width, outside) {
+                    Ok(value) => value,
+                    Err(source) => return fault(s, source),
+                };
                 let value = match width {
-                    1 => bus.relaxed_read(address, 1).expect(READ) as i8 as u32,
-                    2 => bus.relaxed_read(address, 2).expect(READ) as i16 as u32,
-                    _ => bus.relaxed_read(address, 4).expect(READ),
+                    1 => value as i8 as u32,
+                    2 => value as i16 as u32,
+                    _ => value,
                 };
                 commit_mov_load(s, opcode, value);
                 memory = true;
+                device = outside;
             }
             Operation::Store {
                 address,
                 width,
                 value,
+                device: outside,
             } => {
-                bus.relaxed_write(address, width, value)
-                    .expect("RAM writes cannot fail");
+                if outside {
+                    let result = match width {
+                        1 => bus.write8(address, value as u8),
+                        2 => bus.write16(address, value as u16),
+                        _ => bus.write32(address, value),
+                    };
+                    if let Err(source) = result {
+                        return fault(s, source);
+                    }
+                } else {
+                    bus.relaxed_write(address, width, value)
+                        .expect("RAM writes cannot fail");
+                }
                 if opcode & 0xF004 == 0x2004 || opcode & 0xF0FF == 0x4022 {
                     s.r[usize::from(opcode >> 8 & 15)] = address;
                 }
                 inhibit = opcode & 0xF0FF == 0x4022;
                 memory = true;
+                device = outside;
             }
-            Operation::LoadPr(address) => {
-                let value = bus.relaxed_read(address, 4).expect(READ);
+            Operation::LoadPr(address, outside) => {
+                let value = match read(bus, address, 4, outside) {
+                    Ok(value) => value,
+                    Err(source) => return fault(s, source),
+                };
+                device = outside;
                 let n = usize::from(opcode >> 8 & 15);
                 s.r[n] = s.r[n].wrapping_add(4);
                 s.pr = value;
@@ -279,6 +334,12 @@ impl Cpu {
                 .finish_at(access, None, &mut self.load_pipeline);
         }
         self.multiplier.clock += u64::from(self.last_clocks);
-        Some(self.last_clocks)
+        if device {
+            // As the ordinary step after retirement: a device read of the
+            // last-written UBC register activates queued break conditions,
+            // which can match this instruction.
+            bus.instruction_break(pc, true);
+        }
+        Some(Ok((self.last_clocks, device)))
     }
 }

@@ -6880,3 +6880,42 @@ The remaining movie board time is CPU external accesses and cache refills
 (about 25%), Sound (about 15%), VDP1 (about 8%) and DMA bus transactions
 (about 7%). A 256-clock relaxed slice saved under 5%, so per-slice overhead is
 not the limit. #288 remains open for the next increments.
+
+### Device operands in the direct tier
+
+The direct tier also retires MOV loads/stores and LDS.L/STS.L PR whose
+operand is a device or on-chip register. It uses the ordinary `CpuBus`
+operations and faults as the ordinary step does. Operands that the ordinary
+step latches as address errors, and the SDRAM mode register, still decline.
+After such an access, the tier runs the ordinary after-execution break
+check, since a read of the last-written UBC register activates queued break
+conditions. The run then returns to the relaxed loop, which checks DMA holds,
+resets and NMI before the next instruction.
+
+Each retired instruction counts its on-chip issue before its operands, like
+the ordinary step, so DIVU's back-to-back access wait sees the same order. A
+first version counted issues only at the end of a run and diverged on Machi
+at field 494. The differential tests now compare the on-chip instruction
+epochs. They also run an on-chip DIVU program and a UBC break condition
+activated by such a read.
+
+Per-field framebuffer, audio and instruction hashes of Machi from cold start
+to field 4,500 still match main 4e16a35. Native board time: Chunsoft logo
+7.9 → 7.6 ms, movie 8.3 → 8.0 ms; the BIOS logo and title are unchanged.
+
+A result-preserving SCU DSP catch-up was rejected. While the SCU DSP runs,
+each of its instructions is a device event, so every device catches up every
+two clocks: about 31,000 catch-ups per field in the BIOS logo, against about
+6,000 elsewhere. Advancing only the SCU at those boundaries is equivalent only
+while no bus beat runs. VDP1 applies a window's port charges before its free
+clocks, and DMA beats read and write devices that would then lag further.
+With beats, every device must still catch up at each DSP instruction. In the
+BIOS logo, DMA runs beside the DSP, and the corrected version saved nothing.
+
+A Wasm build without the branch profile measured the same as the profiled
+build at `--throttle 2.7`: BIOS logo 35.4 against 34.6 fields/s, and movie
+39.9 against 39.5 fields/s. The profile predates relaxed playback, but it is
+not what limits the relaxed paths. A Chrome profile of the playback Worker at
+1× during the movie shows 95% of its busy time inside Wasm
+`advance_frame_fast`, at about 8.9 ms per field. That is 1.1× the native
+board time, so JavaScript and transport overhead are small.

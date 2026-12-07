@@ -26,6 +26,7 @@ enum Relaxed {
     Declined,
     Retired,
     Idle,
+    Fault(CpuError),
 }
 
 #[derive(Default)]
@@ -232,6 +233,7 @@ impl Machine {
             match self.fast_relaxed_run(processor, end, deferred) {
                 Relaxed::Idle => return Ok(()),
                 Relaxed::Retired => continue,
+                Relaxed::Fault(error) => return Err(wrap(error)),
                 Relaxed::Declined => (),
             }
             let (cpu, bus) = if slave {
@@ -284,8 +286,13 @@ impl Machine {
         loop {
             bus.set_fast_time(*time);
             let pc = cpu.state().pc;
-            let Some(states) = cpu.step_relaxed(&mut bus) else {
-                break;
+            let (states, device) = match cpu.step_relaxed(&mut bus) {
+                None => break,
+                Some(Ok(retired)) => retired,
+                Some(Err(error)) => {
+                    outcome = Relaxed::Fault(error);
+                    break;
+                }
             };
             retired += 1;
             let next = cpu.state().pc;
@@ -300,14 +307,16 @@ impl Machine {
                 self.fast.idle[i] = Some(head);
             }
             *time += u64::from(bus.main_delay(states.min(MAX_STATES)).min(MAX_DELAY));
-            if single || *time >= end {
+            // A device or on-chip access can start DMA, a reset or a
+            // peripheral hold, which the ordinary loop checks before the
+            // next instruction.
+            if single || device || *time >= end {
                 break;
             }
         }
-        if retired == 0 {
+        if retired == 0 && !matches!(outcome, Relaxed::Fault(_)) {
             return Relaxed::Declined;
         }
-        bus.count_relaxed_instructions(retired);
         #[cfg(test)]
         {
             self.fast.direct += retired;
