@@ -199,10 +199,13 @@ fn relaxed_dmac_beats_take_the_arbiter_timing_without_cpu_charges() {
 /// Starts an auto-request cycle-steal block of `units` units of `size`
 /// (0 = byte, 3 = 16 bytes) from High Work RAM to VDP1 VRAM on the master.
 fn start_cycle_steal_block(bus: &mut Bus, size: u32, units: u32) {
+    start_block_to(bus, size, units, VRAM + 0x2000);
+}
+fn start_block_to(bus: &mut Bus, size: u32, units: u32, destination: u32) {
     let longwords = if size == 3 { 4 } else { 1 };
     for (offset, value) in [
         (0, HIGH_WRAM + 0x100),
-        (4, VRAM + 0x2000),
+        (4, destination),
         (8, units * longwords),
         (12, 0x5201 | size << 10),
         (0x30, 1),
@@ -254,4 +257,84 @@ fn exact_scheduler_peripheral_accesses_record_no_relaxed_hold() {
         .unwrap();
     bus.set_fast_running(true);
     assert!(!bus.fast_dmac_holds_bus(Processor::Master));
+}
+
+/// A relaxed board whose VDP1 erases the displayed buffer in every VBlank,
+/// as a retail dialogue (Chaos Seed) does, with the video journal enabled.
+fn blank_erasing_board(front_events: bool) -> Bus {
+    let mut bus = Bus::default();
+    assert!(bus.enable_video_journal(true));
+    bus.set_fast_video(true);
+    bus.set_fast_running(true);
+    bus.fast_front_events = front_events;
+    for (offset, value) in [
+        // VBE: erase the displayed buffer during VBlank.
+        (0, 8),
+        // A 320x224 rectangle in 0x8421.
+        (6, 0x8421),
+        (8, 0),
+        (10, 40 << 9 | 223),
+    ] {
+        bus.vdp1.write16(REGISTERS + offset, value).unwrap();
+    }
+    bus
+}
+
+#[test]
+fn relaxed_catch_ups_skip_front_changes_only_while_the_bus_is_quiet() {
+    // Nothing observes VDP1's front between device events while no beat
+    // runs, so a quiet span may skip the per-dot erase catch-ups. A beat
+    // into VDP1 VRAM charges the port mid-span; the board must first catch
+    // up at each skipped point, or the erase and drawing timing would move.
+    let (mut merged, mut exact) = (blank_erasing_board(false), blank_erasing_board(true));
+    let mut seed = 0x1234_5679u32;
+    let (mut skipped, mut contended) = (0, 0);
+    for step in 0..60_000u32 {
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        if seed.is_multiple_of(97) {
+            let (size, units) = (seed >> 8 & 3, 1 + (seed >> 12) % 64);
+            for bus in [&mut merged, &mut exact] {
+                if bus.onchip[0].read32(crate::onchip::DMAC + 12).unwrap() & 1 == 0
+                    || bus.onchip[0].read32(crate::onchip::DMAC + 12).unwrap() & 2 != 0
+                {
+                    // VDP1 VRAM, or the drawing framebuffer: the erase's port.
+                    let destination = if seed & 0x10000 != 0 {
+                        crate::vdp1::FRAMEBUFFER + 0x400
+                    } else {
+                        VRAM + 0x2000
+                    };
+                    start_block_to(bus, size, units, destination);
+                }
+            }
+        }
+        if merged.fast_device_deadline(true) != merged.fast_device_deadline(false) {
+            skipped += 1;
+            contended += usize::from(!merged.fast_bus_quiet());
+        }
+        for bus in [&mut merged, &mut exact] {
+            bus.fast_advance(128).unwrap();
+        }
+        assert!(merged.vdp1 == exact.vdp1, "step {step}");
+        assert_eq!(merged.main_clocks, exact.main_clocks, "step {step}");
+        assert_eq!(merged.raster.counters(), exact.raster.counters());
+        assert_eq!(
+            merged.onchip[0].read32(crate::onchip::DMAC + 8),
+            exact.onchip[0].read32(crate::onchip::DMAC + 8),
+            "step {step}"
+        );
+    }
+    assert!(skipped > 1000 && contended > 100, "{skipped} {contended}");
+    assert_eq!(merged.fast_front_replays, 0);
+    for bus in [&mut merged, &mut exact] {
+        bus.settle_video_front();
+        bus.drain_video_journal();
+    }
+    let front = |bus: &Bus| {
+        let domain = bus.video_domain.as_ref().unwrap().borrow();
+        domain.renderer.sprites.display_surface()
+    };
+    assert!(front(&merged) == front(&exact));
+    assert!(front(&merged) == merged.vdp1.display_surface());
 }

@@ -60,7 +60,7 @@ pub struct Renderer {
     raster: Raster,
     line_rendering: bool,
     video: Vdp2,
-    sprites: Vdp1,
+    pub(super) sprites: Vdp1,
 }
 impl Default for Renderer {
     fn default() -> Self {
@@ -265,7 +265,7 @@ pub struct Journal {
 
 pub(super) struct Domain {
     journal: Journal,
-    renderer: Renderer,
+    pub(super) renderer: Renderer,
     external: bool,
     pending_clocks: u32,
     /// Relaxed line rendering observes the display only at raster events
