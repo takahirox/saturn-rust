@@ -6880,3 +6880,42 @@ The remaining movie board time is CPU external accesses and cache refills
 (about 25%), Sound (about 15%), VDP1 (about 8%) and DMA bus transactions
 (about 7%). A 256-clock relaxed slice saved under 5%, so per-slice overhead is
 not the limit. #288 remains open for the next increments.
+
+### SCU DSP catch-up and device operands
+
+While the SCU DSP runs, each of its instructions was a device event, so
+relaxed playback caught every device up and re-ran bus arbitration every two
+clocks: about 31,000 device catch-ups per field in the BIOS logo, against
+about 6,000 elsewhere. The DSP observes no other device; its effects are its
+DMA, through bus beats, and its end interrupt. Relaxed playback now advances
+only the SCU at DSP instruction boundaries. The other devices still catch up
+at their own events (on-chip peripherals, raster, SCU timer 1 and VDP1
+command boundaries). While the bus is completely idle, the arbiter, beat
+completion and bus deadline are no-ops. Consecutive DSP instructions before
+the next device event then skip them until one starts DSP DMA.
+
+The direct tier also retires MOV loads/stores and LDS.L/STS.L PR whose
+operand is a device or on-chip register, through the ordinary `CpuBus`
+operations, and faults as the ordinary step does. Operands that the ordinary
+step latches as address errors, and the SDRAM mode register, still decline.
+After such an access, the run returns to the relaxed loop, which checks DMA
+holds, resets and NMI before the next instruction. Each retired instruction
+counts its on-chip issue before its operands, like the ordinary step, so
+DIVU's back-to-back access wait sees the same order. The differential tests
+now compare the on-chip instruction epochs and run an on-chip DIVU program.
+
+Both changes leave relaxed results unchanged. Per-field framebuffer, audio
+and instruction hashes of Machi from cold start to field 4,500 match main
+4e16a35.
+
+| Scene | Native board, direct tier | This change | `--throttle 2.7` |
+| --- | ---: | ---: | ---: |
+| BIOS logo | 9.5 ms | 8.8 ms | 35.0 fields/s |
+| Chunsoft logo | 7.9 ms | 7.6 ms | 41.9 fields/s |
+| Title | 5.0 ms | 5.0 ms | 60.9 fields/s |
+| Opening movie | 8.3 ms | 8.0 ms | 41.1 fields/s |
+
+A Wasm build without the branch profile measured the same as the profiled
+build at `--throttle 2.7`: BIOS logo 35.4 against 34.6 fields/s, and movie
+39.9 against 39.5 fields/s. So the profile, which predates relaxed playback,
+is not what limits the relaxed paths.
