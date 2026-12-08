@@ -480,7 +480,8 @@ impl Machine {
             return false;
         }
         cpu.repeat_idle_iteration(skip.instructions, skip.cpu_clocks);
-        self.bus.count_cached_instructions(processor, skip.instructions);
+        self.bus
+            .count_cached_instructions(processor, skip.instructions);
         self.bus.set_fast_cpu_time(processor, time + skip.issue);
         self.fast.time[i] = end;
         #[cfg(test)]

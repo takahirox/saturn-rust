@@ -277,5 +277,9 @@ fn repeated_idle_iterations_match_executed_ones() {
         }
     }
     assert_eq!(executed.fast.idle_repeats, 0);
-    assert!(repeated.fast.idle_repeats > 10_000, "{}", repeated.fast.idle_repeats);
+    assert!(
+        repeated.fast.idle_repeats > 10_000,
+        "{}",
+        repeated.fast.idle_repeats
+    );
 }
