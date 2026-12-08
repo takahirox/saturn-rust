@@ -296,6 +296,13 @@ impl LoadPipeline {
         now - u64::from(self.issue_overlap)
     }
 
+    /// Keep a retained EX clock relative to a clock advanced by `clocks`.
+    pub fn shift_clock(&mut self, clocks: u64) {
+        if let Some(ex) = self.next_ex.as_mut() {
+            *ex += clocks;
+        }
+    }
+
     pub fn retain_ex(&mut self, ex: u64) {
         self.next_ex = Some(ex);
     }

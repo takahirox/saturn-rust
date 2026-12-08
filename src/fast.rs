@@ -46,6 +46,10 @@ pub(crate) struct Fast {
     /// Main clock at which each CPU issues its next instruction.
     time: [u64; 2],
     idle: [Option<LoopHead>; 2],
+    /// One verified iteration of each CPU's idle loop (see `IdleSkip`).
+    idle_skip: [Option<IdleSkip>; 2],
+    /// The last direct-tier run touched a device or on-chip register.
+    run_device: bool,
     /// A CPU stopped within its slice for remote Sound: its pending
     /// interrupt check, as when it stopped.
     held_irq_check: [Option<bool>; 2],
@@ -59,6 +63,11 @@ pub(crate) struct Fast {
     step_only: bool,
     #[cfg(test)]
     direct: u64,
+    /// Tests compare with idle iterations executed, and count repeats.
+    #[cfg(test)]
+    no_idle_repeat: bool,
+    #[cfg(test)]
+    idle_repeats: u64,
 }
 
 /// Architectural state at a short loop head. Devices do not change within
@@ -91,9 +100,40 @@ impl LoopHead {
     }
 }
 
+/// A CPU at its idle loop's head before the direct tier runs.
+struct IdleProbe {
+    cpu: Cpu,
+    time: u64,
+    head: LoopHead,
+    bus: crate::bus::IdleBus,
+}
+
+/// An idle loop's iteration that touched no device, on-chip register or
+/// external bus: its instruction fetches and reads hit the CPU's cache, which
+/// only the CPU itself can change. Each later slice would retire the same
+/// iteration from the same state and stop at the loop head again, so it is
+/// applied without executing it, while no interrupt or other event intervenes.
+#[derive(Clone)]
+struct IdleSkip {
+    head: LoopHead,
+    /// The whole CPU and its bus state at the loop head after the iteration:
+    /// a repeat requires the same state, so state that only an executed
+    /// iteration would normalize (after exact steps, an interrupt or an
+    /// ordinary step) is never carried past it.
+    cpu: Cpu,
+    bus: crate::bus::IdleBus,
+    instructions: u64,
+    /// SH-2 clocks of the iteration.
+    cpu_clocks: u64,
+    /// Main clocks from the iteration's start to the issue of its closing
+    /// branch. The direct tier then stops the CPU at the slice end.
+    issue: u64,
+}
+
 impl Fast {
     pub(crate) fn reset(&mut self) {
         self.idle = [None; 2];
+        self.idle_skip = [const { None }; 2];
         self.held_irq_check = [None; 2];
         self.resume = None;
     }
@@ -235,6 +275,9 @@ impl Machine {
             }
         };
         let mut check_irq = self.fast.held_irq_check[i].take().unwrap_or(true);
+        // Only a slice's first run of the direct tier can repeat an idle
+        // iteration: anything earlier in the slice changed the CPU.
+        let mut first = true;
         while self.fast.time[i] < end {
             if self.bus.cpu_reset_active(processor) {
                 self.bus.hold_cpu_reset(processor);
@@ -285,6 +328,7 @@ impl Machine {
                             irq.vector,
                         );
                         self.bus.end_fast_vector();
+                        first = false;
                         if result.map_err(wrap)? {
                             self.fast.idle[i] = None;
                             let clocks = self.fast_cpu(processor).last_clocks();
@@ -313,7 +357,19 @@ impl Machine {
             }
             // A deferred IRQ or NMI is retried after the next instruction.
             let deferred = check_irq || (!slave && self.nmi_pending);
+            let probe = if first && !deferred {
+                if self.repeat_idle(processor, end) {
+                    return Ok(());
+                }
+                self.idle_probe(processor)
+            } else {
+                None
+            };
+            first = false;
             let outcome = self.fast_relaxed_run(processor, end, deferred);
+            if let (Relaxed::Idle, Some(probe)) = (&outcome, probe) {
+                self.learn_idle(processor, probe);
+            }
             #[cfg(any(test, feature = "sound-worker"))]
             if self.bus.remote_sound_held() {
                 // The declined instruction issues after the host returns
@@ -332,6 +388,7 @@ impl Machine {
             } else {
                 (&mut self.cpu, &mut self.bus)
             };
+            first = false;
             let (pc, sr) = (cpu.state().pc, cpu.state().sr);
             let result = cpu.step(&mut bus.for_cpu(processor));
             let clocks = cpu.last_clocks();
@@ -351,6 +408,106 @@ impl Machine {
             self.fast.time[i] += u64::from(self.fast_delay(processor, clocks));
         }
         Ok(())
+    }
+
+    /// The CPU stands at its idle loop's head: record the state an iteration
+    /// starts from.
+    fn idle_probe(&self, processor: Processor) -> Option<IdleProbe> {
+        let i = processor as usize;
+        if !self.bus.relaxed_tier_allowed(processor) {
+            return None;
+        }
+        let cpu = if processor == Processor::Slave {
+            &self.slave
+        } else {
+            &self.cpu
+        };
+        let head = LoopHead::capture(cpu, self.bus.fast_writes());
+        (self.fast.idle[i] == Some(head)).then(|| IdleProbe {
+            cpu: cpu.clone(),
+            time: self.fast.time[i],
+            head,
+            bus: self.bus.idle_probe(processor),
+        })
+    }
+
+    /// The direct tier retired one iteration from `probe` and stopped at the
+    /// same head: keep it if repeating its counters reproduces the CPU
+    /// exactly and it left the bus as it found it.
+    fn learn_idle(&mut self, processor: Processor, probe: IdleProbe) {
+        let i = processor as usize;
+        let cpu = if processor == Processor::Slave {
+            &self.slave
+        } else {
+            &self.cpu
+        };
+        let instructions = cpu.state().instructions - probe.cpu.state().instructions;
+        let cpu_clocks = cpu.retired_clocks() - probe.cpu.retired_clocks();
+        let mut predicted = probe.cpu;
+        predicted.repeat_idle_iteration(instructions, cpu_clocks);
+        // Only the closing instruction of a run can touch a device (the run
+        // stops after one): such an iteration is not repeatable.
+        let repeatable = instructions != 0
+            && !self.fast.run_device
+            && predicted == *cpu
+            && self.fast.idle[i] == Some(probe.head)
+            && self.bus.idle_probe(processor) == probe.bus;
+        self.fast.idle_skip[i] = repeatable.then(|| IdleSkip {
+            head: probe.head,
+            cpu: cpu.clone(),
+            bus: probe.bus,
+            instructions,
+            cpu_clocks,
+            issue: self.bus.fast_cpu_time(processor) - probe.time,
+        });
+    }
+
+    /// Apply the CPU's verified idle iteration for this slice instead of
+    /// executing it, if the CPU still stands at that loop's head and the
+    /// iteration reaches its closing branch before `end`, as the direct tier
+    /// would retire it; the CPU then idles to `end`.
+    fn repeat_idle(&mut self, processor: Processor, end: u64) -> bool {
+        let i = processor as usize;
+        let Some(skip) = self.fast.idle_skip[i].as_mut() else {
+            return false;
+        };
+        #[cfg(test)]
+        if self.fast.step_only || self.fast.no_idle_repeat {
+            return false;
+        }
+        let time = self.fast.time[i];
+        if time + skip.issue >= end {
+            return false;
+        }
+        let writes = self.bus.fast_writes();
+        let cpu = if processor == Processor::Slave {
+            &mut self.slave
+        } else {
+            &mut self.cpu
+        };
+        if !self.bus.relaxed_tier_allowed(processor)
+            || self.fast.idle[i] != Some(skip.head)
+            || LoopHead::capture(cpu, writes) != skip.head
+            || *cpu != skip.cpu
+            || self.bus.idle_probe(processor) != skip.bus
+        {
+            self.fast.idle_skip[i] = None;
+            return false;
+        }
+        cpu.repeat_idle_iteration(skip.instructions, skip.cpu_clocks);
+        skip.cpu
+            .repeat_idle_iteration(skip.instructions, skip.cpu_clocks);
+        self.bus
+            .count_cached_instructions(processor, skip.instructions);
+        self.bus.set_fast_cpu_time(processor, time + skip.issue);
+        self.fast.time[i] = end;
+        #[cfg(test)]
+        {
+            self.fast.idle_repeats += 1;
+            // The repeated iteration's instructions count as directly issued.
+            self.fast.direct += skip.instructions;
+        }
+        true
     }
 
     /// Retire directly issued instructions until one needs the ordinary step,
@@ -374,6 +531,7 @@ impl Machine {
         let time = &mut self.fast.time[i];
         let mut retired = 0;
         let mut outcome = Relaxed::Retired;
+        let mut touched = false;
         loop {
             bus.set_fast_time(*time);
             let pc = cpu.state().pc;
@@ -386,6 +544,7 @@ impl Machine {
                 }
             };
             retired += 1;
+            touched |= device;
             let next = cpu.state().pc;
             if next < pc && pc - next <= LOOP_SPAN {
                 let head = LoopHead::capture(cpu, bus.fast_writes());
@@ -415,6 +574,7 @@ impl Machine {
         if matches!(outcome, Relaxed::Idle) {
             *time = end;
         }
+        self.fast.run_device = touched;
         outcome
     }
 

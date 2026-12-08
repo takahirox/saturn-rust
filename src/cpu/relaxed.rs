@@ -67,6 +67,19 @@ fn store(opcode: u16, s: &super::CpuState) -> Option<(u32, u32, u32)> {
 }
 
 impl Cpu {
+    /// SH-2 clocks retired so far, for relaxed playback's idle loops.
+    pub(crate) fn retired_clocks(&self) -> u64 {
+        self.multiplier.clock
+    }
+    /// Repeat the counters of one idle-loop iteration that retired
+    /// `instructions` in `clocks` SH-2 clocks without changing any register,
+    /// memory or cache state.
+    pub(crate) fn repeat_idle_iteration(&mut self, instructions: u64, clocks: u64) {
+        self.state.instructions += instructions;
+        self.multiplier.clock += clocks;
+        self.load_pipeline.shift_clock(clocks);
+    }
+
     /// Retire one instruction directly, returning its execution states and
     /// whether it accessed a device or on-chip register, or decline with no
     /// side effect. A device access fails as in the ordinary step. The caller

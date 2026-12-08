@@ -7255,3 +7255,36 @@ before its fields 10,000–11,000, which match.
 
 When Main must still recompute a remote interval, it now replays the records
 on its own copy instead of serializing and restoring a full copy first.
+
+### Repeated idle iterations
+
+Relaxed playback stops a CPU at the head of a loop whose iteration wrote
+nothing and returned to the same state (an idle loop), for the rest of the
+slice. In the next slice it executes one iteration again to find the same
+state. In Machi's story and select screens the master's VBlank wait loop
+(eight instructions, including a call to an empty hook) was about a third
+of all retired instructions.
+
+When such an iteration touched no device, no on-chip register and no
+external bus, its fetches and reads hit the CPU's cache, which only that CPU
+can change. The relaxed scheduler then records the iteration: its
+instruction count, SH-2 clocks and the issue time of its closing branch. It
+keeps the record only if repeating those counters on the state before the
+iteration reproduces the CPU exactly. It also requires that the iteration
+left the cache replacement state, the retained instruction word and the
+bus clocks and waits carried to the next instruction as it found them, and
+that no instruction of the run touched a device or on-chip register (only the
+closing delay slot could). In later slices, the recorded counters are applied
+instead of executing the iteration only while the whole CPU, its loop head
+(including the count of writes by any CPU) and that bus state are exactly as
+the recorded iteration left them, so state that an executed iteration would
+normalize, after an interrupt or exact steps for instance, is never carried
+past it.
+
+Native board time without the Sound owner's share falls by about 5% in
+Machi's select screen and story (3.15 to 2.97 and 3.11 to 2.94 ms/field).
+Per-field video, audio and instruction hashes are unchanged over Machi's
+story route to field 12,000, its opening to field 4,500 and Chaos Seed to
+field 11,000. A test compares the mixed hardware guest with and without the
+repeats, field by field, for whole CPUs, clocks, on-chip issue epochs, audio,
+work RAM and video.

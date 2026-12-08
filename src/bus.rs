@@ -542,6 +542,8 @@ pub struct Bus {
     /// The relaxed scheduler is running a field. Debugger steps and fields
     /// that fall back to the exact scheduler keep its own accounting.
     fast_running: bool,
+    /// External accesses each CPU has issued, for relaxed idle loops.
+    pub(crate) cpu_external_accesses: [Cell<u64>; 2],
     /// Relaxed playback: main clock at which each CPU issued its current
     /// instruction, and at which its posted external write finishes.
     fast_cpu_time: [Cell<u64>; 2],
@@ -616,6 +618,9 @@ pub(crate) struct InterruptRequest {
     pub source: InterruptSource,
     pub external: bool,
 }
+
+/// See `Bus::idle_probe`.
+pub(crate) type IdleBus = (u64, [u8; 64], Option<(u32, u16)>, u32, u32);
 
 impl Default for Bus {
     fn default() -> Self {
@@ -763,6 +768,7 @@ impl Default for Bus {
             fast_video: false,
             fast_vdp1_busy: [Cell::new(0), Cell::new(0)],
             fast_running: false,
+            cpu_external_accesses: Default::default(),
             fast_cpu_time: [Cell::new(0), Cell::new(0)],
             fast_posted_until: [Cell::new(0), Cell::new(0)],
             fast_peripheral_stall: [Cell::new(false), Cell::new(false)],
@@ -966,6 +972,26 @@ impl Bus {
     /// Relaxed playback: the CPU's issue clock for posted-write accounting.
     pub(crate) fn set_fast_cpu_time(&self, processor: Processor, time: u64) {
         self.fast_cpu_time[processor as usize].set(time);
+    }
+    pub(crate) fn fast_cpu_time(&self, processor: Processor) -> u64 {
+        self.fast_cpu_time[processor as usize].get()
+    }
+    /// Bus state a relaxed idle-loop iteration must leave unchanged: the
+    /// CPU's external accesses, cache replacement state, retained
+    /// instruction word, and bus clocks and waits carried to the next
+    /// instruction.
+    pub(crate) fn idle_probe(&self, processor: Processor) -> IdleBus {
+        let i = processor as usize;
+        (
+            self.cpu_external_accesses[i].get(),
+            self.cache[i].borrow().replacement_state(),
+            self.instruction_word[i].get(),
+            self.cpu_bus_clocks[i].get(),
+            self.onchip[i].pending_wait_clocks(),
+        )
+    }
+    pub(crate) fn count_cached_instructions(&self, processor: Processor, count: u64) {
+        self.onchip[processor as usize].count_cached_instructions(count);
     }
     pub(crate) fn begin_fast_vector(&mut self, irq: InterruptRequest) {
         self.fast_vector = Some(irq);
@@ -2929,6 +2955,8 @@ impl CpuBus<'_> {
         last: bool,
         dmac: bool,
     ) {
+        let accesses = &self.bus.cpu_external_accesses[self.processor as usize];
+        accesses.set(accesses.get().wrapping_add(1));
         if (0xFFFF8000..0xFFFFC000).contains(&address) && write && width == 2 {
             let i = self.processor as usize;
             let states = self.bus.onchip[i]
