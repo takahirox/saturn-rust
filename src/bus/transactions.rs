@@ -888,7 +888,14 @@ impl Bus {
     }
     /// Post the active beat's sound DRAM request. Sound's memory interface
     /// serves it, so a remote owner returns Sound to Main first.
+    ///
+    /// Relaxed playback completes main-bus beats to sound DRAM at their bus
+    /// timing, as its directly issued CPU writes already do, so they never
+    /// wait for the SCSP's DRAM allocator or for a remote owner.
     fn request_sound_ram(&mut self) {
+        if self.fast_running {
+            return;
+        }
         let request = self.sound_ram_request();
         #[cfg(any(test, feature = "sound-worker"))]
         if self.remote_sound.remote {
@@ -2606,7 +2613,7 @@ impl Bus {
                 let physical = active.transfer.address & 0x1FFF_FFFF;
                 (crate::sound::SOUND_RAM..crate::sound::SCSP).contains(&physical)
             });
-            if sound_memory && !self.sound.main_ram_ready() {
+            if sound_memory && !self.fast_running && !self.sound.main_ram_ready() {
                 // Keep the accepted beat and sampled halves intact until the
                 // retained memory result is ready. Recheck on the next main-clock edge;
                 // PLL selection must not convert a reference wait into an
@@ -2988,8 +2995,8 @@ impl Bus {
             Owner::WriteAccept(_, _) | Owner::Vector(_, _) => unreachable!(),
             Owner::Scu | Owner::Refresh => Processor::Master,
         };
-        let result = if (crate::sound::SOUND_RAM..crate::sound::SCSP)
-            .contains(&(t.address & 0x1FFF_FFFF))
+        let result = if !self.fast_running
+            && (crate::sound::SOUND_RAM..crate::sound::SCSP).contains(&(t.address & 0x1FFF_FFFF))
         {
             self.sound.complete_main_ram()
         } else if matches!(active.owner, Owner::Cpu(_)) && t.address >= 0xFFFF_FE00 {
