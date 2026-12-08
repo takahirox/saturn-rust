@@ -7210,3 +7210,16 @@ separately per character mode for replace-mode commands.
 `scripts/benchmark-player.mjs` also reports, per window, the fraction of wall
 time each Worker spends in (throttled) Wasm calls, to show which thread limits
 a scene.
+
+### VDP2 register halfwords
+
+Chaos Seed's dialogue scene is limited by the render Worker (82% busy at
+`--throttle 2.7`). Its per-dot screen sampling reads VDP2 registers many times
+per dot, and each read assembled a halfword from two bytes. The registers are
+now stored as halfwords. The renderer's native time in that scene falls from
+4.6 to 4.4 ms/field (about 5%). Renderer images, audio and instruction hashes
+match from cold start to field 11,000 of Chaos Seed, 4,500 of Machi and
+Machi's select screen (fields 7,000–8,200).
+
+Caching each window's bounds per line while a region renders was slower
+(4.6 to 4.85 ms/field) and was not kept.
