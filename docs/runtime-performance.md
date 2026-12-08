@@ -7236,7 +7236,9 @@ and ran Sound itself between the handoffs.
 Relaxed playback now completes main-bus beats to sound DRAM at their bus
 timing, without the allocator. Its directly issued CPU writes to sound RAM
 already did. A remote owner keeps Sound across the stream, and the beats reach
-it as recorded writes. The exact scheduler is unchanged. Native board time
+it as recorded writes. The exact scheduler is unchanged; when relaxed
+playback starts while an exact beat's request is posted to Sound, it withdraws
+that request, so a later exact beat starts from an idle memory port. Native board time
 without the owner's share falls from 8.2 to 6.2 ms/field in the logo, with no
 local recomputation.
 

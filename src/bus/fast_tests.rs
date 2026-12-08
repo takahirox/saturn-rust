@@ -632,3 +632,46 @@ fn relaxed_dmac_beats_to_sound_ram_leave_remote_sound_with_its_owner() {
         assert_eq!(bus.read32(destination + i * 4), Ok(0xA5A5_0000 + i));
     }
 }
+
+#[test]
+fn a_sound_dram_request_posted_before_relaxed_playback_does_not_outlive_it() {
+    // An exact beat to sound DRAM posts its request to Sound's memory
+    // interface; relaxed playback completes the beat at bus timing instead.
+    // The exact scheduler must later start from an idle port.
+    let mut bus = Bus::default();
+    bus.set_sound_enabled(true).unwrap();
+    for i in 0..8 {
+        bus.write32(HIGH_WRAM + 0x100 + i * 4, 0x5A5A_0000 + i)
+            .unwrap();
+    }
+    start_block_to(&mut bus, 2, 4, crate::sound::SOUND_RAM + 0x1000);
+    while bus.sound_ram_request().is_none() {
+        bus.advance_clocks(1).unwrap();
+    }
+    bus.set_fast_running(true);
+    while bus.onchip[0].read32(crate::onchip::DMAC + 12).unwrap() & 2 == 0 {
+        bus.fast_advance(1).unwrap();
+    }
+    assert!(bus.sound.main_port_idle());
+    bus.onchip[0].write32(crate::onchip::DMAC + 12, 0).unwrap();
+    start_block_to(&mut bus, 2, 4, crate::sound::SOUND_RAM + 0x2000);
+    while bus.sound_ram_request().is_none() {
+        bus.fast_advance(1).unwrap();
+    }
+    bus.set_fast_running(false);
+    while bus.onchip[0].read32(crate::onchip::DMAC + 12).unwrap() & 2 == 0 {
+        bus.advance_clocks(1).unwrap();
+    }
+    // The last beat completes in Sound's DRAM after the transfer end flag.
+    bus.advance_clocks(256).unwrap();
+    for i in 0..4 {
+        assert_eq!(
+            bus.read32(crate::sound::SOUND_RAM + 0x1000 + i * 4),
+            Ok(0x5A5A_0000 + i)
+        );
+        assert_eq!(
+            bus.read32(crate::sound::SOUND_RAM + 0x2000 + i * 4),
+            Ok(0x5A5A_0000 + i)
+        );
+    }
+}

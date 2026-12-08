@@ -939,6 +939,20 @@ impl Bus {
         false
     }
     pub(crate) fn set_fast_running(&mut self, running: bool) {
+        if running && !self.fast_running {
+            // Relaxed beats to sound DRAM bypass Sound's memory interface:
+            // withdraw a request the exact scheduler posted for a beat that
+            // relaxed playback completes, so it is not served again and a
+            // later exact beat starts from an idle port. Sound is local here
+            // unless it is with a remote owner, which never sees requests.
+            #[cfg(any(test, feature = "sound-worker"))]
+            let remote = self.remote_sound.remote;
+            #[cfg(not(any(test, feature = "sound-worker")))]
+            let remote = false;
+            if !remote {
+                self.sound.main_ram_request(None);
+            }
+        }
         self.fast_running = running;
         if !running {
             // Exact steps restart from completed bus state.
