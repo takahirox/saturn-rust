@@ -21,7 +21,8 @@ pub const CRAM: u32 = 0x05F0_0000;
 pub struct Vdp2 {
     #[cfg(test)]
     disable_linear_tiles: bool,
-    registers: [u8; 0x120],
+    /// Register halfwords at byte offset `2 * index`.
+    registers: [u16; 0x90],
     validated_pal: Cell<Option<bool>>,
     access_cache: RefCell<access::AccessCache>,
     /// Line rendering: each normal screen's last resolved eight-dot group.
@@ -67,7 +68,7 @@ impl Default for Vdp2 {
         Self {
             #[cfg(test)]
             disable_linear_tiles: false,
-            registers: [0; 0x120],
+            registers: [0; 0x90],
             validated_pal: Cell::new(None),
             access_cache: RefCell::default(),
             cell_memo: Default::default(),
@@ -156,7 +157,7 @@ impl Vdp2 {
                 bytes: self.cram.clone(),
             },
         ];
-        for offset in (0..self.registers.len()).step_by(2) {
+        for offset in (0..2 * self.registers.len()).step_by(2) {
             if Self::supported(offset) && !matches!(offset, 4 | 6 | 8 | 0xA | 0xC | 0xFE) {
                 commands.push(Command::Register {
                     address: VDP2 + offset as u32,
@@ -209,7 +210,7 @@ impl Vdp2 {
         ) && offset & 1 == 0
     }
     fn word(&self, offset: usize) -> u16 {
-        u16::from_be_bytes([self.registers[offset], self.registers[offset + 1]])
+        self.registers[offset / 2]
     }
     /// The stored value of the register halfword at `address`.
     pub(crate) fn register_word(&self, address: u32) -> u16 {
@@ -303,7 +304,7 @@ impl Vdp2 {
         if matches!(offset, 4 | 6 | 8 | 0xA | 0xC | 0xFE) {
             return Ok(());
         }
-        self.registers[offset..offset + 2].copy_from_slice(&value.to_be_bytes());
+        self.registers[offset / 2] = value;
         if offset <= 0xA6 {
             self.reconfigure_display();
         }

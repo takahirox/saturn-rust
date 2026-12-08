@@ -140,8 +140,7 @@ impl Vdp2 {
         // ST-058-R2 §6.3 pp.157–158: each request clears simultaneously
         // with the next parameter read (including field initialization).
         // Only raster reads enter here; writes and debugger renders do not.
-        self.registers[0xB2] &= !7;
-        self.registers[0xB3] &= !7;
+        self.registers[0xB2 / 2] &= !0x0707;
         self.rotation_read.previous = Some(y);
         self.rotation_read.line = Some(y);
         // The line-start coefficient is read whatever the bank roles. It
