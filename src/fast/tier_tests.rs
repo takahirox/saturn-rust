@@ -240,3 +240,42 @@ fn direct_tier_checks_breaks_after_a_device_access() {
     assert!(pending(&mut direct));
     assert!(direct.cpu == stepped.cpu);
 }
+
+#[test]
+fn repeated_idle_iterations_match_executed_ones() {
+    // The mixed guest waits for interrupts in cache-resident loops. Applying
+    // a verified iteration's counters must leave every CPU, clock, epoch,
+    // audio sample, RAM byte and pixel as executing it does.
+    let machine = || {
+        let mut m = Machine::new();
+        m.set_fast_mode(true);
+        m.reset_media(hardware_lab()).unwrap();
+        enable_caches(&mut m);
+        m
+    };
+    let (mut repeated, mut executed) = (machine(), machine());
+    executed.fast.no_idle_repeat = true;
+    for field in 0..400 {
+        for m in [&mut repeated, &mut executed] {
+            m.advance_frame().unwrap();
+        }
+        assert!(repeated.cpu == executed.cpu, "master, field {field}");
+        assert!(repeated.slave == executed.slave, "slave, field {field}");
+        assert_epochs(&repeated, &executed);
+        assert_eq!(repeated.clocks(), executed.clocks(), "field {field}");
+        assert_eq!(
+            repeated.drain_audio(8192),
+            executed.drain_audio(8192),
+            "field {field}"
+        );
+        if field % 16 == 15 {
+            assert!(work_ram(&repeated) == work_ram(&executed), "field {field}");
+            assert_eq!(
+                repeated.framebuffer().unwrap(),
+                executed.framebuffer().unwrap()
+            );
+        }
+    }
+    assert_eq!(executed.fast.idle_repeats, 0);
+    assert!(repeated.fast.idle_repeats > 10_000, "{}", repeated.fast.idle_repeats);
+}
