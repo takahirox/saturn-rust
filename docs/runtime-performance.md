@@ -7272,10 +7272,14 @@ instruction count, SH-2 clocks and the issue time of its closing branch. It
 keeps the record only if repeating those counters on the state before the
 iteration reproduces the CPU exactly. It also requires that the iteration
 left the cache replacement state, the retained instruction word and the
-bus clocks and waits carried to the next instruction as it found them. In
-later slices, while no interrupt or other event changes the CPU before it
-would issue, the recorded counters are applied instead of executing the
-iteration.
+bus clocks and waits carried to the next instruction as it found them, and
+that no instruction of the run touched a device or on-chip register (only the
+closing delay slot could). In later slices, the recorded counters are applied
+instead of executing the iteration only while the whole CPU, its loop head
+(including the count of writes by any CPU) and that bus state are exactly as
+the recorded iteration left them, so state that an executed iteration would
+normalize, after an interrupt or exact steps for instance, is never carried
+past it.
 
 Native board time without the Sound owner's share falls by about 5% in
 Machi's select screen and story (3.15 to 2.97 and 3.11 to 2.94 ms/field).

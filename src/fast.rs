@@ -48,6 +48,8 @@ pub(crate) struct Fast {
     idle: [Option<LoopHead>; 2],
     /// One verified iteration of each CPU's idle loop (see `IdleSkip`).
     idle_skip: [Option<IdleSkip>; 2],
+    /// The last direct-tier run touched a device or on-chip register.
+    run_device: bool,
     /// A CPU stopped within its slice for remote Sound: its pending
     /// interrupt check, as when it stopped.
     held_irq_check: [Option<bool>; 2],
@@ -111,9 +113,15 @@ struct IdleProbe {
 /// only the CPU itself can change. Each later slice would retire the same
 /// iteration from the same state and stop at the loop head again, so it is
 /// applied without executing it, while no interrupt or other event intervenes.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct IdleSkip {
     head: LoopHead,
+    /// The whole CPU and its bus state at the loop head after the iteration:
+    /// a repeat requires the same state, so state that only an executed
+    /// iteration would normalize (after exact steps, an interrupt or an
+    /// ordinary step) is never carried past it.
+    cpu: Cpu,
+    bus: crate::bus::IdleBus,
     instructions: u64,
     /// SH-2 clocks of the iteration.
     cpu_clocks: u64,
@@ -125,7 +133,7 @@ struct IdleSkip {
 impl Fast {
     pub(crate) fn reset(&mut self) {
         self.idle = [None; 2];
-        self.idle_skip = [None; 2];
+        self.idle_skip = [const { None }; 2];
         self.held_irq_check = [None; 2];
         self.resume = None;
     }
@@ -437,12 +445,17 @@ impl Machine {
         let cpu_clocks = cpu.retired_clocks() - probe.cpu.retired_clocks();
         let mut predicted = probe.cpu;
         predicted.repeat_idle_iteration(instructions, cpu_clocks);
+        // Only the closing instruction of a run can touch a device (the run
+        // stops after one): such an iteration is not repeatable.
         let repeatable = instructions != 0
+            && !self.fast.run_device
             && predicted == *cpu
             && self.fast.idle[i] == Some(probe.head)
             && self.bus.idle_probe(processor) == probe.bus;
         self.fast.idle_skip[i] = repeatable.then(|| IdleSkip {
             head: probe.head,
+            cpu: cpu.clone(),
+            bus: probe.bus,
             instructions,
             cpu_clocks,
             issue: self.bus.fast_cpu_time(processor) - probe.time,
@@ -455,7 +468,7 @@ impl Machine {
     /// would retire it; the CPU then idles to `end`.
     fn repeat_idle(&mut self, processor: Processor, end: u64) -> bool {
         let i = processor as usize;
-        let Some(skip) = self.fast.idle_skip[i] else {
+        let Some(skip) = self.fast.idle_skip[i].as_mut() else {
             return false;
         };
         #[cfg(test)]
@@ -475,11 +488,15 @@ impl Machine {
         if !self.bus.relaxed_tier_allowed(processor)
             || self.fast.idle[i] != Some(skip.head)
             || LoopHead::capture(cpu, writes) != skip.head
+            || *cpu != skip.cpu
+            || self.bus.idle_probe(processor) != skip.bus
         {
             self.fast.idle_skip[i] = None;
             return false;
         }
         cpu.repeat_idle_iteration(skip.instructions, skip.cpu_clocks);
+        skip.cpu
+            .repeat_idle_iteration(skip.instructions, skip.cpu_clocks);
         self.bus
             .count_cached_instructions(processor, skip.instructions);
         self.bus.set_fast_cpu_time(processor, time + skip.issue);
@@ -514,6 +531,7 @@ impl Machine {
         let time = &mut self.fast.time[i];
         let mut retired = 0;
         let mut outcome = Relaxed::Retired;
+        let mut touched = false;
         loop {
             bus.set_fast_time(*time);
             let pc = cpu.state().pc;
@@ -526,6 +544,7 @@ impl Machine {
                 }
             };
             retired += 1;
+            touched |= device;
             let next = cpu.state().pc;
             if next < pc && pc - next <= LOOP_SPAN {
                 let head = LoopHead::capture(cpu, bus.fast_writes());
@@ -555,6 +574,7 @@ impl Machine {
         if matches!(outcome, Relaxed::Idle) {
             *time = end;
         }
+        self.fast.run_device = touched;
         outcome
     }
 

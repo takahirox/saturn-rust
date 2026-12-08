@@ -283,3 +283,93 @@ fn repeated_idle_iterations_match_executed_ones() {
         repeated.fast.idle_repeats
     );
 }
+
+/// An idle loop whose closing delay slot reads the free-running counter.
+fn onchip_slot_machine(no_repeat: bool) -> Machine {
+    let code: [u16; 6] = [
+        0xD101, // MOV.L @(4,PC),R1 (FRC high byte)
+        0xAFFE, // loop: BRA loop
+        0x6010, // MOV.B @R1,R0 (delay slot)
+        0x0009, 0xFFFF, 0xFE12,
+    ];
+    let mut m = Machine::new();
+    m.set_fast_mode(true);
+    let start = crate::bus::HIGH_WRAM + 0x100;
+    let mut rom = vec![0; crate::bus::BIOS_SIZE];
+    rom[0..4].copy_from_slice(&start.to_be_bytes());
+    rom[4..8].copy_from_slice(&(crate::bus::HIGH_WRAM + 0x10000).to_be_bytes());
+    m.bus.load_bios(&rom).unwrap();
+    for (i, word) in code.iter().enumerate() {
+        m.bus.write16(start + 2 * i as u32, *word).unwrap();
+    }
+    m.cpu = crate::cpu::Cpu::power_on(&m.bus.for_cpu(Processor::Master)).unwrap();
+    m.cpu_reset_vectors = [None, None];
+    enable_caches(&mut m);
+    m.fast.no_idle_repeat = no_repeat;
+    m
+}
+
+#[test]
+fn an_idle_iteration_reading_an_on_chip_register_is_executed() {
+    let (mut repeated, mut executed) = (onchip_slot_machine(false), onchip_slot_machine(true));
+    for field in 0..4 {
+        for m in [&mut repeated, &mut executed] {
+            m.advance_frame().unwrap();
+        }
+        assert!(repeated.cpu == executed.cpu, "master, field {field}");
+    }
+}
+
+fn simple_idle_machine(no_repeat: bool, code: &[u16]) -> Machine {
+    let mut m = Machine::new();
+    m.set_fast_mode(true);
+    let start = crate::bus::HIGH_WRAM + 0x100;
+    let mut rom = vec![0; crate::bus::BIOS_SIZE];
+    rom[0..4].copy_from_slice(&start.to_be_bytes());
+    rom[4..8].copy_from_slice(&(crate::bus::HIGH_WRAM + 0x10000).to_be_bytes());
+    m.bus.load_bios(&rom).unwrap();
+    for (i, word) in code.iter().enumerate() {
+        m.bus.write16(start + 2 * i as u32, *word).unwrap();
+    }
+    m.cpu = crate::cpu::Cpu::power_on(&m.bus.for_cpu(Processor::Master)).unwrap();
+    m.cpu_reset_vectors = [None, None];
+    enable_caches(&mut m);
+    m.fast.no_idle_repeat = no_repeat;
+    m
+}
+
+#[test]
+fn exact_steps_back_to_an_idle_head_execute_the_next_iteration() {
+    // Exact steps leave fetch and execution state that an executed
+    // iteration normalizes.
+    let code = [0x0009, 0x0009, 0xAFFD, 0x0009];
+    let (mut repeated, mut executed) = (
+        simple_idle_machine(false, &code),
+        simple_idle_machine(true, &code),
+    );
+    for m in [&mut repeated, &mut executed] {
+        m.advance_frame().unwrap();
+        m.advance_frame().unwrap();
+    }
+    assert!(repeated.cpu == executed.cpu);
+    let head = repeated.cpu_state().pc;
+    for m in [&mut repeated, &mut executed] {
+        for _ in 0..40 {
+            m.step().unwrap();
+        }
+        let mut n = 0;
+        while m.cpu_state().pc != head || !m.fast_ready() {
+            m.step().unwrap();
+            n += 1;
+            assert!(n < 1000);
+        }
+    }
+    assert!(repeated.cpu == executed.cpu, "after exact");
+    for field in 0..3 {
+        for m in [&mut repeated, &mut executed] {
+            m.advance_frame().unwrap();
+        }
+        assert_eq!(repeated.clocks(), executed.clocks());
+        assert!(repeated.cpu == executed.cpu, "field {field}");
+    }
+}
