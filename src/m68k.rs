@@ -250,6 +250,7 @@ impl M68k {
         }
         self.state.sr = value;
     }
+    #[inline(always)]
     fn flag(&mut self, flag: u16, value: bool) {
         self.state.sr = (self.state.sr & !flag) | if value { flag } else { 0 };
     }
@@ -260,6 +261,7 @@ impl M68k {
             Ok(())
         }
     }
+    #[inline(always)]
     fn read(
         &self,
         memory: &impl Memory,
@@ -300,6 +302,7 @@ impl M68k {
             }
         })
     }
+    #[inline(always)]
     fn write(&self, memory: &mut impl Memory, address: u32, size: Size, value: u32) -> Result<()> {
         let fault = |e: BusError| Fault::Access {
             address,
@@ -354,6 +357,7 @@ impl M68k {
             self.write(memory, address, size, value)
         }
     }
+    #[inline(always)]
     fn refill(&mut self, memory: &impl Memory, count: usize, redirect: bool) -> Result<()> {
         let old_pc = self.bus_pc;
         while self.prefetch.len() < count {
@@ -377,6 +381,7 @@ impl M68k {
             .map_or(self.bus_pc, |(a, _)| a.wrapping_add(2));
         Ok(())
     }
+    #[inline(always)]
     fn next_word(&mut self, memory: &impl Memory, opcode: bool) -> Result<u16> {
         if self
             .prefetch
@@ -399,6 +404,7 @@ impl M68k {
         }
         Ok(value)
     }
+    #[inline(always)]
     fn next(&mut self, memory: &impl Memory) -> Result<u16> {
         self.next_word(memory, false)
     }
@@ -407,6 +413,7 @@ impl M68k {
         self.prefetch.clear();
         self.refill(memory, 2, true)
     }
+    #[inline(always)]
     fn immediate(&mut self, memory: &impl Memory, size: Size) -> Result<u32> {
         let value = u32::from(self.next(memory)?);
         Ok(if matches!(size, Size::Long) {
@@ -423,6 +430,7 @@ impl M68k {
             _ => Err(Fault::Vector(4, false)),
         }
     }
+    #[inline(always)]
     fn index(&mut self, memory: &impl Memory, base: u32) -> Result<u32> {
         let e = self.next(memory)?;
         // UM table8-1: the brief-index sum needs two internal clocks after
@@ -442,6 +450,7 @@ impl M68k {
         };
         Ok(base.wrapping_add(index).wrapping_add(e as i8 as i32 as u32))
     }
+    #[inline(always)]
     fn ea(&mut self, memory: &impl Memory, bits: u16, size: Size) -> Result<Ea> {
         let r = (bits & 7) as usize;
         let delta = if r == 7 && matches!(size, Size::Byte) {
@@ -505,6 +514,7 @@ impl M68k {
             .m68k_internal_wait(clocks)
             .map_err(|_| Fault::Suspended)
     }
+    #[inline(always)]
     fn get(&mut self, memory: &impl Memory, ea: Ea, size: Size) -> Result<u32> {
         if matches!(ea, Ea::Predecrement(_)) && !self.predecrement_waited {
             // The source predecrement adds two clocks. MOVE destinations
@@ -520,6 +530,7 @@ impl M68k {
             Ea::Immediate(v) => v,
         } & size.mask())
     }
+    #[inline(always)]
     fn put(&mut self, memory: &mut impl Memory, ea: Ea, size: Size, value: u32) -> Result<()> {
         match ea {
             Ea::Data(r) => {
@@ -538,6 +549,7 @@ impl M68k {
         }
         Ok(())
     }
+    #[inline(always)]
     fn logic(&mut self, value: u32, size: Size) {
         self.state.sr &= !(N | Z | V | C);
         self.flag(Z, value & size.mask() == 0);

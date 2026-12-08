@@ -40,6 +40,7 @@ fn fields(kind: u16, data: u16) -> (usize, usize, u16, u16) {
 }
 
 impl Vdp2 {
+    #[inline(always)]
     pub(super) fn sprite_window(&self, sprites: Option<&Vdp1>, x: usize, y: usize) -> bool {
         self.word(0xE0) & 0x30 == 0x10
             && (2..=7).contains(&(self.word(0xE0) & 15))
@@ -54,6 +55,7 @@ impl Vdp2 {
         };
         self.cram[at] & 0x80 != 0
     }
+    #[inline(always)]
     pub(super) fn sprite(&self, sprites: &Vdp1, x: usize, y: usize) -> Sprite {
         if self.window(self.word(0xD4) >> 8, x, y, false) {
             return Sprite::default();

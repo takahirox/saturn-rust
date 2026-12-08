@@ -147,6 +147,7 @@ impl Acquired {
 impl Vdp2 {
     /// Only hardware deadlines may fill clocked image serializers.
     /// Snapshot decoding keeps an independent, non-mutating live-memory path.
+    #[inline(always)]
     pub(super) fn fetch_word(&self, layer: usize, path: usize, address: usize) -> Option<u16> {
         let address = address & 0x7FFFE;
         let fetch = &self.display_fetch;
@@ -240,6 +241,7 @@ impl Vdp2 {
         }
     }
 
+    #[inline(always)]
     pub(super) fn fetch_byte(&self, layer: usize, address: usize) -> Option<u8> {
         Some((self.fetch_word(layer, 1, address)? >> ((1 - (address & 1)) * 8)) as u8)
     }
@@ -935,6 +937,7 @@ impl Vdp2 {
         fetch.rotation.set(false);
     }
 
+    #[inline(always)]
     pub(super) fn display_word(&self, layer: usize, path: usize, address: usize) -> u16 {
         if !self.beam_rendering {
             return self.vword(address);

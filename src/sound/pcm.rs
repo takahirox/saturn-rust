@@ -67,6 +67,7 @@ pub(super) fn decode(mut sample: i16, control: u16) -> i16 {
     sample
 }
 impl Scsp {
+    #[inline(always)]
     fn begin_pipeline_slot(&mut self, i: usize) -> PipelineSlot {
         let mut token = PipelineSlot::new(i, &self.slots[i]);
         let compact = !self.voices[i].active;
@@ -197,6 +198,7 @@ impl Scsp {
         slot
     }
 
+    #[inline(always)]
     fn address_slot(&mut self) {
         let Some(token) = self.pcm_pipeline[1] else {
             return;
@@ -289,6 +291,7 @@ impl Scsp {
             && !slot.stopped
             && (regs[6] & 0x100 != 0 || slot.attenuation < 1023 << 16);
     }
+    #[inline(always)]
     fn interpolate_slot(&mut self) {
         let Some(token) = self.pcm_pipeline[3] else {
             return;
@@ -312,6 +315,7 @@ impl Scsp {
             ((i64::from(a) * (65536 - slot.fraction) + i64::from(b) * slot.fraction) >> 16) as i16;
     }
 
+    #[inline(always)]
     fn publish_slot(&mut self) {
         let Some(token) = self.pcm_pipeline[6].take() else {
             return;
@@ -343,6 +347,7 @@ impl Scsp {
         );
     }
 
+    #[inline(always)]
     fn pipeline_slot(&mut self, i: usize) {
         self.pcm_quiescent.set(None);
         // OP7's completed value is supplied to the existing five-interval
@@ -356,6 +361,7 @@ impl Scsp {
         self.pcm_pipeline[0] = Some(self.begin_pipeline_slot(i));
     }
 
+    #[inline(always)]
     fn complete_pcm(&mut self, ram: &[u8]) {
         if let Some(word) = self.pcm_word.take() {
             let sample = if word.control & 16 != 0 {
@@ -370,6 +376,7 @@ impl Scsp {
                 .samples[word.operand] = decode(sample, word.control);
         }
     }
+    #[inline(always)]
     pub(super) fn grant_pcm(&mut self, step: usize) -> bool {
         if step & 1 != 0 {
             return false;

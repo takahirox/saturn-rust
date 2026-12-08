@@ -7063,3 +7063,34 @@ while beats run.
 The player gains little because the video Worker is now saturated: at
 `--throttle 2.7`, a profile of the dialogue shows the video Worker busy 100%
 of the time and the playback Worker idle 33%.
+
+### Inlined per-dot and per-step functions
+
+With the board below the renderer in the Chaos Seed dialogue, the video Worker
+limited the player. A native time profile of rendering showed no dominant
+line: the cost was spread over the entry and exit of small per-dot functions,
+such as the window test, the color and palette decode, the sprite reads and
+the retained-word fetch. Each dot calls them once per screen.
+
+Those functions are now inlined into the per-dot compositor. This changes
+code generation only. Calls cost more in WebAssembly than natively, so the
+Worker gains more than native rendering does.
+
+| Chaos Seed dialogue | Before | Inlined |
+| --- | ---: | ---: |
+| Native VDP2 rendering | 5.5 ms/field | 4.6 ms/field |
+| `--throttle 2.7` player | 42.7 fields/s | 59.1 fields/s |
+
+The player figures include the quiet catch-up change above. Machi's windows,
+which the board limits, are unchanged: BIOS logo 31.6, Chunsoft logo 42.0,
+title 60.4 and movie 39.9 fields/s. A memo of each window's bounds per line
+was also tried. It made native rendering slower (5.6 to 6.0 ms/field) and was
+not kept.
+
+The 68000's fetch and operand helpers and the SCSP's per-step memory, PCM
+and DSP stages are inlined the same way. On Machi's character-select screen
+(fields 7,500–8,100), which the board limits, the player at `--throttle 2.7`
+rises from 44.4 to 45.8 fields/s.
+
+Renderer images, audio and instruction hashes match from cold start to field
+11,000 of Chaos Seed and 4,500 of Machi.

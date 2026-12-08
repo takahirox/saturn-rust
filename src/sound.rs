@@ -458,6 +458,7 @@ impl Scsp {
         }
         self.dsp.begin_sample();
     }
+    #[inline(always)]
     fn dsp_step(
         &mut self,
         step: usize,
@@ -1146,6 +1147,7 @@ impl Sound {
             && self.reset_output_end.is_none()
             && !self.memory.pending()
     }
+    #[inline(always)]
     fn sample_interrupt_input(&mut self) {
         if self.enabled {
             self.cpu.set_interrupt(self.scsp.interrupt_level());
