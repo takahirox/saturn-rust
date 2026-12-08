@@ -7094,3 +7094,25 @@ rises from 44.4 to 45.8 fields/s.
 
 Renderer images, audio and instruction hashes match from cold start to field
 11,000 of Chaos Seed and 4,500 of Machi.
+
+### VDP1 character addresses per dot
+
+On Machi's character-select screen, VDP1 drawing takes about a quarter of
+board time. A line-level profile put a fifth of that in the character
+address of the next dot. The drawing loop computed it at the top of every
+dot, and again after the dot, in the overlapped read of the next character
+word. Nothing between the two changes the address, so the loop now reuses
+the second result. The per-dot drawing helpers are inlined. Building the
+row's raster line before the first address query, rather than once for the
+query and again for the dot, gave the same images, but left drawing state
+that differs from single-clock stepping at a run cut, so it was not kept.
+
+Native board time on the select screen falls from 6.7 to 6.4 ms/field, and the
+player at `--throttle 2.7` rises from 45.8 to 48.5 fields/s.
+Renderer images, audio and instruction hashes match from cold start to field
+11,000 of Chaos Seed and 4,500 of Machi.
+
+Replacing the per-dot position and shading divisions with incremental
+quotient/remainder stepping was also tried. It was exact, but the larger
+raster-line state made drawing slower (6.6 to 7.2 ms/field) and it was not
+kept.
