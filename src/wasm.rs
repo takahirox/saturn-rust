@@ -950,6 +950,101 @@ impl SoundForecaster {
     }
 }
 
+/// Relaxed playback's remote Sound owner, run by the sound Worker.
+#[cfg(feature = "sound-worker")]
+#[derive(Default)]
+#[wasm_bindgen]
+pub struct RemoteSoundOwner {
+    owner: crate::sound::remote::RemoteOwner,
+}
+#[cfg(feature = "sound-worker")]
+#[wasm_bindgen]
+impl RemoteSoundOwner {
+    #[wasm_bindgen(constructor)]
+    pub fn new() -> Self {
+        Self::default()
+    }
+    /// Apply Main's records in order.
+    pub fn receive(&mut self, records: &[u8]) -> Result<(), JsValue> {
+        self.owner
+            .receive(records)
+            .map_err(|error| JsValue::from_str(&error))
+    }
+    /// Output produced since the last call.
+    pub fn take_pcm(&mut self) -> Vec<i16> {
+        self.owner.take_pcm()
+    }
+    /// Handoffs received; output belongs to this interval.
+    pub fn interval(&self) -> u64 {
+        self.owner.interval()
+    }
+    /// Canonical Sound at `at`; its remaining output is left for `take_pcm`.
+    pub fn finish(&mut self, at: u64) -> Result<Vec<u8>, JsValue> {
+        self.owner
+            .finish(at)
+            .map_err(|error| JsValue::from_str(&error))
+    }
+}
+#[cfg(feature = "sound-worker")]
+#[wasm_bindgen]
+impl Emulator {
+    /// Hand Sound to a remote owner during relaxed playback.
+    pub fn set_remote_sound(&mut self, enabled: bool) {
+        self.machine.set_remote_sound(enabled);
+    }
+    pub fn configure_remote_sound(&mut self, quiet: u32, interval: u32) {
+        self.machine
+            .configure_remote_sound(u64::from(quiet), u64::from(interval));
+    }
+    /// 0: the field completed. 1: records are ready for the owner.
+    /// 2: a CPU read waits for canonical Sound at `remote_sound_time`.
+    pub fn advance_remote_sound_field(&mut self) -> Result<u8, JsValue> {
+        Ok(
+            match self
+                .machine
+                .advance_remote_sound_field()
+                .map_err(js_error)?
+            {
+                crate::FieldProgress::Done => 0,
+                crate::FieldProgress::Yield => 1,
+                crate::FieldProgress::Hold => 2,
+            },
+        )
+    }
+    pub fn take_remote_sound_messages(&mut self) -> Vec<u8> {
+        self.machine.take_remote_sound_messages()
+    }
+    pub fn remote_sound_time(&self) -> Option<u64> {
+        self.machine.remote_sound_time()
+    }
+    pub fn remote_sound_interval(&self) -> u64 {
+        self.machine.remote_sound_interval()
+    }
+    pub fn push_remote_sound_pcm(&mut self, interval: u64, pcm: &[i16]) {
+        self.machine.push_remote_sound_pcm(interval, pcm);
+    }
+    pub fn restore_remote_sound(&mut self, pcm: &[i16], packet: &[u8]) -> Result<(), JsValue> {
+        self.machine
+            .restore_remote_sound(pcm, packet)
+            .map_err(|error| JsValue::from_str(&error))
+    }
+    pub fn settle_remote_sound(&mut self) {
+        self.machine.settle_remote_sound();
+    }
+    pub fn reset_remote_sound(&mut self) {
+        self.machine.reset_remote_sound();
+    }
+    /// Handoffs, returns from the owner and local recomputations.
+    pub fn remote_sound_stats(&self) -> Vec<f64> {
+        let stats = self.machine.remote_sound_stats();
+        vec![
+            stats.handoffs as f64,
+            stats.returns as f64,
+            stats.replays as f64,
+        ]
+    }
+}
+
 #[cfg(feature = "sound-worker")]
 #[derive(Default)]
 #[wasm_bindgen]

@@ -1,9 +1,13 @@
 // Exclusive original-Rust Sound owner. Each MessageChannel task computes a bounded prefix.
-import init, { SoundDeltaOwner } from "./pkg/saturn_rust.js";
+import init, { SoundDeltaOwner, RemoteSoundOwner } from "./pkg/saturn_rust.js";
 const clock = words => BigInt(words[0]) | BigInt(words[1]) << 32n;
 const pumpChannel = new MessageChannel();
 let actor = null, owned = false, job = 0, end = 0n, first = true, finished = false;
-const ready = init().then(() => { actor=new SoundDeltaOwner(); self.postMessage({type:"ready"}); })
+// Relaxed playback: follows Main's ordered records (sound/remote.rs).
+let remote = null;
+const ready = init().then(() => {
+  actor=new SoundDeltaOwner(); remote=new RemoteSoundOwner(); self.postMessage({type:"ready"});
+})
   .catch(error => self.postMessage({type:"error",job:0,message:String(error?.message??error).slice(0,1024)}));
 pumpChannel.port1.onmessage = ({data}) => {
   if (!owned || data !== job || finished) return;
@@ -20,9 +24,24 @@ pumpChannel.port1.onmessage = ({data}) => {
     if (!finished) pumpChannel.port2.postMessage(job);
   } catch(error) { self.postMessage({type:"error",job,message:String(error?.message??error).slice(0,1024)}); }
 };
+function relaxed(data) {
+  try {
+    if (data.type==="remote-records") {
+      remote.receive(data.records);
+      const pcm=remote.take_pcm();
+      if (pcm.length) self.postMessage({type:"remote-pcm",interval:remote.interval(),pcm},[pcm.buffer]);
+    } else if (data.type==="remote-finish") {
+      const packet=remote.finish(data.at), pcm=remote.take_pcm();
+      self.postMessage({type:"remote-state",job:data.job,pcm,packet},[pcm.buffer,packet.buffer]);
+    } else {
+      remote.free(); remote=new RemoteSoundOwner();
+    }
+  } catch(error) { self.postMessage({type:"remote-error",message:String(error?.message??error).slice(0,1024)}); }
+}
 self.onmessage = async ({data}) => {
   try {
     await ready;
+    if (data.type?.startsWith("remote-")) { relaxed(data); return; }
     if (data.type==="reset") {
       if (owned || !Number.isSafeInteger(data.job)) throw new Error("sound reset requires canonical ownership");
       actor.free(); actor=new SoundDeltaOwner(); job=data.job; finished=false;

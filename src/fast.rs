@@ -29,12 +29,31 @@ enum Relaxed {
     Fault(CpuError),
 }
 
+/// How far a relaxed field got before returning to the host.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FieldProgress {
+    /// The field completed.
+    Done,
+    /// Remote Sound records are ready for the owner; Main continues.
+    Yield,
+    /// A CPU read waits for canonical Sound from the owner.
+    Hold,
+}
+
 #[derive(Default)]
 pub(crate) struct Fast {
     pub(crate) enabled: bool,
     /// Main clock at which each CPU issues its next instruction.
     time: [u64; 2],
     idle: [Option<LoopHead>; 2],
+    /// A CPU stopped within its slice for remote Sound: its pending
+    /// interrupt check, as when it stopped.
+    held_irq_check: [Option<bool>; 2],
+    /// The host forwards remote Sound records during a field.
+    yields: bool,
+    /// A field returned to the host part-way at this main clock: each CPU's
+    /// issue time, which may trail the board by up to a slice.
+    resume: Option<(u64, [u64; 2])>,
     /// Differential tests compare the direct tier with the ordinary step.
     #[cfg(test)]
     step_only: bool,
@@ -75,6 +94,8 @@ impl LoopHead {
 impl Fast {
     pub(crate) fn reset(&mut self) {
         self.idle = [None; 2];
+        self.held_irq_check = [None; 2];
+        self.resume = None;
     }
 }
 
@@ -100,32 +121,89 @@ impl Machine {
     }
 
     pub(crate) fn advance_frame_fast(&mut self, target: u64) -> Result<(), MachineError> {
+        loop {
+            match self.advance_frame_fast_part(target)? {
+                FieldProgress::Done => return Ok(()),
+                FieldProgress::Yield => (),
+                // No owner answers here: recompute the interval locally.
+                #[cfg(any(test, feature = "sound-worker"))]
+                FieldProgress::Hold => self.bus.settle_remote_sound(),
+                #[cfg(not(any(test, feature = "sound-worker")))]
+                FieldProgress::Hold => unreachable!("no remote Sound"),
+            }
+        }
+    }
+
+    /// Run the relaxed field until it completes or remote Sound needs the
+    /// host. Returning within a slice resumes from the same state.
+    pub(crate) fn advance_frame_fast_part(
+        &mut self,
+        target: u64,
+    ) -> Result<FieldProgress, MachineError> {
         // The exact scheduler (debugger steps) may have run since the last
         // relaxed field; resume from its CPU readiness.
         let now = self.bus.main_clocks;
-        self.fast.time = [self.cpu_ready[0].max(now), self.cpu_ready[1].max(now)];
+        self.fast.time = match self.fast.resume.take() {
+            Some((at, time)) if at == now => time,
+            _ => [self.cpu_ready[0].max(now), self.cpu_ready[1].max(now)],
+        };
         self.bus.set_fast_running(true);
         let result = self.run_fast_fields(target);
+        if let Ok(progress @ (FieldProgress::Yield | FieldProgress::Hold)) = result {
+            // The field continues: keep the relaxed bus state and each
+            // CPU's issue time, which may trail the board.
+            self.fast.resume = Some((self.bus.main_clocks, self.fast.time));
+            return Ok(progress);
+        }
+        self.end_fast_run();
+        result
+    }
+
+    fn end_fast_run(&mut self) {
         self.bus.set_fast_running(false);
         // Front changes are marked only while a relaxed field runs.
         #[cfg(any(test, feature = "video-worker"))]
         self.bus.settle_video_front();
-        result?;
         self.cpu_ready = [
             self.fast.time[0].max(self.bus.main_clocks),
             self.fast.time[1].max(self.bus.main_clocks),
         ];
         #[cfg(any(test, feature = "video-worker"))]
         self.bus.drain_video_journal();
-        Ok(())
     }
 
-    fn run_fast_fields(&mut self, target: u64) -> Result<(), MachineError> {
+    /// The exact scheduler is about to run: finish a part-way relaxed field
+    /// as at a field end, and take Sound back from a remote owner.
+    pub(crate) fn enter_exact(&mut self) {
+        if self.fast.resume.take().is_some() {
+            self.end_fast_run();
+        }
+        #[cfg(any(test, feature = "sound-worker"))]
+        self.bus.settle_remote_sound();
+    }
+
+    fn run_fast_fields(&mut self, target: u64) -> Result<FieldProgress, MachineError> {
         while self.frames() < target {
+            #[cfg(any(test, feature = "sound-worker"))]
+            if self.fast.yields {
+                // Only a host that forwards records hands Sound off.
+                self.bus.admit_remote_sound();
+                if self.bus.remote_sound_frontier(false) {
+                    return Ok(FieldProgress::Yield);
+                }
+            }
             let end = self.bus.main_clocks + u64::from(self.bus.fast_main_span(SLICE));
             self.fast_run_cpu(Processor::Master, end)?;
+            #[cfg(any(test, feature = "sound-worker"))]
+            if self.bus.take_remote_sound_hold() {
+                return Ok(FieldProgress::Hold);
+            }
             if self.bus.slave_enabled {
                 self.fast_run_cpu(Processor::Slave, end)?;
+                #[cfg(any(test, feature = "sound-worker"))]
+                if self.bus.take_remote_sound_hold() {
+                    return Ok(FieldProgress::Hold);
+                }
             }
             // Devices follow the CPUs over the same interval.
             let slave_was = self.bus.slave_enabled;
@@ -141,7 +219,9 @@ impl Machine {
                 *time = (*time).max(now.saturating_sub(u64::from(self.bus.fast_main_span(SLICE))));
             }
         }
-        Ok(())
+        #[cfg(any(test, feature = "sound-worker"))]
+        self.bus.remote_sound_frontier(true);
+        Ok(FieldProgress::Done)
     }
 
     fn fast_run_cpu(&mut self, processor: Processor, end: u64) -> Result<(), MachineError> {
@@ -154,7 +234,7 @@ impl Machine {
                 MachineError::Cpu(error)
             }
         };
-        let mut check_irq = true;
+        let mut check_irq = self.fast.held_irq_check[i].take().unwrap_or(true);
         while self.fast.time[i] < end {
             if self.bus.cpu_reset_active(processor) {
                 self.bus.hold_cpu_reset(processor);
@@ -233,7 +313,15 @@ impl Machine {
             }
             // A deferred IRQ or NMI is retried after the next instruction.
             let deferred = check_irq || (!slave && self.nmi_pending);
-            match self.fast_relaxed_run(processor, end, deferred) {
+            let outcome = self.fast_relaxed_run(processor, end, deferred);
+            #[cfg(any(test, feature = "sound-worker"))]
+            if self.bus.remote_sound_held() {
+                // The declined instruction issues after the host returns
+                // canonical Sound, as if this run had continued.
+                self.fast.held_irq_check[i] = Some(check_irq);
+                return Ok(());
+            }
+            match outcome {
                 Relaxed::Idle => return Ok(()),
                 Relaxed::Retired => continue,
                 Relaxed::Fault(error) => return Err(wrap(error)),
@@ -348,4 +436,104 @@ impl Machine {
 }
 
 #[cfg(test)]
+mod remote_sound_tests;
+#[cfg(test)]
 mod tier_tests;
+
+/// Relaxed playback with Sound on a separate owner (`sound::remote`).
+#[cfg(any(test, feature = "sound-worker"))]
+impl Machine {
+    /// Allow handoffs to a host-run owner. Disabling takes Sound back by
+    /// recomputing any remote interval locally.
+    pub fn set_remote_sound(&mut self, enabled: bool) {
+        if !enabled {
+            self.bus.settle_remote_sound();
+        }
+        self.bus.remote_sound.enabled = enabled;
+    }
+    /// Sound clocks without Main reads before a handoff, and between the
+    /// frontier records a field yields to the host.
+    pub fn configure_remote_sound(&mut self, quiet: u64, interval: u64) {
+        // A read's own time is never quiet: no handoff before it reissues.
+        self.bus.remote_sound.quiet = quiet.max(1);
+        self.bus.remote_sound.interval = interval.max(1);
+    }
+    /// Advance the current field until it completes, records are ready for
+    /// the owner, or a CPU read needs canonical Sound at `remote_sound_time`.
+    pub fn advance_remote_sound_field(&mut self) -> Result<FieldProgress, MachineError> {
+        if let Some(error) = &self.fault {
+            return Err(error.clone());
+        }
+        if !self.fast_ready() {
+            self.enter_exact();
+            self.advance_video_field()?;
+            return Ok(FieldProgress::Done);
+        }
+        self.fast.yields = true;
+        let result = self.advance_frame_fast_part(self.frames() + 1);
+        self.fast.yields = false;
+        result.inspect_err(|error| self.fault = Some(error.clone()))
+    }
+    /// Records for the owner, in order.
+    pub fn take_remote_sound_messages(&mut self) -> Vec<u8> {
+        self.bus.take_remote_sound_messages()
+    }
+    /// The Sound time a held read needs, while Sound is remote.
+    pub fn remote_sound_time(&self) -> Option<u64> {
+        self.bus
+            .remote_sound
+            .remote
+            .then_some(self.bus.remote_sound.time)
+    }
+    /// Handoffs so far; the owner tags its output with the same count.
+    pub fn remote_sound_interval(&self) -> u64 {
+        self.bus.remote_sound.stats.handoffs
+    }
+    pub fn remote_sound_stats(&self) -> crate::bus::RemoteSoundStats {
+        self.bus.remote_sound.stats
+    }
+    /// Output the owner produced during handoff `interval`. Output for an
+    /// interval Main has since recomputed or returned is ignored.
+    pub fn push_remote_sound_pcm(&mut self, interval: u64, pcm: &[i16]) {
+        if interval == self.remote_sound_interval() {
+            self.bus.push_remote_sound_pcm(pcm);
+        }
+    }
+    /// The owner's canonical Sound at `remote_sound_time` and its last output.
+    pub fn restore_remote_sound(&mut self, pcm: &[i16], packet: &[u8]) -> Result<(), String> {
+        self.bus.restore_remote_sound(pcm, packet)
+    }
+    /// Take Sound back without the owner.
+    pub fn settle_remote_sound(&mut self) {
+        self.bus.settle_remote_sound();
+    }
+    /// The host replaced its owner: transfers restart from the beginning.
+    pub fn reset_remote_sound(&mut self) {
+        self.bus.reset_remote_sound();
+    }
+    /// Run one field with an in-process owner, as the browser host does.
+    pub fn advance_field_with_owner(
+        &mut self,
+        owner: &mut crate::sound::remote::RemoteOwner,
+    ) -> Result<(), MachineError> {
+        let transport = |error: String| MachineError::RemoteSound(error);
+        loop {
+            let progress = self.advance_remote_sound_field()?;
+            owner
+                .receive(&self.take_remote_sound_messages())
+                .map_err(transport)?;
+            self.push_remote_sound_pcm(owner.interval(), &owner.take_pcm());
+            match progress {
+                FieldProgress::Done => return Ok(()),
+                FieldProgress::Yield => (),
+                FieldProgress::Hold => {
+                    let at = self.bus.remote_sound.time;
+                    let packet = owner.finish(at).map_err(transport)?;
+                    let pcm = owner.take_pcm();
+                    self.restore_remote_sound(&pcm, &packet)
+                        .map_err(transport)?;
+                }
+            }
+        }
+    }
+}

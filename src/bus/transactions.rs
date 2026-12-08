@@ -886,6 +886,19 @@ impl Bus {
                 .nmi_cleared,
         )
     }
+    /// Post the active beat's sound DRAM request. Sound's memory interface
+    /// serves it, so a remote owner returns Sound to Main first.
+    fn request_sound_ram(&mut self) {
+        let request = self.sound_ram_request();
+        #[cfg(any(test, feature = "sound-worker"))]
+        if self.remote_sound.remote {
+            if request.is_none() {
+                return;
+            }
+            self.settle_remote_sound();
+        }
+        self.sound.main_ram_request(request);
+    }
     // ST-077 §3.1/§3.2: a buffered main-interface request precedes SCPU
     // memory access. Device/DMA/refresh ownership can still delay this beat.
     pub(super) fn sound_ram_request(&self) -> Option<crate::sound::memory::Request> {
@@ -2026,7 +2039,7 @@ impl Bus {
     pub(crate) fn grant_bus_transaction(&mut self) -> bool {
         // Drop canceled DRAM work before allocating a replacement bus beat.
         // A retained manual-reset drain is still active and keeps its grant.
-        self.sound.main_ram_request(self.sound_ram_request());
+        self.request_sound_ram();
         #[cfg(any(test, feature = "sound-worker"))]
         self.observe_sound_rendezvous();
         if self.transactions.active.is_some()
@@ -2074,7 +2087,7 @@ impl Bus {
             self.sound_rendezvous.next_id += 1;
             self.sound_rendezvous.active_id = self.sound_rendezvous.next_id;
         }
-        self.sound.main_ram_request(self.sound_ram_request());
+        self.request_sound_ram();
         #[cfg(any(test, feature = "sound-worker"))]
         self.observe_sound_rendezvous();
         settled

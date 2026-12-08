@@ -10,6 +10,7 @@ pub mod cpu;
 pub mod devices;
 pub mod disc;
 mod fast;
+pub use fast::FieldProgress;
 mod hle;
 #[cfg(test)]
 mod load_scheduler_tests;
@@ -683,6 +684,8 @@ pub enum MachineError {
     Disc(disc::DiscError),
     Video(String),
     Scu(scu::ScuError),
+    /// The relaxed remote Sound transport failed.
+    RemoteSound(String),
 }
 
 impl fmt::Display for MachineError {
@@ -694,6 +697,7 @@ impl fmt::Display for MachineError {
             Self::Disc(error) => error.fmt(f),
             Self::Video(error) => f.write_str(error),
             Self::Scu(error) => error.fmt(f),
+            Self::RemoteSound(error) => write!(f, "Remote Sound: {error}"),
             Self::StepLimit(n) => write!(f, "Run count {n} is outside 1..={MAX_RUN_STEPS}"),
         }
     }
@@ -1166,6 +1170,7 @@ impl Machine {
                 .advance_frame_fast(target)
                 .inspect_err(|error| self.fault = Some(error.clone()));
         }
+        self.enter_exact();
         self.advance_frame_bounded::<FIELD_BOUNDARY, false>(self.frames() + 1, 0)
             .map(|_| ())
     }
@@ -1346,6 +1351,7 @@ impl Machine {
         if let Some(error) = &self.fault {
             return Err(error.clone());
         }
+        self.enter_exact();
         let result = self.step_inner();
         if let Err(error) = &result {
             self.fault = Some(error.clone());
@@ -1995,8 +2001,8 @@ impl Machine {
                 self.cached_issue[1] = None;
                 self.cpu_reset_vectors[1] = None;
             }
-            Some(0x06) => self.bus.sound.set_enabled(true)?,
-            Some(0x07) => self.bus.sound.set_enabled(false)?,
+            Some(0x06) => self.bus.set_sound_enabled(true)?,
+            Some(0x07) => self.bus.set_sound_enabled(false)?,
             Some(0x08) => self.bus.cd.set_enabled(true),
             Some(0x09) => self.bus.cd.set_enabled(false),
             Some(0x0D) => {

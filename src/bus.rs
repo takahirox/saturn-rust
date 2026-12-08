@@ -21,6 +21,10 @@ mod fast_tests;
 mod hdtv_tests;
 mod loop_probe;
 #[cfg(any(test, feature = "sound-worker"))]
+mod remote_sound;
+#[cfg(any(test, feature = "sound-worker"))]
+pub use remote_sound::RemoteSoundStats;
+#[cfg(any(test, feature = "sound-worker"))]
 mod sound_rendezvous;
 #[cfg(any(test, feature = "video-worker"))]
 pub mod video_queue;
@@ -204,6 +208,11 @@ pub trait Memory {
     fn relaxed_memory(&self, _address: u32, _write: bool) -> bool {
         false
     }
+    /// Relaxed playback: this device operand must wait for state another
+    /// owner holds. The instruction declines and the board stops before it.
+    fn relaxed_hold(&self, _address: u32, _width: u32, _write: bool) -> bool {
+        false
+    }
     /// A `relaxed_memory` operand read, zero-extended, with no armed break
     /// comparison to observe it.
     fn relaxed_read(&self, address: u32, width: u32) -> Result<u32, BusError> {
@@ -382,6 +391,8 @@ pub trait Memory {
 pub struct Bus {
     #[cfg(any(test, feature = "sound-worker"))]
     pub(crate) sound_rendezvous: sound_rendezvous::Rendezvous,
+    #[cfg(any(test, feature = "sound-worker"))]
+    pub(crate) remote_sound: remote_sound::RemoteSound,
     loop_probe: Option<Box<loop_probe::LoopProbe>>,
     transactions: transactions::Transactions,
     inline: Option<transactions::InlineProgress>,
@@ -611,6 +622,8 @@ impl Default for Bus {
         Self {
             #[cfg(any(test, feature = "sound-worker"))]
             sound_rendezvous: sound_rendezvous::Rendezvous::production(),
+            #[cfg(any(test, feature = "sound-worker"))]
+            remote_sound: remote_sound::RemoteSound::default(),
             loop_probe: Some(Box::new(loop_probe::LoopProbe::automatic())),
             transactions: transactions::Transactions::default(),
             inline: None,
@@ -1105,7 +1118,7 @@ impl Bus {
     pub(crate) fn can_wake_master(&self) -> bool {
         self.slave_enabled
             || self.vdp1.busy()
-            || self.sound.enabled
+            || self.sound_enabled_view()
             || self.cd.active()
             || self.smpc.busy()
             || self.onchip[0].can_request_interrupt()
@@ -1318,6 +1331,9 @@ impl Bus {
         clocks: u32,
         sound_advanced: bool,
     ) -> Result<Option<u8>, ScuError> {
+        // The exact scheduler runs Sound locally.
+        #[cfg(any(test, feature = "sound-worker"))]
+        self.settle_remote_sound();
         #[cfg(test)]
         assert!(
             self.sound_rendezvous.pending.is_empty(),
@@ -1536,9 +1552,15 @@ impl Bus {
         if self.cd.interrupt() {
             self.scu.signal(16);
         }
-        self.sound.advance_fast(clocks, Some(&mut self.cd))?;
-        if self.sound.main_interrupt() {
-            self.scu.signal(6);
+        #[cfg(any(test, feature = "sound-worker"))]
+        let remote = self.advance_remote_sound(clocks);
+        #[cfg(not(any(test, feature = "sound-worker")))]
+        let remote = false;
+        if !remote {
+            self.sound.advance_fast(clocks, Some(&mut self.cd))?;
+            if self.sound.main_interrupt() {
+                self.scu.signal(6);
+            }
         }
         let command = self.smpc.advance_clocks(clocks);
         if self.smpc.take_irq() {
@@ -1697,7 +1719,27 @@ impl Bus {
 
     /// SMPC §§2.3.9–10: PLL change resets the listed LSIs, not work RAM,
     /// the master architectural state, CD block or battery-backed storage.
+    fn sound_enabled_view(&self) -> bool {
+        #[cfg(any(test, feature = "sound-worker"))]
+        {
+            self.sound_enabled()
+        }
+        #[cfg(not(any(test, feature = "sound-worker")))]
+        {
+            self.sound.enabled
+        }
+    }
+    /// SMPC SNDON/SNDOFF completion.
+    pub(crate) fn set_sound_enabled(&mut self, enabled: bool) -> Result<(), BusError> {
+        #[cfg(any(test, feature = "sound-worker"))]
+        if self.remote_sound_enable(enabled) {
+            return Ok(());
+        }
+        self.sound.set_enabled(enabled)
+    }
     fn change_system_clock(&mut self, fast: bool) {
+        #[cfg(any(test, feature = "sound-worker"))]
+        self.settle_remote_sound();
         self.display_deadline = 0;
         self.system_clock.select(fast);
         self.raster.select_clock(fast);
@@ -1971,6 +2013,13 @@ impl Bus {
     /// Reset volatile hardware while retaining battery-backed bytes, including
     /// when a subsequent boot image is rejected.
     pub(crate) fn reset_volatile(&mut self) {
+        #[cfg(any(test, feature = "sound-worker"))]
+        let remote_sound = {
+            self.settle_remote_sound();
+            // Sound restarts at time zero.
+            self.remote_sound.last_read.set(0);
+            std::mem::take(&mut self.remote_sound)
+        };
         let pal = self.raster.pal;
         #[cfg(any(test, feature = "video-worker"))]
         self.settle_video_front();
@@ -1983,6 +2032,8 @@ impl Bus {
         let mut cartridge = cartridge;
         cartridge.power_cycle();
         *self = Self {
+            #[cfg(any(test, feature = "sound-worker"))]
+            remote_sound,
             #[cfg(any(test, feature = "video-worker"))]
             video_domain,
             backup,
@@ -2004,6 +2055,15 @@ impl Bus {
     pub(crate) fn system_reset(&mut self) {
         #[cfg(any(test, feature = "sound-worker"))]
         let sound_rendezvous = std::mem::take(&mut self.sound_rendezvous);
+        // The owner discards a remote interval; the next handoff continues
+        // the same transfer generations.
+        #[cfg(any(test, feature = "sound-worker"))]
+        let remote_sound = {
+            self.settle_remote_sound();
+            // Sound restarts at time zero.
+            self.remote_sound.last_read.set(0);
+            std::mem::take(&mut self.remote_sound)
+        };
         let bios = self.bios.take();
         let media = self.cd.media().cloned();
         let cover_open = self.cd.cover_open();
@@ -2019,6 +2079,8 @@ impl Bus {
         *self = Self {
             #[cfg(any(test, feature = "sound-worker"))]
             sound_rendezvous,
+            #[cfg(any(test, feature = "sound-worker"))]
+            remote_sound,
             #[cfg(any(test, feature = "video-worker"))]
             video_domain,
             bios,
@@ -2236,13 +2298,14 @@ impl Bus {
             }
             return Ok(bytes);
         }
-        if (SOUND_RAM..SCSP).contains(&address) {
-            let offset = (address - SOUND_RAM) as usize;
-            let mut bytes = [0; N];
-            for (i, byte) in bytes.iter_mut().enumerate() {
-                *byte = self.sound.read_ram8(offset + i);
+        if (SOUND_RAM..SCSP + 0x1000).contains(&address) {
+            #[cfg(any(test, feature = "sound-worker"))]
+            if self.remote_sound.remote {
+                return self.remote_sound_read::<N>(address);
             }
-            return Ok(bytes);
+            #[cfg(any(test, feature = "sound-worker"))]
+            self.remote_sound.last_read.set(self.sound.time);
+            return self.sound.main_read::<N>(address);
         }
         for (base, memory) in [
             (vdp1::VRAM, self.vdp1.vram.as_slice()),
@@ -2272,25 +2335,6 @@ impl Bus {
             let mut bytes = [0; N];
             for (i, pair) in bytes.as_chunks_mut::<2>().0.iter_mut().enumerate() {
                 pair.copy_from_slice(&self.vdp1.read16(address + i as u32 * 2)?.to_be_bytes());
-            }
-            return Ok(bytes);
-        }
-        if (SCSP..SCSP + 0x1000).contains(&address) {
-            let mut bytes = [0; N];
-            if N == 1 {
-                let result = self.sound.scsp.read8(address - SCSP).map(u32::from);
-                #[cfg(any(test, feature = "kernel-experiment"))]
-                self.sound
-                    .record_domain_scsp(false, address - SCSP, 1, &result);
-                bytes[0] = result? as u8;
-            } else {
-                for (i, pair) in bytes.as_chunks_mut::<2>().0.iter_mut().enumerate() {
-                    let offset = address - SCSP + i as u32 * 2;
-                    let result = self.sound.scsp.read16(offset).map(u32::from);
-                    #[cfg(any(test, feature = "kernel-experiment"))]
-                    self.sound.record_domain_scsp(false, offset, 2, &result);
-                    pair.copy_from_slice(&(result? as u16).to_be_bytes());
-                }
             }
             return Ok(bytes);
         }
@@ -2435,12 +2479,12 @@ impl Bus {
             }
             return Ok(());
         }
-        if (SOUND_RAM..SCSP).contains(&address) {
-            let offset = (address - SOUND_RAM) as usize;
-            for (i, byte) in bytes.into_iter().enumerate() {
-                self.sound.write_ram8(offset + i, byte);
+        if (SOUND_RAM..SCSP + 0x1000).contains(&address) {
+            #[cfg(any(test, feature = "sound-worker"))]
+            if self.remote_sound_write(address, &bytes) {
+                return Ok(());
             }
-            return Ok(());
+            return self.sound.main_write(address, &bytes);
         }
         if (vdp1::VRAM..vdp1::VRAM + vdp1::VRAM_SIZE as u32).contains(&address) {
             let offset = (address - vdp1::VRAM) as usize;
@@ -2481,39 +2525,6 @@ impl Bus {
                 if target == vdp1::REGISTERS {
                     self.record_video_command(video_queue::Command::FrontMode(value));
                 }
-            }
-            return Ok(());
-        }
-        if (SCSP..SCSP + 0x1000).contains(&address) {
-            if N == 1 {
-                let result = self.sound.scsp.write8(address - SCSP, bytes[0]);
-                #[cfg(any(test, feature = "kernel-experiment"))]
-                self.sound.record_domain_scsp(
-                    true,
-                    address - SCSP,
-                    1,
-                    &result
-                        .as_ref()
-                        .map(|()| u32::from(bytes[0]))
-                        .map_err(Clone::clone),
-                );
-                return result;
-            }
-            for (i, pair) in bytes.as_chunks::<2>().0.iter().enumerate() {
-                let offset = address - SCSP + i as u32 * 2;
-                let value = u16::from_be_bytes(*pair);
-                let result = self.sound.scsp.write16(offset, value);
-                #[cfg(any(test, feature = "kernel-experiment"))]
-                self.sound.record_domain_scsp(
-                    true,
-                    offset,
-                    2,
-                    &result
-                        .as_ref()
-                        .map(|()| u32::from(value))
-                        .map_err(Clone::clone),
-                );
-                result?;
             }
             return Ok(());
         }
@@ -3113,6 +3124,17 @@ impl Memory for CpuBus<'_> {
     }
     fn relaxed_issue(&self) {
         self.bus.onchip[self.processor as usize].count_cached_instructions(1);
+    }
+    fn relaxed_hold(&self, address: u32, width: u32, write: bool) -> bool {
+        #[cfg(any(test, feature = "sound-worker"))]
+        {
+            self.bus.remote_sound_hold(address, width, write)
+        }
+        #[cfg(not(any(test, feature = "sound-worker")))]
+        {
+            let _ = (address, width, write);
+            false
+        }
     }
     fn relaxed_memory(&self, address: u32, write: bool) -> bool {
         if address >= 0x4000_0000 {

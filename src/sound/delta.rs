@@ -70,6 +70,11 @@ impl Delta {
         self.generation = next;
         Ok(out)
     }
+    /// Discard RAM changes since the last transfer: the peer did not
+    /// receive them and will send its own state relative to this mirror.
+    pub fn revert(&self, sound: &mut Sound) {
+        sound.ram.copy_from_slice(&self.ram);
+    }
     /// Parse and validate the entire packet and expected time before mutation.
     pub fn import(
         &mut self,
