@@ -888,6 +888,12 @@ impl Vdp1 {
             );
         self.clocks_to_command_event().min(display_write)
     }
+    /// Relaxed playback composes whole lines at raster events and reads the
+    /// front at those events and at bus writes, so only command events are
+    /// visible to other devices.
+    pub(crate) fn clocks_to_relaxed_event(&self) -> u32 {
+        self.clocks_to_command_event()
+    }
     fn clocks_to_command_event(&self) -> u32 {
         if !self.running {
             return u32::MAX;

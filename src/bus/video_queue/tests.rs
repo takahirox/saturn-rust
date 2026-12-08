@@ -799,7 +799,7 @@ fn deferred_front_changes_reach_the_renderer_at_every_raster_event_and_bus_write
                 false
             }
             4..=6 => {
-                let delta = (1 + next() % 300).min(lazy.fast_device_deadline());
+                let delta = (1 + next() % 300).min(lazy.fast_device_deadline(false));
                 let event = lazy.raster.clocks_to_event() <= delta;
                 for bus in [&mut lazy, &mut eager] {
                     bus.fast_devices(delta).unwrap();

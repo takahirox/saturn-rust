@@ -1995,6 +1995,31 @@ impl Bus {
             }
         }
     }
+    /// Relaxed playback: no bus beat is active or can be granted, and no
+    /// on-chip peripheral phase is in flight. Only a device event or a CPU
+    /// can change this, so devices may then lag over VDP1 front changes.
+    pub(crate) fn fast_bus_quiet(&self) -> bool {
+        self.transactions.active.is_none()
+            && self.transactions.internal.iter().all(Option::is_none)
+            && !self.transactions.dmac_yield
+            && self.transactions.cpu_group.is_none()
+            && self.transactions.reset_owner.is_none()
+            && self
+                .transactions
+                .reset_drains
+                .iter()
+                .all(VecDeque::is_empty)
+            && self.transactions.writes.iter().all(Option::is_none)
+            && !self.onchip[0].refresh_pending()
+            && !self.scu.dma_pending()
+            && [Processor::Master, Processor::Slave].into_iter().all(|p| {
+                let journal = self.transactions.journals[p as usize].borrow();
+                journal.pending_write.is_none()
+                    && journal.waiting.is_none()
+                    && journal.vector_waiting.is_none()
+                    && self.dmac_quiescent(p)
+            })
+    }
     /// True if the allocation is settled until another operation or clock
     /// and no live IRQ input changed. With the external bus already owned, a
     /// local CPU grant can settle the allocator without changing an IRQ.

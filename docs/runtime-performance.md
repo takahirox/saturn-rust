@@ -7019,3 +7019,47 @@ change.
 Machi does not draw into its displayed buffer, so its times are unchanged.
 Renderer images, audio and instruction hashes match main from cold start to
 field 11,000 of Chaos Seed and 4,500 of Machi.
+
+### Catch-ups across quiet front changes
+
+After the marked front changes, the Chaos Seed dialogue still made about
+64,000 device catch-ups per field, against about 6,000 in Machi. Each VBlank
+erase of the displayed buffer, and each pixel committed to it, was a device
+event. The exact scheduler needs these edges: its slot-driven VDP2 can read
+the front mid-line for rotation sprite windows. Relaxed playback composes
+whole lines and reads the front only at raster events and bus writes.
+
+While the bus is quiet, relaxed catch-ups no longer stop at VDP1 front
+changes. Quiet means no beat is active or can be granted, and no on-chip
+peripheral phase is in flight. Only a device event or a CPU can end that, and
+both happen where every device has caught up. The span therefore contains no
+beat that could read or write a lagging device, and no VDP1 port charge.
+VDP1 and the other devices advance over it in one step, with the same result
+as several. When a beat is pending, catch-ups use every VDP1 deadline as
+before. If the bus is ever busy inside a merged span, the board first catches
+up at each skipped front change, which reproduces the per-change sequence.
+
+A deadline read at a catch-up stays in force until the next catch-up, even
+when a beat completing just afterwards changes a device, for example by
+starting VDP1. A span is therefore merged only from a point where no beat has
+completed since the deadlines were read: the start of a slice, or a catch-up
+made while the bus was quiet. An independent review found that the first
+version also merged after a busy catch-up, which moved sprite-draw end when a
+DMA beat wrote PTMR at that point. A second board test reproduces that case
+with an SH-2 DMAC and with SCU DMA.
+
+| Chaos Seed dialogue | Main | Merged catch-ups |
+| --- | ---: | ---: |
+| Native board | 7.6 ms/field | 5.6 ms/field |
+| `--throttle 2.7` player | 41.7 fields/s | 42.7 fields/s |
+
+Renderer images, audio and instruction hashes match main from cold start to
+field 11,000 of Chaos Seed and 4,500 of Machi. A board test erases the
+displayed buffer in every VBlank while SH-2 DMAC blocks write VDP1 VRAM or the
+drawing framebuffer. It compares VDP1, the clocks and the DMAC with a board
+running the previous loop. It fails if catch-ups also skip front changes
+while beats run.
+
+The player gains little because the video Worker is now saturated: at
+`--throttle 2.7`, a profile of the dialogue shows the video Worker busy 100%
+of the time and the playback Worker idle 33%.
