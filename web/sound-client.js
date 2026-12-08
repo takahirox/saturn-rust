@@ -7,6 +7,9 @@ export const SOUND_TRANSPORT_METHODS = new Set([
   "remote_sound_projection_range", "accept_remote_sound_projection", "extend_remote_sound_projection",
   "remote_sound_projection_time", "advance_sound_projection_field", "advance_sound_rendezvous_field",
   "sound_rendezvous_boundary", "acknowledge_sound_rendezvous", "reset_sound_transport", "abort_sound_transport",
+  "set_remote_sound", "configure_remote_sound", "advance_remote_sound_field", "take_remote_sound_messages",
+  "remote_sound_time", "remote_sound_interval", "push_remote_sound_pcm", "restore_remote_sound",
+  "settle_remote_sound", "reset_remote_sound", "remote_sound_stats",
 ]);
 export class SoundClient {
   constructor(machine) {
@@ -18,6 +21,7 @@ export class SoundClient {
   }
   spawn() {
     this.disabled = false; this.failure = null; this.active = false;
+    this.remoteFailure = null; this.remoteWaiter = null;
     if (!this.machine.export_sound_delta) { this.disabled = true; this.ready = Promise.resolve(); return; }
     let worker;
     try { worker = this.worker = new Worker(new URL("./sound-worker.js", import.meta.url), { type: "module" }); }
@@ -27,6 +31,7 @@ export class SoundClient {
     worker.onmessage = ({ data }) => {
       if (this.worker !== worker) return;
       if (data.type === "ready") { this.readyResolve(); return; }
+      if (data.type?.startsWith("remote-")) { this.remoteMessage(data); return; }
       if (data.type === "reset" && this.resetResolve && data.job === this.serial && !this.active) {
         const resolve = this.resetResolve;
         this.resetResolve = null; this.resetReject = null; resolve(); return;
@@ -47,7 +52,72 @@ export class SoundClient {
     };
     worker.onerror = event => { if (this.worker === worker) this.fail(new TransportError(event.message)); };
   }
+  // Relaxed playback: Sound follows Main on the Worker (src/sound/remote.rs).
+  // Main forwards ordered records without waiting and stops only before a
+  // CPU read of Sound, which waits for the Worker's canonical state.
+  remoteMessage(data) {
+    const m = this.machine;
+    if (data.type === "remote-pcm") {
+      if (!this.remoteFailure) m.push_remote_sound_pcm(data.interval, data.pcm);
+    } else if (data.type === "remote-state" && this.remoteWaiter?.job === data.job) {
+      const waiter = this.remoteWaiter;
+      this.remoteWaiter = null; waiter.resolve(data);
+    } else this.failRemote(new TransportError(data.message ?? "Unexpected remote Sound reply"));
+  }
+  failRemote(error) {
+    if (this.remoteFailure) return;
+    this.remoteFailure = error;
+    const waiter = this.remoteWaiter;
+    this.remoteWaiter = null; waiter?.reject(error);
+  }
+  remoteAvailable() {
+    return !this.disabled && !this.remoteFailure && Boolean(this.machine.advance_remote_sound_field);
+  }
+  postRemoteRecords() {
+    const records = this.machine.take_remote_sound_messages();
+    if (records.length && this.worker) this.worker.postMessage({ type: "remote-records", records }, [records.buffer]);
+  }
+  remoteFinish(at) {
+    if (this.remoteFailure) return Promise.reject(this.remoteFailure);
+    const job = ++this.remoteJob;
+    return new Promise((resolve, reject) => {
+      this.remoteWaiter = { job, resolve, reject };
+      this.worker.postMessage({ type: "remote-finish", job, at });
+    });
+  }
+  /// Take Sound back locally (pause, debugger operations, failure).
+  settle() {
+    const m = this.machine;
+    if (!this.remoteOn) return;
+    m.settle_remote_sound();
+    if (this.remoteFailure) { m.set_remote_sound(false); this.remoteOn = false; m.take_remote_sound_messages(); }
+    else this.postRemoteRecords();
+  }
+  async advanceRelaxedField() {
+    const m = this.machine;
+    if (!this.remoteOn) { m.set_remote_sound(true); this.remoteOn = true; this.remoteJob = 0; }
+    try {
+      for (;;) {
+        const progress = m.advance_remote_sound_field();
+        this.postRemoteRecords();
+        if (progress === 0) return;
+        if (progress === 2) {
+          const { pcm, packet } = await this.remoteFinish(m.remote_sound_time());
+          try { m.restore_remote_sound(pcm, packet); }
+          catch (error) { throw new TransportError(String(error?.message ?? error)); }
+        }
+      }
+    } catch (error) {
+      if (!(error instanceof TransportError)) throw error;
+      // Main retains Sound at the handoff and every record since: finish
+      // the field with Sound recomputed and kept locally.
+      this.failRemote(error);
+      this.settle();
+      while (m.advance_remote_sound_field() !== 0);
+    }
+  }
   fail(error) {
+    this.failRemote(error);
     this.disabled = true; this.failure = error;
     this.worker?.terminate(); this.worker = null;
     this.readyReject?.(error); this.finishReject?.(error); this.resetReject?.(error);
@@ -60,6 +130,15 @@ export class SoundClient {
     await this.ready;
     if (this.active || this.finishResolve || this.waiters.length) throw new TransportError("Reset requires canonical Sound ownership");
     this.machine.reset_sound_transport?.();
+    if (this.machine.reset_remote_sound) {
+      // Both sides restart their transfers, also after a remote failure.
+      this.machine.reset_remote_sound();
+      this.machine.take_remote_sound_messages();
+      if (!this.disabled && this.worker) {
+        this.worker.postMessage({ type: "remote-reset" });
+        this.remoteFailure = null;
+      }
+    }
     if (this.disabled || !this.worker) {
       this.close(); this.spawn(); await this.ready; return;
     }
@@ -99,7 +178,11 @@ export class SoundClient {
   async advanceField() {
     await this.ready;
     const m = this.machine;
-    if (this.disabled || !m.sound_worker_field_eligible()) { m.advance_video_field(); return; }
+    if (!m.sound_worker_field_eligible() && this.remoteAvailable()) return this.advanceRelaxedField();
+    if (this.disabled || !m.sound_worker_field_eligible()) {
+      this.settle();
+      m.advance_video_field(); return;
+    }
     let remote = false, frontier = 0n, end = 0n, done = false, nativeFailure = false;
     const canonicalize = async () => {
       const state = await this.finish(m.remote_sound_projection_time());

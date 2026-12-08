@@ -104,6 +104,9 @@ impl Cpu {
             if bus.relaxed_memory(address, write) {
                 return Some(false);
             }
+            if bus.relaxed_hold(address, width, write) {
+                return None;
+            }
             let invalid = (address >= 0xFFFF_FF00 && width == 1)
                 || ((0xFFFF_FE00..0xFFFF_FF00).contains(&address) && width == 4)
                 || (pc_relative && matches!(address >> 29, 2 | 3 | 7))

@@ -244,6 +244,8 @@ function snapshot() {
 async function stop() {
   playing = false;
   await run;
+  // Paused operations observe canonical Sound on this Machine.
+  sound?.settle();
   try { await drain(); }
   catch (error) {
     if (error !== video.error) throw error;

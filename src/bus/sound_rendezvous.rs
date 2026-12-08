@@ -214,7 +214,7 @@ impl crate::Machine {
     /// Prefer the existing whole-field path for disabled sound CPUs and HLE.
     /// This is a cost policy; synthesis still runs accurately on that path.
     pub fn sound_worker_field_eligible(&self) -> bool {
-        // Relaxed playback runs Sound locally with the board.
+        // Relaxed playback hands Sound to its own owner (sound/remote.rs).
         self.mode == Some(crate::BootMode::ExternalBios)
             && self.bus.sound.enabled
             && !self.fast_ready()
@@ -433,6 +433,7 @@ impl crate::Machine {
     /// Finish one exact field, yielding at newly admitted shared sound work.
     /// Explicit acknowledgement is required before continuing a yielded field.
     pub fn advance_sound_rendezvous_field(&mut self) -> Result<bool, crate::MachineError> {
+        self.enter_exact();
         let next = self.frames() + 1;
         let target = *self.bus.sound_rendezvous.target.get_or_insert(next);
         self.bus.sound_rendezvous.enabled = true;

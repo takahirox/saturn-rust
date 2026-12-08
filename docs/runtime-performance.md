@@ -7116,3 +7116,64 @@ Replacing the per-dot position and shading divisions with incremental
 quotient/remainder stepping was also tried. It was exact, but the larger
 raster-line state made drawing slower (6.6 to 7.2 ms/field) and it was not
 kept.
+
+### Sound on its own Worker
+
+Sound (the 68000 and SCSP) takes a fifth to a third of board time in every
+measured scene. Relaxed playback now hands it to a separate owner on the
+existing sound Worker (`src/sound/remote.rs`, `src/bus/remote_sound.rs`), so the
+board Worker and the Sound Worker run on different cores. No shared memory is
+needed: the two Workers exchange ordinary messages, so the site needs no
+cross-origin isolation headers or service worker.
+
+Relaxed playback advances Sound once per 128-clock board slice, and the main
+bus only writes to it between those advances. After a quiet interval without
+main reads (16,384 Sound clocks), Main sends the owner Sound's state, as the
+4 KiB RAM pages that changed since the last transfer, and stops advancing its
+own copy. It then records every main-bus write to sound RAM or the SCSP, and
+every SMPC sound enable, with the Sound time at which it would have applied
+it. The owner advances the same slices to each record's time and applies it,
+and follows frontier records the field sends about every 32,768 clocks. Its
+PCM comes back in order, tagged with the handoff it belongs to.
+
+Reads need current Sound. A direct-tier CPU read of sound RAM or the SCSP, or
+a write that could enable a Main interrupt (MCIEB), declines before any
+effect and the field returns to the host. The host asks the owner for
+canonical state at that time and resumes the field. The resume keeps each
+CPU's issue time and the relaxed bus state, as if the field had not stopped.
+Every other case recomputes the interval locally from Main's retained copy and
+the records: a read by DMA, an exception frame or the ordinary step, a DMA beat
+to sound DRAM (served by Sound's memory interface), CD-DA becoming audible,
+system resets and the exact scheduler. The owner then discards that interval.
+A handoff requires MCIEB to be zero, so no Main interrupt can come from Sound
+while it is remote. A 68000 that enabled one itself would deliver it late,
+when Main next needs Sound.
+
+On Machi, the master reads sound RAM about once per field, so a field has about
+one return and twelve frontier messages. Native board time without the
+owner's share:
+
+| Scene | Local Sound (ms/field) | Remote Sound (ms/field) | Owner (ms/field) |
+| --- | ---: | ---: | ---: |
+| BIOS logo | 9.42 | 8.33 | 1.46 |
+| Chunsoft logo | 7.43 | 6.38 | 1.07 |
+| Title | 8.08 | 6.35 | 1.74 |
+| Opening movie | 7.51 | 5.68 | 1.84 |
+| Character select | 6.37 | 4.58 | 1.82 |
+
+The player at `--throttle 2.7` (fields/s, no audio underflow in any window):
+
+| Scene | Before | After |
+| --- | ---: | ---: |
+| Machi BIOS logo | ~32 | 37.2 |
+| Machi Chunsoft logo | ~42 | 52.3 |
+| Machi title | 60 | 59.8 |
+| Machi opening movie | ~40 | 49.2 |
+| Machi character select | 48.5 | 59.8 |
+| Chaos Seed dialogue | 59.3 | 59.8 |
+
+With an in-process owner, renderer images, audio and instruction hashes match
+local Sound from cold start to field 11,000 of Chaos Seed and 4,500 of Machi,
+including the BIOS's DMA uploads to sound RAM. `src/fast/remote_sound_tests.rs`
+compares every field of an original SH-2/68000 program that shares sound RAM
+and plays PCM, and of the mixed hardware guest's CD-DA track.

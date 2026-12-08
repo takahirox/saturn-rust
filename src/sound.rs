@@ -11,6 +11,8 @@ mod envelope;
 pub(crate) mod forecast;
 pub(crate) mod memory;
 mod pcm;
+#[cfg(any(test, feature = "sound-worker"))]
+pub mod remote;
 mod synthesis;
 mod transactions;
 use crate::bus::{BusError, Memory};
@@ -134,7 +136,7 @@ pub struct Scsp {
     frame_mix: [i64; 2],
     pub generated: u64,
     pub dropped: u64,
-    output: VecDeque<i16>,
+    pub(crate) output: VecDeque<i16>,
 }
 impl Default for Scsp {
     fn default() -> Self {
@@ -540,6 +542,20 @@ impl Scsp {
         }
         self.push_output(mix);
     }
+    /// Keep at most the buffered frames `push_output` keeps, dropping the oldest.
+    #[cfg(any(test, feature = "sound-worker"))]
+    pub(crate) fn trim_output(&mut self) {
+        while self.output.len() > BUFFER_FRAMES * 2 {
+            self.output.pop_front();
+            self.output.pop_front();
+            self.dropped += 1;
+        }
+    }
+    /// MCIEB: the Main interrupt sources that reach the SCU.
+    #[cfg(any(test, feature = "sound-worker"))]
+    pub(crate) fn main_interrupt_enables(&self) -> u16 {
+        self.common[21]
+    }
     fn push_output(&mut self, mix: [i64; 2]) {
         if self.output.len() >= BUFFER_FRAMES * 2 {
             self.output.pop_front();
@@ -594,7 +610,7 @@ pub struct Sound {
     pub ram: Vec<u8>,
     pub scsp: Scsp,
     pub enabled: bool,
-    time: u64,
+    pub(crate) time: u64,
     cpu_ticks: u64,
     cpu_origin: u64,
     next_cpu: u64,
@@ -751,6 +767,74 @@ impl Sound {
         self.scsp.main_interrupt()
     }
     /// Main CPU/SCU and sound CPU use the same SCSP DRAM controller.
+    /// A main-bus read of sound RAM or the SCSP, at the physical address.
+    pub(crate) fn main_read<const N: usize>(&self, address: u32) -> Result<[u8; N], BusError> {
+        let mut bytes = [0; N];
+        if (SOUND_RAM..SCSP).contains(&address) {
+            let offset = (address - SOUND_RAM) as usize;
+            for (i, byte) in bytes.iter_mut().enumerate() {
+                *byte = self.read_ram8(offset + i);
+            }
+            return Ok(bytes);
+        }
+        if N == 1 {
+            let result = self.scsp.read8(address - SCSP).map(u32::from);
+            #[cfg(any(test, feature = "kernel-experiment"))]
+            self.record_domain_scsp(false, address - SCSP, 1, &result);
+            bytes[0] = result? as u8;
+        } else {
+            for (i, pair) in bytes.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+                let offset = address - SCSP + i as u32 * 2;
+                let result = self.scsp.read16(offset).map(u32::from);
+                #[cfg(any(test, feature = "kernel-experiment"))]
+                self.record_domain_scsp(false, offset, 2, &result);
+                pair.copy_from_slice(&(result? as u16).to_be_bytes());
+            }
+        }
+        Ok(bytes)
+    }
+    /// A main-bus write to sound RAM or the SCSP, at the physical address.
+    pub(crate) fn main_write(&mut self, address: u32, bytes: &[u8]) -> Result<(), BusError> {
+        if (SOUND_RAM..SCSP).contains(&address) {
+            let offset = (address - SOUND_RAM) as usize;
+            for (i, byte) in bytes.iter().enumerate() {
+                self.write_ram8(offset + i, *byte);
+            }
+            return Ok(());
+        }
+        if bytes.len() == 1 {
+            let result = self.scsp.write8(address - SCSP, bytes[0]);
+            #[cfg(any(test, feature = "kernel-experiment"))]
+            self.record_domain_scsp(
+                true,
+                address - SCSP,
+                1,
+                &result
+                    .as_ref()
+                    .map(|()| u32::from(bytes[0]))
+                    .map_err(Clone::clone),
+            );
+            return result;
+        }
+        for (i, pair) in bytes.as_chunks::<2>().0.iter().enumerate() {
+            let offset = address - SCSP + i as u32 * 2;
+            let value = u16::from_be_bytes(*pair);
+            let result = self.scsp.write16(offset, value);
+            #[cfg(any(test, feature = "kernel-experiment"))]
+            self.record_domain_scsp(
+                true,
+                offset,
+                2,
+                &result
+                    .as_ref()
+                    .map(|()| u32::from(value))
+                    .map_err(Clone::clone),
+            );
+            result?;
+        }
+        Ok(())
+    }
+
     pub fn read_ram8(&self, address: usize) -> u8 {
         let value = self.scsp.ram_config().read8(&self.ram, address);
         #[cfg(any(test, feature = "kernel-experiment"))]
@@ -1146,7 +1230,7 @@ impl Sound {
         self.time = target;
         Ok(())
     }
-    fn fast_boundary(&self) -> bool {
+    pub(crate) fn fast_boundary(&self) -> bool {
         self.transactions.at_boundary()
             && self.first_cpu_request.is_none()
             && self.reset_output_start.is_none()
