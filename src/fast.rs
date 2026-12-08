@@ -47,9 +47,15 @@ pub(crate) struct Fast {
     time: [u64; 2],
     idle: [Option<LoopHead>; 2],
     /// One verified iteration of each CPU's idle loop (see `IdleSkip`).
-    idle_skip: [Option<IdleSkip>; 2],
-    /// The last direct-tier run touched a device or on-chip register.
-    run_device: bool,
+    /// Boxed: the relaxed scheduler's hot state stays compact.
+    idle_skip: [Option<Box<IdleSkip>>; 2],
+    /// The closing instruction of the last idle direct-tier run touched a
+    /// device or on-chip register.
+    idle_device: bool,
+    /// A loop head whose iteration was found unrepeatable twice in a row,
+    /// and the count so far: probing it again would only cost a CPU copy
+    /// per slice.
+    unrepeatable: [Option<(LoopHead, u8)>; 2],
     /// A CPU stopped within its slice for remote Sound: its pending
     /// interrupt check, as when it stopped.
     held_irq_check: [Option<bool>; 2],
@@ -134,6 +140,7 @@ impl Fast {
     pub(crate) fn reset(&mut self) {
         self.idle = [None; 2];
         self.idle_skip = [const { None }; 2];
+        self.unrepeatable = [None; 2];
         self.held_irq_check = [None; 2];
         self.resume = None;
     }
@@ -412,17 +419,25 @@ impl Machine {
 
     /// The CPU stands at its idle loop's head: record the state an iteration
     /// starts from.
+    #[inline(never)]
     fn idle_probe(&self, processor: Processor) -> Option<IdleProbe> {
         let i = processor as usize;
-        if !self.bus.relaxed_tier_allowed(processor) {
-            return None;
-        }
         let cpu = if processor == Processor::Slave {
             &self.slave
         } else {
             &self.cpu
         };
+        // Every slice reaches here: reject a CPU away from its idle head
+        // before copying any state.
+        if self.fast.idle[i].is_none_or(|head| head.pc != cpu.state().pc)
+            || !self.bus.relaxed_tier_allowed(processor)
+        {
+            return None;
+        }
         let head = LoopHead::capture(cpu, self.bus.fast_writes());
+        if self.fast.unrepeatable[i].is_some_and(|(at, failures)| at == head && failures >= 2) {
+            return None;
+        }
         (self.fast.idle[i] == Some(head)).then(|| IdleProbe {
             cpu: cpu.clone(),
             time: self.fast.time[i],
@@ -434,6 +449,7 @@ impl Machine {
     /// The direct tier retired one iteration from `probe` and stopped at the
     /// same head: keep it if repeating its counters reproduces the CPU
     /// exactly and it left the bus as it found it.
+    #[inline(never)]
     fn learn_idle(&mut self, processor: Processor, probe: IdleProbe) {
         let i = processor as usize;
         let cpu = if processor == Processor::Slave {
@@ -448,17 +464,28 @@ impl Machine {
         // Only the closing instruction of a run can touch a device (the run
         // stops after one): such an iteration is not repeatable.
         let repeatable = instructions != 0
-            && !self.fast.run_device
+            && !self.fast.idle_device
             && predicted == *cpu
             && self.fast.idle[i] == Some(probe.head)
             && self.bus.idle_probe(processor) == probe.bus;
-        self.fast.idle_skip[i] = repeatable.then(|| IdleSkip {
-            head: probe.head,
-            cpu: cpu.clone(),
-            bus: probe.bus,
-            instructions,
-            cpu_clocks,
-            issue: self.bus.fast_cpu_time(processor) - probe.time,
+        self.fast.unrepeatable[i] = if repeatable {
+            None
+        } else {
+            let failures = match self.fast.unrepeatable[i] {
+                Some((at, failures)) if at == probe.head => failures.saturating_add(1),
+                _ => 1,
+            };
+            Some((probe.head, failures))
+        };
+        self.fast.idle_skip[i] = repeatable.then(|| {
+            Box::new(IdleSkip {
+                head: probe.head,
+                cpu: cpu.clone(),
+                bus: probe.bus,
+                instructions,
+                cpu_clocks,
+                issue: self.bus.fast_cpu_time(processor) - probe.time,
+            })
         });
     }
 
@@ -466,6 +493,7 @@ impl Machine {
     /// executing it, if the CPU still stands at that loop's head and the
     /// iteration reaches its closing branch before `end`, as the direct tier
     /// would retire it; the CPU then idles to `end`.
+    #[inline(never)]
     fn repeat_idle(&mut self, processor: Processor, end: u64) -> bool {
         let i = processor as usize;
         let Some(skip) = self.fast.idle_skip[i].as_mut() else {
@@ -531,7 +559,6 @@ impl Machine {
         let time = &mut self.fast.time[i];
         let mut retired = 0;
         let mut outcome = Relaxed::Retired;
-        let mut touched = false;
         loop {
             bus.set_fast_time(*time);
             let pc = cpu.state().pc;
@@ -544,11 +571,13 @@ impl Machine {
                 }
             };
             retired += 1;
-            touched |= device;
             let next = cpu.state().pc;
             if next < pc && pc - next <= LOOP_SPAN {
                 let head = LoopHead::capture(cpu, bus.fast_writes());
                 if self.fast.idle[i] == Some(head) {
+                    // A device access stops the run after it, so only this
+                    // closing instruction of an idle run can have made one.
+                    self.fast.idle_device = device;
                     // As the ordinary step: the idle branch's bus clocks are
                     // charged to the next instruction.
                     outcome = Relaxed::Idle;
@@ -574,7 +603,6 @@ impl Machine {
         if matches!(outcome, Relaxed::Idle) {
             *time = end;
         }
-        self.fast.run_device = touched;
         outcome
     }
 

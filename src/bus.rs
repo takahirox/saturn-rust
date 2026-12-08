@@ -542,7 +542,8 @@ pub struct Bus {
     /// The relaxed scheduler is running a field. Debugger steps and fields
     /// that fall back to the exact scheduler keep its own accounting.
     fast_running: bool,
-    /// External accesses each CPU has issued, for relaxed idle loops.
+    /// Cache-missing or cache-through direct-tier fetches and reads each CPU
+    /// has issued, for relaxed idle loops.
     pub(crate) cpu_external_accesses: [Cell<u64>; 2],
     /// Relaxed playback: main clock at which each CPU issued its current
     /// instruction, and at which its posted external write finishes.
@@ -2720,6 +2721,12 @@ impl CpuBus<'_> {
     pub(crate) fn fast_writes(&self) -> u64 {
         self.bus.fast_writes.get()
     }
+    /// A direct-tier fetch or read that missed the cache or bypassed it.
+    /// Stores are counted as writes; device accesses stop the tier.
+    fn note_external_access(&self) {
+        let accesses = &self.bus.cpu_external_accesses[self.processor as usize];
+        accesses.set(accesses.get().wrapping_add(1));
+    }
     /// Relaxed playback treats a polling loop as idle only if it wrote nothing.
     fn note_write(&self) {
         let writes = &self.bus.fast_writes;
@@ -2955,8 +2962,6 @@ impl CpuBus<'_> {
         last: bool,
         dmac: bool,
     ) {
-        let accesses = &self.bus.cpu_external_accesses[self.processor as usize];
-        accesses.set(accesses.get().wrapping_add(1));
         if (0xFFFF8000..0xFFFFC000).contains(&address) && write && width == 2 {
             let i = self.processor as usize;
             let states = self.bus.onchip[i]
@@ -3150,6 +3155,7 @@ impl Memory for CpuBus<'_> {
             return None;
         }
         let word = u16::from_be_bytes(self.bus.read::<2>(Bus::physical(pc)).ok()?);
+        self.note_external_access();
         Some((word, RelaxedFetch(RelaxedSource::Memory)))
     }
     fn relaxed_commit_fetch(&self, pc: u32, fetch: RelaxedFetch) -> Result<(), BusError> {
@@ -3196,6 +3202,7 @@ impl Memory for CpuBus<'_> {
                     return Ok(bytes.iter().fold(0, |v, b| v << 8 | u32::from(*b)));
                 }
             }
+            bus.note_external_access();
             let bytes = bus.read::<N>(address, false)?;
             Ok(bytes.iter().fold(0, |v, b| v << 8 | u32::from(*b)))
         }

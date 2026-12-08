@@ -7283,6 +7283,16 @@ past it.
 
 Native board time without the Sound owner's share falls by about 5% in
 Machi's select screen and story (3.15 to 2.97 and 3.11 to 2.94 ms/field).
+
+The checks stay off the per-instruction path: the direct tier records a
+device access only at the idle branch (any earlier one stops the run), the
+cache-miss counter is kept on the miss paths, a slice at a CPU away from its
+idle head rejects before copying any state, a head found unrepeatable twice
+is not probed again, and the record is boxed. A first version counted every
+external access and every instruction's device flag; it slowed Machi's
+opening scenes by 2–3%. With these changes the Chunsoft logo, title and
+movie measure the same as before the repeats, the BIOS logo 1.7% slower
+(5.95 to 6.05 ms/field), and the select screen and story 5% faster.
 Per-field video, audio and instruction hashes are unchanged over Machi's
 story route to field 12,000, its opening to field 4,500 and Chaos Seed to
 field 11,000. A test compares the mixed hardware guest with and without the
