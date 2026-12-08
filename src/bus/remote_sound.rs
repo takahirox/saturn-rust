@@ -237,16 +237,21 @@ impl Bus {
         let Some((mut sound, pcm)) = self.remote_sound.replayed.get_mut().take() else {
             return;
         };
-        let link = &mut self.remote_sound;
         let mut output = std::mem::take(&mut self.sound.scsp.output);
         // The owner already returned the start of this interval's output;
         // a read since the replay may have left more in the Sound.
-        output.extend(pcm.into_iter().skip(link.received));
+        output.extend(pcm.into_iter().skip(self.remote_sound.received));
         output.extend(sound.scsp.output.drain(..));
         // Local Sound would have been drained during the interval; keep all
         // of it for the host's next drains.
         sound.scsp.output = output;
         self.sound = sound;
+        self.end_local_interval();
+    }
+
+    /// Main recomputed the interval; the owner discards it.
+    fn end_local_interval(&mut self) {
+        let link = &mut self.remote_sound;
         link.outbox.push(remote::ABANDON);
         link.log.clear();
         link.remote = false;
@@ -261,11 +266,27 @@ impl Bus {
         if !self.remote_sound.remote {
             return;
         }
-        if self.remote_sound_owned() {
-            let replayed = self.replay_remote_sound();
-            *self.remote_sound.replayed.get_mut() = Some(replayed);
+        if !self.remote_sound_owned() {
+            self.commit_remote_sound();
+            return;
         }
-        self.commit_remote_sound();
+        // As `replay_remote_sound` and `commit_remote_sound`, in place: Main's
+        // copy is not needed once the interval is recomputed.
+        let mut output = std::mem::take(&mut self.sound.scsp.output);
+        let mut pcm = Vec::new();
+        for record in remote::records(&self.remote_sound.log) {
+            let record = record.expect("Main's own records parse");
+            self.sound
+                .replay(&record, &mut pcm)
+                .expect("Main's own records replay as they were issued");
+        }
+        self.sound
+            .advance_slices(self.remote_sound.time, &mut pcm)
+            .expect("remote Sound time follows Main's slices");
+        output.extend(pcm.into_iter().skip(self.remote_sound.received));
+        output.extend(self.sound.scsp.output.drain(..));
+        self.sound.scsp.output = output;
+        self.end_local_interval();
     }
 
     /// Sound's enable as Main's board sees it.
