@@ -7223,3 +7223,35 @@ Machi's select screen (fields 7,000–8,200).
 
 Caching each window's bounds per line while a region renders was slower
 (4.6 to 4.85 ms/field) and was not kept.
+
+### Relaxed beats to sound DRAM
+
+A real Pixel 7a showed the BIOS startup logo well below 60 fps. At
+`--throttle 2.7` the board Worker was 98% busy there and presented 36
+fields/s. During the logo the BIOS streams SCU DSP output into sound RAM by
+DMA. Each beat waited for the SCSP's DRAM allocator, so Main took Sound back
+from its owner several times per field (3.5 local recomputations per field)
+and ran Sound itself between the handoffs.
+
+Relaxed playback now completes main-bus beats to sound DRAM at their bus
+timing, without the allocator. Its directly issued CPU writes to sound RAM
+already did. A remote owner keeps Sound across the stream, and the beats reach
+it as recorded writes. The exact scheduler is unchanged; when relaxed
+playback starts while an exact beat's request is posted to Sound, it withdraws
+that request, so a later exact beat starts from an idle memory port. Native board time
+without the owner's share falls from 8.2 to 6.2 ms/field in the logo, with no
+local recomputation.
+
+This changes relaxed results, towards the exact scheduler. The old relaxed
+logo animation ran about 100 fields behind the exact scheduler, because the
+CPU waited while each DMA beat waited for the allocator. With this change,
+captured frames at fields 800–1,500 match the exact scheduler's, and the
+per-second audio levels of the first 50 seconds follow the exact scheduler's
+within a few percent (the old relaxed audio was several seconds off). Later
+checkpoints of Machi's story (fields 3,000–10,000), Shining Force III's
+chapter 1 town and Code R's first dialogue are pixel-identical to the
+previous relaxed results; Chaos Seed differs only by small timing shifts
+before its fields 10,000–11,000, which match.
+
+When Main must still recompute a remote interval, it now replays the records
+on its own copy instead of serializing and restoring a full copy first.
