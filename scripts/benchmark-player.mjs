@@ -221,7 +221,10 @@ try {
     const submissions = s.submissions.slice(before.submissions).sort((a,b)=>a-b);
     const p95 = samples => samples[Math.ceil(samples.length * .95) - 1];
     return { elapsed,fields:s.fields()-before.fields,draws:s.draws-before.draws,ticks:s.ticks-before.ticks,
-      p95:p95(gaps),p99:gaps[Math.ceil(gaps.length*.99)-1],submissionP95:p95(submissions),
+      p95:p95(gaps),p99:gaps[Math.ceil(gaps.length*.99)-1],max:gaps.at(-1),
+      // Presentation gaps a player sees as hitches: one or more missed vsyncs.
+      over20:gaps.filter(gap=>gap>20).length,over33:gaps.filter(gap=>gap>33.4).length,
+      submissionP95:p95(submissions),
       gpuDraws:s.gpuDraws-before.gpuDraws, uploads:s.uploads-before.uploads, uploadBytes:s.uploadBytes-before.uploadBytes,
       allocations:s.allocations-before.allocations, workerFrameBytes:s.frameBytes-before.frameBytes,
       audioBefore:audio,audioAfter:{...s.app.audio.stats},fps:(s.fields()-before.fields)*1000/elapsed,
