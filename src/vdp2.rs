@@ -498,6 +498,7 @@ impl Vdp2 {
     }
     /// ST-058 §§10.3/11.2/12.3: special flags are properties of the sampled
     /// character/bitmap. Dot codes use waveform low bits before palette offsets.
+    #[inline(always)]
     fn scroll_layer(&self, id: usize, format: u16, pixel: Pixel, flags: u16) -> Option<Layer> {
         let priority_register = if id == 4 { 0xFC } else { 0xF8 + id / 2 * 2 };
         let ratio_register = if id == 4 { 0x10C } else { 0x108 + id / 2 * 2 };
@@ -529,6 +530,7 @@ impl Vdp2 {
             palette: format < 3,
         })
     }
+    #[inline(always)]
     fn palette(&self, index: usize) -> [u8; 3] {
         let mode = self.word(0xE) >> 12 & 3;
         if mode == 2 {
@@ -559,6 +561,7 @@ impl Vdp2 {
     /// and a rotation parameter window selects parameter B there. Each area
     /// bit picks the inside (0) or outside (1) of its window; with no window
     /// enabled, the whole screen is disabled under OR and enabled under AND.
+    #[inline(always)]
     fn window(&self, control: u16, x: usize, y: usize, sprite: bool) -> bool {
         let and = control & 0x80 != 0;
         let mut result = and;
@@ -603,6 +606,7 @@ impl Vdp2 {
         }
         result
     }
+    #[inline(always)]
     fn character_control(&self, layer: usize) -> (u16, u16) {
         if layer < 2 {
             let ctl = self.word(0x28) >> (layer * 8);
@@ -616,6 +620,7 @@ impl Vdp2 {
     /// held X/zoom over the programmed line interval, and Y advancement only
     /// since the last table read. Vertical-cell entries are interleaved when both
     /// normal screens use them; mosaic takes precedence over cell scrolling.
+    #[inline(always)]
     fn normal_coordinates(&self, layer: usize, x: usize, y: usize) -> Option<(usize, usize)> {
         let scroll = 0x70 + layer * 0x10;
         let control = self.word(0x9A) >> (layer * 8) & 0x3F;
@@ -778,6 +783,7 @@ impl Vdp2 {
         };
         Some((base, (cy & 7) * 8 + (cx & 7), palette, special))
     }
+    #[inline(always)]
     fn background(&self, layer: usize, x: usize, y: usize, sprite_window: bool) -> Option<Layer> {
         if self.word(0x20) & 0x20 != 0
             || self.word(0x20) & (1 << layer) == 0
@@ -799,6 +805,7 @@ impl Vdp2 {
     }
     // Address generation is shared by acquisition and scanout. It does not
     // depend on windows, priority, palette contents or framebuffer requests.
+    #[inline(always)]
     fn normal_sample(
         &self,
         layer: usize,
@@ -872,6 +879,7 @@ impl Vdp2 {
     /// first dot performs the lookup, including its name reads; the others
     /// would re-read the same retained pattern-name words, which changes
     /// nothing, and reach the same character row.
+    #[inline(always)]
     fn memoized_tile(
         &self,
         layer: usize,
@@ -915,6 +923,7 @@ impl Vdp2 {
     /// ST-058 §4.5 p.60: the color decoder shares resources across layers.
     /// Raising NBG0/1's color depth disables the documented companion layer,
     /// regardless of its priority or whether that first layer is transparent.
+    #[inline(always)]
     fn normal_layer_available(&self, layer: usize) -> bool {
         let n0 = self.character_control(0).1;
         let n1 = self.character_control(1).1;
@@ -926,6 +935,7 @@ impl Vdp2 {
         }
     }
     #[allow(clippy::too_many_arguments)]
+    #[inline(always)]
     fn color(
         &self,
         layer: usize,
