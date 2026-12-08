@@ -725,6 +725,15 @@ impl M68k {
     /// the documented maximum time; per-cycle bus arbitration remains separate.
     /// Fatal double faults halt the core until reset; no host panic or silent NOP.
     pub fn step(&mut self, memory: &mut impl Memory) -> u32 {
+        self.step_with::<true>(memory)
+    }
+    /// `step` without the retired-state snapshot, which only the exact
+    /// Sound domain's transaction replay reads after its own step.
+    pub(crate) fn step_unrecorded(&mut self, memory: &mut impl Memory) -> u32 {
+        self.step_with::<false>(memory)
+    }
+    #[inline(always)]
+    fn step_with<const RECORD: bool>(&mut self, memory: &mut impl Memory) -> u32 {
         self.retired_state = None;
         if self.state.halted {
             return 4;
@@ -760,7 +769,9 @@ impl M68k {
                     return 0;
                 }
                 self.state.instructions += 1;
-                self.retired_state = Some(self.state.clone());
+                if RECORD {
+                    self.retired_state = Some(self.state.clone());
+                }
                 let exception_clocks = if trace {
                     34 + self.deliver_exception(memory, 9, self.state.pc, None, None)
                 } else {
