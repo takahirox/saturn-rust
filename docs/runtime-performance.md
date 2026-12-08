@@ -7177,3 +7177,36 @@ local Sound from cold start to field 11,000 of Chaos Seed and 4,500 of Machi,
 including the BIOS's DMA uploads to sound RAM. `src/fast/remote_sound_tests.rs`
 compares every field of an original SH-2/68000 program that shares sound RAM
 and plays PCM, and of the mixed hardware guest's CD-DA track.
+
+### VDP1 rows at one character dot per screen dot
+
+With Sound on its own Worker, VDP1 drawing became the largest part of the
+board on Machi's character-select screen (40% of the board Worker) and in the
+opening movie (23%). Each of the 218,000 dots per select field took about
+37 host cycles in the general per-dot loop. Every dot in both scenes comes
+from scaled-sprite commands drawn at one character dot per screen dot along
+horizontal rows, with end codes disabled, replace color mode and a 16-bit
+framebuffer. For such a row, `Vdp1::texel_row_span` draws dots with the
+per-dot loop's own bookkeeping: one clock per dot, the next character word
+read in the current word's overlap (or its partial phase left for the
+general loop), and the row's last dot left to the general loop. It replaces
+the per-dot interpolation, anti-alias test and general address and decode
+steps with increments.
+
+Native board time without the Sound owner's share falls from 4.73 to
+3.47 ms/field on the select screen and from 5.83 to 4.92 ms/field in the
+movie. At `--throttle 2.7`, the board Worker is busy 65% of the select screen's
+wall time instead of 86%. Renderer images, audio and instruction hashes match
+from cold start to field 11,000 of Chaos Seed, 4,500 of Machi and Machi's
+select screen (fields 7,000–8,200). A randomized test compares wide rows in
+each eligible character mode, with and without SPD and flips, against
+one-clock execution under random clock cuts and VRAM contention.
+
+Two cheaper changes measured no difference (±3%) and were not kept:
+computing Gouraud corrections only for Gouraud commands, with the previous
+dot's position cached for the anti-alias test, and compiling the per-dot loop
+separately per character mode for replace-mode commands.
+
+`scripts/benchmark-player.mjs` also reports, per window, the fraction of wall
+time each Worker spends in (throttled) Wasm calls, to show which thread limits
+a scene.

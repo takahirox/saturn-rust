@@ -57,12 +57,16 @@ for (const file of ["saturn_rust.js", "saturn_rust_bg.wasm", "saturn_rust_compat
     if (file !== "saturn_rust_compatible_bg.wasm" || error.code !== "ENOENT") throw error;
   }
 }
-if (throttle > 1) {
+{
   // Approximate a slower phone CPU inside the Workers: time every outermost
   // Wasm export call and busy-wait for (throttle - 1) times its duration.
   // Debt accumulates so coarse Worker timers stay unbiased on average.
+  // Each Worker also reports its busy time (Wasm calls plus the wait) so a
+  // window shows which thread limits playback.
   const prelude = `{
-    const factor = ${throttle - 1}; let depth = 0, debt = 0;
+    const factor = ${throttle - 1}; let depth = 0, debt = 0, busy = 0;
+    const channel = new BroadcastChannel("benchmark-busy");
+    setInterval(() => channel.postMessage({ worker: location.pathname, busy, at: performance.timeOrigin + performance.now() }), 200);
     const wrap = exports => Object.fromEntries(Object.entries(exports).map(([name, value]) =>
       [name, typeof value !== "function" ? value : function (...args) {
         if (depth++) try { return value.apply(this, args); } finally { depth--; }
@@ -70,6 +74,7 @@ if (throttle > 1) {
         try { return value.apply(this, args); } finally {
           depth--; debt += (performance.now() - started) * factor;
           if (debt >= 1) { const spin = performance.now(), until = spin + debt; while (performance.now() < until); debt -= performance.now() - spin; }
+          busy += performance.now() - started;
         }
       }]));
     const result = value => value instanceof WebAssembly.Instance ? { exports: wrap(value.exports) }
@@ -134,7 +139,8 @@ try {
     const ctx = document.getElementById("screen").getContext("2d"), draw = ctx.putImageData.bind(ctx);
     const state = window.playbackMeasurement = { app, fields:() => m.state?.frames ?? Number(m.frames()),
       draws:0, events:[], ticks:0, gaps:[], submissions:[], lastDraw:null,
-      gpuDraws:0, uploads:0, uploadBytes:0, allocations:0, frameBytes:0 };
+      gpuDraws:0, uploads:0, uploadBytes:0, allocations:0, frameBytes:0, busy:{} };
+    new BroadcastChannel("benchmark-busy").onmessage = ({ data }) => { state.busy[data.worker] = data; };
     const count = (prototype, name, callback) => {
       const original = prototype[name];
       prototype[name] = function (...args) {
@@ -196,7 +202,8 @@ try {
     const s = playbackMeasurement, audio = {...s.app.audio.stats};
     const before = {time:fixedFields === null ? performance.now() : s.lastDraw ?? performance.now(),
       fields:s.fields(),draws:s.draws,ticks:s.ticks,gaps:s.gaps.length,submissions:s.submissions.length,
-      gpuDraws:s.gpuDraws, uploads:s.uploads, uploadBytes:s.uploadBytes, allocations:s.allocations, frameBytes:s.frameBytes};
+      gpuDraws:s.gpuDraws, uploads:s.uploads, uploadBytes:s.uploadBytes, allocations:s.allocations, frameBytes:s.frameBytes,
+      busy:structuredClone(s.busy)};
     const end = await new Promise((resolve, reject) => {
       if (fixedFields === null) setTimeout(() => resolve(performance.now()), seconds * 1000);
       else {
@@ -217,7 +224,12 @@ try {
       p95:p95(gaps),p99:gaps[Math.ceil(gaps.length*.99)-1],submissionP95:p95(submissions),
       gpuDraws:s.gpuDraws-before.gpuDraws, uploads:s.uploads-before.uploads, uploadBytes:s.uploadBytes-before.uploadBytes,
       allocations:s.allocations-before.allocations, workerFrameBytes:s.frameBytes-before.frameBytes,
-      audioBefore:audio,audioAfter:{...s.app.audio.stats},fps:(s.fields()-before.fields)*1000/elapsed };
+      audioBefore:audio,audioAfter:{...s.app.audio.stats},fps:(s.fields()-before.fields)*1000/elapsed,
+      // Fraction of the window each Worker spent in (throttled) Wasm calls.
+      busy:Object.fromEntries(Object.entries(s.busy).map(([worker, after]) => {
+        const start = before.busy[worker];
+        return [worker, start ? (after.busy - start.busy) / (after.at - start.at) : null];
+      })) };
   }, { seconds, fixedFields }));
   await playback.click();
   await page.waitForFunction(() => document.getElementById("main").getAttribute("aria-busy") !== "true");

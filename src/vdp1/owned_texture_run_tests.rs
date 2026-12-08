@@ -212,3 +212,63 @@ fn endr_keeps_the_elapsed_prefix_before_its_last_clock() {
         assert!(v.drawing.is_none());
     }
 }
+
+#[test]
+fn texel_row_spans_match_one_clock_execution_on_wide_one_to_one_rows() {
+    // Horizontal rows at one character dot per screen dot, with end codes
+    // disabled: the per-row span path. Random cuts and VRAM contention leave
+    // every overlap phase at a character-word boundary.
+    let mut seed = 0x1234_5678u32;
+    let mut random = move |n: u32| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 8) % n
+    };
+    // Positions: whole rows, rows pre-clipped to start part-way, and rows cut
+    // by the 63x31 system clip; progressive and both interlaced fields.
+    let layouts = [
+        (2u16, 0x02u16),
+        (0xFFF6, 0x02),
+        (40, 0x02),
+        (2, 0x0A),
+        (40, 0x0E),
+    ];
+    for color in [0u16, 1, 2, 4] {
+        for extra in [0x80u16, 0xC0] {
+            for (flip, (x, fbcr)) in [0u16, 0x10]
+                .into_iter()
+                .flat_map(|f| layouts.map(|l| (f, l)))
+            {
+                let build = |runs| {
+                    let mut v = scene((color << 3) | extra, flip, runs);
+                    // 64x4 characters at (x, 2).
+                    command(&mut v, 32, &[(10, 0x0804), (12, x)]);
+                    v.write16(REGISTERS + 2, fbcr).unwrap();
+                    v
+                };
+                let (mut candidate, mut reference) = (build(true), build(false));
+                let mut completed = false;
+                for cut in 0..4000 {
+                    let clocks = 1 + random(9);
+                    let vram_busy = random(10) < 3;
+                    let actual = candidate
+                        .advance_with_bus(clocks, vram_busy, false)
+                        .unwrap();
+                    let mut expected = false;
+                    for _ in 0..clocks {
+                        expected |= reference.advance_with_bus(1, vram_busy, false).unwrap();
+                    }
+                    let context = format!(
+                        "color={color},extra={extra:X},flip={flip:X},x={x:X},fbcr={fbcr:X},cut={cut}"
+                    );
+                    assert_eq!(actual, expected, "{context}");
+                    assert_same(&candidate, &mut reference, &context);
+                    if !candidate.busy() {
+                        completed = true;
+                        break;
+                    }
+                }
+                assert!(completed, "the command must finish");
+            }
+        }
+    }
+}

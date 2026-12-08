@@ -1053,6 +1053,13 @@ impl Vdp1 {
         // computed it from the same drawing state.
         let mut next_address = None;
         while used < clocks && !draw.tables_pending() {
+            let spanned = self.texel_row_span(&mut draw, clocks - used, vram_busy);
+            if spanned != 0 {
+                // The span recomputed each character address itself.
+                next_address = None;
+                used += spanned;
+                continue;
+            }
             let address = next_address
                 .take()
                 .unwrap_or_else(|| draw.texture_address(self.draw_control));
@@ -1085,6 +1092,113 @@ impl Vdp1 {
         }
         if self.vblank {
             self.blank_remaining = self.blank_remaining.saturating_sub(used);
+        }
+        used
+    }
+    /// Dots of a horizontal row drawn at one character dot per screen dot
+    /// (no end codes, half-speed sampling or color calculation, into a 16-bit
+    /// framebuffer), as the per-dot loop draws them: each dot is one clock and
+    /// the next character word's read overlaps the current word's dots. Stops
+    /// before the row's last dot, a read that cannot complete in the overlap,
+    /// or the clock budget, and returns the dots drawn (0 when not applicable).
+    fn texel_row_span(&mut self, draw: &mut Drawing, budget: u32, vram_busy: bool) -> u32 {
+        let c = draw.command;
+        let mode = c[2] >> 3 & 7;
+        if c[0] & 15 > 2
+            || c[2] & 0x9587 != 0x80
+            || mode > 4
+            || vram_busy
+            || self.phase != 0
+            || self.pending_pixel.is_some()
+            || self.geometry().2 != 2
+        {
+            return 0;
+        }
+        let Some(line) = &mut draw.line else {
+            return 0;
+        };
+        let Some(texture) = &mut line.texture else {
+            return 0;
+        };
+        if line.a.y != line.b.y
+            || texture.filtered
+            || texture.quotient != 1
+            || texture.increment != 0
+            || line.dot >= line.last
+            || line.anti_aliased
+        {
+            return 0;
+        }
+        let flip = c[0] & 0x10 != 0;
+        let base = usize::from(c[4]) * 8;
+        let address = |texture: &TextureLine| {
+            let mut u = texture.u as usize;
+            if flip {
+                u = texture.source - 1 - u;
+            }
+            let pixel = texture.row + u;
+            let offset = if mode <= 1 { pixel / 2 } else { pixel };
+            ((base + offset) & (VRAM_SIZE - 2), pixel)
+        };
+        let (current, _) = address(texture);
+        if draw.texture.is_none_or(|(loaded, _)| loaded != current) {
+            return 0;
+        }
+        let steps = line.a.distance(line.b);
+        let step = (line.b.x - line.a.x).signum();
+        let interlace = self.draw_control & 8 != 0;
+        let field = i32::from(self.draw_control >> 2 & 1);
+        let mut used = 0;
+        while used < budget && line.dot < line.last {
+            let n = line.dot;
+            let word = draw.texture.unwrap().1;
+            let (_, pixel) = address(texture);
+            let raw = if mode <= 1 {
+                word >> ((3 - pixel % 4) * 4) & 15
+            } else {
+                word >> ((1 - pixel % 2) * 8) & 255 & ((1 << (mode + 4)) - 1)
+            };
+            if raw != 0 || c[2] & 0x40 != 0 {
+                let color = match mode {
+                    0 => c[3] & !15 | raw,
+                    1 => draw.lookup[usize::from(raw)],
+                    _ => c[3] & !((1 << (mode + 4)) - 1) | raw,
+                };
+                let x = if steps == 0 {
+                    line.a.x
+                } else {
+                    line.a.x + step * n
+                };
+                let y = line.a.y;
+                if !interlace || (y & 1) == field {
+                    let buffer_y = if interlace { y >> 1 } else { y };
+                    if x >= 0
+                        && y >= 0
+                        && x <= self.system.x
+                        && y <= self.system.y
+                        && x < 512
+                        && buffer_y < 256
+                    {
+                        let at = (buffer_y as usize * 512 + x as usize) * 2;
+                        self.buffers[self.draw][at..at + 2].copy_from_slice(&color.to_be_bytes());
+                    }
+                }
+            }
+            line.dot += 1;
+            texture.advance();
+            used += 1;
+            // `draw_next`, then `overlap_fetch` for the next dot of this row.
+            let overlap = (draw.overlap + 1).min(COMMAND_WORD_CLOCKS);
+            draw.overlap = 0;
+            let (next, _) = address(texture);
+            if Some(next) == draw.texture.map(|(loaded, _)| loaded) {
+                draw.overlap = overlap;
+            } else if overlap >= COMMAND_WORD_CLOCKS {
+                draw.texture = Some((next, self.word(next)));
+            } else {
+                self.phase = overlap;
+                break;
+            }
         }
         used
     }
