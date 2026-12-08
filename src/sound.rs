@@ -384,6 +384,9 @@ impl Scsp {
     }
     pub fn interrupt_level(&self) -> u8 {
         let sources = self.pending.get() & self.common[15];
+        if sources == 0 {
+            return 0;
+        }
         (0..11)
             .filter(|b| sources & (1 << b) != 0)
             .map(|b| {
@@ -648,6 +651,9 @@ impl Memory for SoundBus<'_> {
     fn read16(&self, address: u32) -> Result<u16, BusError> {
         if address & 1 != 0 {
             return Err(BusError::Unaligned { address, width: 2 });
+        }
+        if address < SOUND_RAM_SIZE as u32 {
+            return Ok(self.scsp.ram_config().read16(self.ram, address as usize));
         }
         if (0x100000..0x101000).contains(&address) {
             return self.scsp.read16(address - 0x100000);
@@ -1102,7 +1108,7 @@ impl Sound {
             let limit = (end_tick * REFERENCE_HZ).div_ceil(DSP_HZ).min(target);
             while self.next_cpu <= limit {
                 self.sample_interrupt_input();
-                let cycles = self.cpu.step(&mut SoundBus {
+                let cycles = self.cpu.step_unrecorded(&mut SoundBus {
                     ram: &mut self.ram,
                     scsp: &mut self.scsp,
                 });
@@ -1127,7 +1133,7 @@ impl Sound {
         // CPU cycles past the last slot still precede the target.
         while self.next_cpu <= target {
             self.sample_interrupt_input();
-            let cycles = self.cpu.step(&mut SoundBus {
+            let cycles = self.cpu.step_unrecorded(&mut SoundBus {
                 ram: &mut self.ram,
                 scsp: &mut self.scsp,
             });
