@@ -63,6 +63,7 @@ impl Drawing {
     fn tables_pending(&self) -> bool {
         self.shade_read < 4 || self.lookup_read < 16
     }
+    #[inline(always)]
     fn texture_address(&self, control: u16) -> Option<usize> {
         if self.command[0] & 15 > 2 {
             return None;
@@ -87,6 +88,7 @@ impl Drawing {
         };
         Some((usize::from(self.command[4]) * 8 + offset) & (VRAM_SIZE - 2))
     }
+    #[inline(always)]
     fn texture_pending(&self, control: u16) -> bool {
         self.texture_address(control)
             .is_some_and(|address| self.texture.is_none_or(|(old, _)| old != address))
@@ -173,6 +175,7 @@ impl TextureLine {
             self.u += 1;
         }
     }
+    #[inline(always)]
     fn pixel(&self, c: &[u16; 16], control: u16) -> usize {
         let mut u = self.u as usize;
         if c[0] & 0x10 != 0 {
@@ -1046,10 +1049,15 @@ impl Vdp1 {
             return 0;
         };
         let mut used = 0;
+        // The next dot's character address, when `overlap_fetch` already
+        // computed it from the same drawing state.
+        let mut next_address = None;
         while used < clocks && !draw.tables_pending() {
-            let missing = draw
-                .texture_address(self.draw_control)
-                .filter(|&address| draw.texture.is_none_or(|(old, _)| old != address));
+            let address = next_address
+                .take()
+                .unwrap_or_else(|| draw.texture_address(self.draw_control));
+            let missing =
+                address.filter(|&address| draw.texture.is_none_or(|(old, _)| old != address));
             if let Some(address) = missing {
                 if !self.owned_texture_runs || vram_busy {
                     break;
@@ -1066,7 +1074,7 @@ impl Vdp1 {
                 continue;
             }
             self.draw_next(&mut draw);
-            self.overlap_fetch(&mut draw, vram_busy);
+            next_address = self.overlap_fetch(&mut draw, vram_busy);
             used += 1;
             if draw.row > draw.rows || self.pending_pixel.is_some() {
                 break;
@@ -1080,6 +1088,7 @@ impl Vdp1 {
         }
         used
     }
+    #[inline(always)]
     fn draw_next(&mut self, draw: &mut Drawing) {
         if draw.line.is_none() {
             draw.line = Some(Self::raster_line(draw));
@@ -1104,23 +1113,26 @@ impl Vdp1 {
     /// Start the next character word's read during the dots already plotted
     /// from the current word. A completed overlap delivers the word at this
     /// dot boundary; a partial one leaves the remaining read phase.
-    fn overlap_fetch(&mut self, draw: &mut Drawing, vram_busy: bool) {
+    /// Returns the next dot's character address if it computed one.
+    #[inline(always)]
+    fn overlap_fetch(&mut self, draw: &mut Drawing, vram_busy: bool) -> Option<Option<usize>> {
         let overlap = std::mem::take(&mut draw.overlap);
         if overlap == 0 || vram_busy || self.phase != 0 || draw.row > draw.rows {
-            return;
+            return None;
         }
-        let Some(address) = draw
-            .texture_address(self.draw_control)
-            .filter(|&address| draw.texture.is_none_or(|(old, _)| old != address))
+        let next = draw.texture_address(self.draw_control);
+        let Some(address) =
+            next.filter(|&address| draw.texture.is_none_or(|(old, _)| old != address))
         else {
             draw.overlap = overlap;
-            return;
+            return Some(next);
         };
         if overlap >= COMMAND_WORD_CLOCKS {
             draw.texture = Some((address, self.word(address)));
         } else {
             self.phase = overlap;
         }
+        Some(next)
     }
     fn advance_phase(
         &mut self,
@@ -1462,6 +1474,7 @@ impl Vdp1 {
         }
         line
     }
+    #[inline(always)]
     fn texture_coordinates(c: &[u16; 16], line: &RasterLine, control: u16) -> (usize, bool) {
         let texture = line.texture.as_ref().expect("active textured raster row");
         (texture.pixel(c, control), c[2] & 0x1000 != 0)
@@ -1509,6 +1522,7 @@ impl Vdp1 {
         }
         (v * w + u, high_speed)
     }
+    #[inline(always)]
     fn draw_dot(
         &mut self,
         c: &[u16; 16],
@@ -1631,6 +1645,7 @@ impl Vdp1 {
         }
         line.dot > line.last
     }
+    #[inline(always)]
     fn plot(&mut self, p: Point, color: u16, mode: u16, shade: [i32; 3]) {
         let (width, height, bytes) = self.geometry();
         // ST-013 §4.2/fig.4.1: choose logical even/odd rows, then
