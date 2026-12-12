@@ -1389,7 +1389,7 @@ impl Bus {
         if !dmac && !transfer.last {
             self.transactions.cpu_group = Some(processor);
         }
-        self.for_cpu(processor).reserve_external(
+        self.for_cpu(processor).reserve_external::<false>(
             transfer.address,
             transfer.width,
             transfer.write.is_some(),
