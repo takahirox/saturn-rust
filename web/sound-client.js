@@ -93,7 +93,7 @@ export class SoundClient {
     if (this.remoteFailure) { m.set_remote_sound(false); this.remoteOn = false; m.take_remote_sound_messages(); }
     else this.postRemoteRecords();
   }
-  async advanceRelaxedField() {
+  async advanceRelaxedField(onYield) {
     const m = this.machine;
     if (!this.remoteOn) { m.set_remote_sound(true); this.remoteOn = true; this.remoteJob = 0; }
     try {
@@ -101,6 +101,7 @@ export class SoundClient {
         const progress = m.advance_remote_sound_field();
         this.postRemoteRecords();
         if (progress === 0) return;
+        onYield?.();
         if (progress === 2) {
           const { pcm, packet } = await this.remoteFinish(m.remote_sound_time());
           try { m.restore_remote_sound(pcm, packet); }
@@ -175,10 +176,10 @@ export class SoundClient {
     m.acknowledge_sound_rendezvous();
     while (!m.advance_sound_rendezvous_field()) m.acknowledge_sound_rendezvous();
   }
-  async advanceField() {
+  async advanceField(onYield) {
     await this.ready;
     const m = this.machine;
-    if (!m.sound_worker_field_eligible() && this.remoteAvailable()) return this.advanceRelaxedField();
+    if (!m.sound_worker_field_eligible() && this.remoteAvailable()) return this.advanceRelaxedField(onYield);
     if (this.disabled || !m.sound_worker_field_eligible()) {
       this.settle();
       m.advance_video_field(); return;

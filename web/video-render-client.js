@@ -12,6 +12,7 @@ export class VideoRenderClient {
     this.chunkSequence = 0;
     this.frameSequence = 0;
     this.receivedSequence = 0;
+    this.replayMs = 0;
     this.postedBytes = 0;
     this.acknowledgedBytes = 0;
     this.peakPendingFrames = 0;
@@ -43,6 +44,7 @@ export class VideoRenderClient {
           throw new Error("Incomplete video field");
         }
         this.acknowledgedBytes = data.bytes;
+        this.replayMs = data.replayMs;
         this.pending.delete(data.sequence);
         item.resolve(data);
       } catch (error) { this.fail(error); }
