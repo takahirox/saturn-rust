@@ -725,7 +725,11 @@ async function framePacing(browser, url) {
     await page.evaluate(async () => { window.pacingMachine = (await import("./app.js")).emulator; });
     for (const quantum of [0.1, 1]) for (const hz of [30, 60, 120, 144]) {
       const resumeFrom = await page.evaluate(() => pacingMachine.state.frames);
-      await page.locator("#play").evaluate(button => button.click());
+      const resumed = await page.locator("#play").evaluate(button => {
+        const start = performance.now();
+        button.click();
+        return start;
+      });
       await settled();
       // Require actual progress with RAF still withheld before measuring the
       // running cadence. Cold Wasm compilation/Worker scheduling can exceed
@@ -733,7 +737,11 @@ async function framePacing(browser, url) {
       // only one already admitted field; a RAF-dependent loop times out here.
       await page.waitForFunction(from => pacingMachine.state.frames >= from + 2,
         resumeFrom, {polling:10});
-      const data = await page.evaluate(async ({hz, quantum}) => {
+      const data = await page.evaluate(async ({hz, quantum, resumed, resumeFrom}) => {
+        // The Worker sets its first deadline before cold compilation. Give
+        // bounded catch-up one pacing budget (16 fields) to settle without
+        // RAF. Count startup from the click as well as testing steady state.
+        await new Promise(resolve => setTimeout(resolve, 270));
         const before = pacingMachine.state.frames, start = performance.now();
         // No RAF callback is delivered during this interval. Guest execution
         // must continue in its Worker even on a slow host or suspended display.
@@ -747,17 +755,36 @@ async function framePacing(browser, url) {
         };
         const timer = setInterval(deliver, 1000 / hz);
         await new Promise(resolve => setTimeout(resolve, 2000));
-        clearInterval(timer);
         const elapsed = performance.now() - start, fields = pacingMachine.state.frames - before;
+        // Keep the fixed rate sample above. With coarse timers even 144 Hz
+        // can deliver just 125 real callbacks in two seconds. Keep driving
+        // the same timer until the count is met, for at most two more seconds.
+        const extended = callbacks <= hz;
+        if (extended) {
+          const deadline = performance.now() + 2000;
+          while ((callbacks <= hz || pacingMachine.state.frames === before + fields)
+              && performance.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve, 50));
+          }
+        }
+        clearInterval(timer);
+        const extraFields = pacingMachine.state.frames - before - fields;
+        const totalElapsed = performance.now() - resumed;
+        const totalFields = pacingMachine.state.frames - resumeFrom;
         // A burst of future RAF timestamps must never advance guest time.
         const burstFrom = pacingMachine.state.frames;
         for (let i = 0; i < 100; i++) window.deliverFrame(performance.now() + i * 500);
-        return {fields, elapsed, callbacks, withoutRaf, burst: pacingMachine.state.frames - burstFrom};
-      }, {hz, quantum});
+        return {fields, elapsed, totalFields, totalElapsed, callbacks, withoutRaf, extended, extraFields,
+          burst: pacingMachine.state.frames - burstFrom};
+      }, {hz, quantum, resumed, resumeFrom});
       const fps = data.fields * 1000 / data.elapsed;
+      const totalFps = data.totalFields * 1000 / data.totalElapsed;
       assert(data.withoutRaf > 0, `Worker fields must progress without RAF: ${JSON.stringify({hz, quantum, ...data})}`);
+      assert(data.fields > data.withoutRaf, `Worker stalled during RAF: ${JSON.stringify({hz, quantum, ...data})}`);
+      if (data.extended) assert(data.extraFields > 0, `Worker stalled during extra callbacks: ${JSON.stringify({hz, quantum, ...data})}`);
       assert(fps > 0 && fps <= 62, JSON.stringify({hz, quantum, fps, ...data}));
-      assert(data.callbacks > hz, "driver must deliver real rounded/duplicate RAF callbacks");
+      assert(totalFps > 0 && totalFps <= 62, JSON.stringify({hz, quantum, totalFps, ...data}));
+      assert(data.callbacks > hz, `driver must deliver real rounded/duplicate RAF callbacks: ${JSON.stringify({hz, quantum, ...data})}`);
       assert.equal(data.burst, 0, "RAF cannot execute a guest field");
       await page.locator("#play").evaluate(button => button.click());
       await settled();
