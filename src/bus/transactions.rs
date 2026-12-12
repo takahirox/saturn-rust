@@ -2169,6 +2169,11 @@ impl Bus {
         // No other request can use the single-entry buffer between
         // acceptance and drain. Publish each physical word at its own
         // clock, then observe the CPU-facing longword at its last phase.
+        // The span ends strictly before the next device edge. All six
+        // physical words have the same raster position. Flush there once
+        // and send a contiguous update before any following video advance.
+        self.before_video_write();
+        let offset = (destination - VRAM) as usize;
         for k in 0..3 {
             let at = dst + k as u32 * 4;
             let value = values[k];
@@ -2177,12 +2182,19 @@ impl Bus {
                 .get_mut()
                 .retain_operation(Operation::Write(at, 4, value), Ok(0));
             self.main_clocks = now.wrapping_add(u64::from(times[2 * k]));
-            self.write_from(p, at, ((value >> 16) as u16).to_be_bytes())
-                .unwrap();
+            let pos = offset + 4 * k;
+            let bytes = value.to_be_bytes();
+            self.vdp2.vram[pos..pos + 2].copy_from_slice(&bytes[..2]);
             self.main_clocks = now.wrapping_add(u64::from(times[2 * k + 1]));
-            self.write_from(p, at + 2, (value as u16).to_be_bytes())
-                .unwrap();
+            self.vdp2.vram[pos + 2..pos + 4].copy_from_slice(&bytes[2..]);
             self.for_cpu(p).observe_external_data(at, 4, value, true);
+        }
+        #[cfg(any(test, feature = "video-worker"))]
+        if self.video_domain.is_some() {
+            self.record_video_command(super::video_queue::Command::Vram {
+                offset,
+                bytes: self.vdp2.vram[offset..offset + 12].to_vec(),
+            });
         }
         self.request_dmac_block_write(p, dst + 12, values[3]);
         #[cfg(test)]
@@ -4904,6 +4916,9 @@ mod settled_dmac_grant_tests {
             for (waits, room) in [(0xaaff, true), (0xaaff, false), (0, false), (0, true)] {
                 let make = |single| {
                     let mut bus = Bus::default();
+                    if burst {
+                        assert!(bus.enable_video_transport(true));
+                    }
                     bus.set_fast_running(true);
                     bus.transactions.single_dma_beat = single;
                     bus.dmac_read_tail = true;
@@ -4927,6 +4942,10 @@ mod settled_dmac_grant_tests {
                     bus
                 };
                 let (mut candidate, mut reference) = (make(false), make(true));
+                let mut renderers = [
+                    super::super::video_queue::Renderer::default(),
+                    super::super::video_queue::Renderer::default(),
+                ];
                 for step in 0..1024 {
                     let clocks = if room {
                         [1, 4, 11, 32, 128, 2, 7][step % 7]
@@ -4935,6 +4954,17 @@ mod settled_dmac_grant_tests {
                     };
                     for bus in [&mut candidate, &mut reference] {
                         bus.fast_advance(clocks).unwrap();
+                    }
+                    if burst {
+                        for (bus, renderer) in [&mut candidate, &mut reference]
+                            .into_iter()
+                            .zip(&mut renderers)
+                        {
+                            for chunk in bus.take_video_chunks() {
+                                renderer.replay_bytes(&chunk).unwrap();
+                            }
+                            assert_eq!(&renderer.vram()[..512], &bus.vdp2.vram[..512]);
+                        }
                     }
                     assert_eq!(candidate.main_clocks, reference.main_clocks);
                     assert_eq!(candidate.fast_writes, reference.fast_writes);

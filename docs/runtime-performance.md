@@ -7462,3 +7462,29 @@ movie windows, down from 62 and 20 respectively. All three title runs
 kept audio at full speed. Each still had a gap above 33 ms. The story
 median fell from 11 to 4 gaps above 20 ms, but its three maximum gaps
 were 34.7, 33.3 and 33.9 ms. The BIOS logo still needs separate work.
+
+## VDP2 updates within a retained DMA prefix
+
+At the largest story upload, the three longwords handled inside 6,384
+prefixes took 1.59 ms in the six physical writes alone, out of 3.58 ms
+inside the instrumented prefix. All six fall strictly before the next
+device event. The raster cannot advance between them.
+
+Flush pending video at the same raster position once. Still publish the
+two halves of each longword to local VRAM at their own clocks, retain the
+CPU journal and bus observations, then send the renderer one contiguous
+12-byte update. The last longword follows normal arbitration. The burst
+test now also compares replayed VRAM against the bus after every slice.
+
+Over 24 forked repeats of the upload field, median board time fell from
+12.62 to 11.58 ms. In standalone Wasm it fell from 13.55 to 12.14 ms and
+the field's video transport shrank from 1,298,821 to 979,457 bytes.
+
+In Chrome at throttle 2.7 the maximum gap fell from a median 33.9 ms to
+31.8 ms over three story runs and from 34.5 to 32.1 ms at the title.
+The story count above 20 ms increased from 4 to 18 during this sweep
+with concurrent tests. The shorter peak alone does not meet the target.
+In a separate lower-load comparison alternating the two builds, the
+median story maximum fell from 34.4 to 30.0 ms. Counts above 20 ms
+were 4, 5, 7 before and 7, 4, 4 after. All three new runs passed the
+story limits, with an unchanged median rate of 59.83 fields/s.
