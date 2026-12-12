@@ -7421,3 +7421,21 @@ three Chrome launches at throttle 2.7 rose from 48.20 to 53.51 fields/s
 in the logo and from 59.23 to 59.73 in the story. The story count above
 20 ms fell from 111 to 43. The median maximum rose from 34.0 to 35.5 ms.
 Upload spikes and the remaining CPU work still prevent stable 60 fps.
+
+## Single-beat Work RAM stores
+
+The fast CPU issued about 19,900 high RAM stores per logo field. The
+external write groups took about 0.53 ms per field in the instrumented
+run after subtracting timer overhead. For an aligned Work RAM operand
+that fits the physical bus width, the relaxed tier can write directly
+to the existing RAM port. It still issues the external observation with
+the guest address, charges the store and updates matching cache ways.
+Longwords on a word-wide bus still use the original split transaction.
+
+Mean native board time over the logo window fell from 5.38 to 5.00 ms
+and standalone Wasm board time fell from 6.62 to 6.09 ms. Over three
+Chrome launches per scene at throttle 2.7, median logo throughput rose
+from 53.51 to 57.04 fields/s. Gaps above 20 ms fell from 107 to 79 there
+and from 43 to 11 in the story. The movie median moved from 8 to 20 gaps
+with counts of 31, 20 and 4 on the new build. Timing varied with host
+load. The story passed every limit in one launch out of three.

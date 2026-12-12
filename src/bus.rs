@@ -2439,6 +2439,16 @@ impl Bus {
         self.write_from(Processor::Master, address, bytes)
     }
 
+    #[inline(always)]
+    fn write_wram<const N: usize>(&mut self, high: bool, offset: usize, bytes: [u8; N]) {
+        let ram = if high { &mut self.high } else { &mut self.low };
+        ram[offset..offset + N].copy_from_slice(&bytes);
+        #[cfg(any(test, feature = "kernel-experiment"))]
+        {
+            self.direct_wram_writes += 1;
+        }
+    }
+
     fn write_from<const N: usize>(
         &mut self,
         issuer: Processor,
@@ -2449,12 +2459,7 @@ impl Bus {
         if self.direct_wram_access_enabled()
             && let Some((high, offset)) = Self::wram_port::<N>(address)
         {
-            let ram = if high { &mut self.high } else { &mut self.low };
-            ram[offset..offset + N].copy_from_slice(&bytes);
-            #[cfg(any(test, feature = "kernel-experiment"))]
-            {
-                self.direct_wram_writes += 1;
-            }
+            self.write_wram(high, offset, bytes);
             return Ok(());
         }
         let value = bytes.iter().fold(0u32, |v, b| v << 8 | u32::from(*b));
@@ -3252,11 +3257,39 @@ impl Memory for CpuBus<'_> {
     }
     #[inline(always)]
     fn relaxed_write(&mut self, address: u32, width: u32, value: u32) -> Result<(), BusError> {
+        // Aligned Work RAM stores fitting one external beat have no array
+        // alias or endian swap. Preserve the guest address for the BSC,
+        // break controller and write-through cache.
+        #[inline(always)]
+        fn store<const N: usize>(
+            view: &mut CpuBus,
+            address: u32,
+            bytes: [u8; N],
+        ) -> Result<(), BusError> {
+            let i = view.processor as usize;
+            let physical = Bus::physical(address);
+            if !view.scheduled
+                && view.bus.fast_running
+                && view.bus.direct_wram_access_enabled()
+                && let Some((high, offset)) = Bus::wram_port::<N>(physical)
+                && view.bus.onchip[i].external_bus_width(physical) >= N
+            {
+                view.bus.write_wram(high, offset, bytes);
+                let value = bytes.iter().fold(0u32, |v, b| v << 8 | u32::from(*b));
+                view.observe_external(address, N, value, true, true, true);
+                if view.cached {
+                    view.bus.cache[i].get_mut().written(address, bytes);
+                }
+                Ok(())
+            } else {
+                view.write(address, bytes)
+            }
+        }
         self.note_write();
         match width {
-            1 => self.write(address, [value as u8]),
-            2 => self.write(address, (value as u16).to_be_bytes()),
-            _ => self.write(address, value.to_be_bytes()),
+            1 => store(self, address, [value as u8]),
+            2 => store(self, address, (value as u16).to_be_bytes()),
+            _ => store(self, address, value.to_be_bytes()),
         }
     }
     fn check_exception_access(&self, address: u32, write: Option<u32>) -> Result<(), BusError> {
@@ -4119,6 +4152,59 @@ mod bsc_memory_tests {
         );
         assert_eq!(direct.direct_wram_reads.get(), read_count);
         assert_eq!(direct.direct_wram_writes, write_count);
+    }
+
+    #[test]
+    fn relaxed_work_ram_stores_keep_cache_updates_and_external_timing() {
+        for p in [Processor::Master, Processor::Slave] {
+            for mcr in [0, 0x240] {
+                let mut reference = Bus::default();
+                let mut candidate = Bus {
+                    direct_wram_access: true,
+                    ..Bus::default()
+                };
+                for bus in [&mut reference, &mut candidate] {
+                    bus.set_fast_running(true);
+                    let mut cpu = bus.for_cpu(p);
+                    cpu.write32(0xFFFFFFE8, 0xA55A5540).unwrap();
+                    cpu.write32(0xFFFFFFE0, 0xA55A0401).unwrap();
+                    cpu.write32(0xFFFFFFEC, 0xA55A0000 | mcr).unwrap();
+                    cpu.write8(CCR, 0x11).unwrap();
+                }
+                for at in [
+                    HIGH_WRAM, 0x06200000, 0x26000400, 0x27fffff0, LOW_WRAM, 0x203ffff0,
+                ] {
+                    for b in [&mut reference, &mut candidate] {
+                        b.for_cpu(p).read32(at).unwrap();
+                        b.cpu_delay(p, 1);
+                    }
+                    for (width, offset) in [(4, 0), (1, 3), (2, 0), (2, 6), (1, 8), (4, 12)] {
+                        let value = 0xdeadbeef ^ at;
+                        let address = at + offset;
+                        for b in [&mut reference, &mut candidate] {
+                            b.for_cpu(p).relaxed_write(address, width, value).unwrap();
+                        }
+                        assert_eq!(candidate.fast_writes, reference.fast_writes);
+                        assert_eq!(candidate.fast_posted_until, reference.fast_posted_until);
+                        assert_eq!(candidate.external_owner, reference.external_owner);
+                        assert_eq!(candidate.cpu_bus_clocks, reference.cpu_bus_clocks);
+                        assert_eq!(candidate.cpu_delay(p, 1), reference.cpu_delay(p, 1));
+                        let aligned = address & !3;
+                        assert_eq!(candidate.read32(aligned), reference.read32(aligned));
+                        assert_eq!(
+                            candidate.for_cpu(p).read32(aligned),
+                            reference.for_cpu(p).read32(aligned)
+                        );
+                        assert_eq!(candidate.cpu_delay(p, 1), reference.cpu_delay(p, 1));
+                        assert_eq!(
+                            candidate.cache[p as usize].borrow().replacement_state(),
+                            reference.cache[p as usize].borrow().replacement_state()
+                        );
+                    }
+                }
+                assert_eq!(candidate.direct_wram_writes, if mcr == 0 { 48 } else { 40 });
+            }
+        }
     }
 
     #[test]
