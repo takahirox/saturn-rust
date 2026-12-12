@@ -3,6 +3,7 @@
 import init, { VideoRenderer } from "./pkg/saturn_rust.js";
 
 let renderer, presentationPort;
+let replayMs = 0;
 let nextChunk = 0;
 let nextFrame = 0;
 let receivedBytes = 0;
@@ -28,7 +29,9 @@ self.onmessage = ({ data }) => {
         throw new Error("Video chunk order changed");
       }
       receivedBytes += data.bytes.byteLength;
+      const start = performance.now();
       renderer.replay(data.bytes);
+      replayMs += performance.now() - start;
       return;
     }
     if (data.type !== "frame" || data.sequence !== nextFrame++) {
@@ -44,6 +47,7 @@ self.onmessage = ({ data }) => {
       presentationPort.postMessage({ ...data.presentation, type: "frame", width, height, pixels }, [pixels.buffer]);
     }
     self.postMessage({ type: "frame", sequence: data.sequence, frames, width, height,
-      chunks: nextChunk, bytes: receivedBytes, pixels: direct ? undefined : pixels }, pixels && !direct ? [pixels.buffer] : []);
+      replayMs, chunks: nextChunk, bytes: receivedBytes, pixels: direct ? undefined : pixels }, pixels && !direct ? [pixels.buffer] : []);
+    replayMs = 0;
   }).catch(reportError);
 };

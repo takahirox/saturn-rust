@@ -74,3 +74,27 @@ test("uncapped playback does not acquire pacing waits", async () => {
   assert.equal(result.fields, 5000);
   assert.equal(result.delays.length, 0);
 });
+
+test("renderer overlap publishes only one early prefix of a paced field", () => {
+  const start = source.indexOf("function replayAtYield(");
+  const end = source.indexOf("\nasync function produce(", start);
+  assert(start >= 0 && end > start);
+  let now = 11, flushes = 0;
+  const video = { replayMs: 0 };
+  const replay = runInNewContext(`(${source.slice(start, end)})`, {
+    video, performance: { now: () => now },
+    machine: { flush_video_output: () => { flushes++; } },
+  });
+  assert.equal(replay(20), undefined, "no estimate before a receipt");
+  video.replayMs = 5;
+  assert.equal(replay(Infinity), undefined, "unpaced playback");
+  const onYield = replay(20);
+  onYield();
+  assert.equal(flushes, 0);
+  now = 16;
+  onYield();
+  onYield();
+  assert.equal(flushes, 1);
+  replay(20)();
+  assert.equal(flushes, 2, "a new field gets its own prefix");
+});

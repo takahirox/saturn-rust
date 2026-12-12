@@ -93,7 +93,22 @@ function applyInput() {
 async function drain() {
   await Promise.all([...pending.values()].map(item => item.done));
 }
-async function produce(automatic = false) {
+// Start replay while the board finishes an expensive field. The previous
+// receipt estimates the cost of replay. Allow one millisecond for the next
+// Sound yield and transport. At most one extra chunk leaves the producer.
+// The field marker, input sample and presentation stay on their usual paths.
+function replayAtYield(deadline) {
+  if (!Number.isFinite(deadline) || !video.replayMs) return;
+  const start = deadline - video.replayMs - 1;
+  let sent = false;
+  return () => {
+    if (!sent && performance.now() >= start) {
+      machine.flush_video_output();
+      sent = true;
+    }
+  };
+}
+async function produce(automatic = false, deadline = Infinity) {
   while (pending.size >= 2) await pending.values().next().value.done;
   await video.waitForCapacity();
   if (automatic && !playing) return null;
@@ -101,7 +116,7 @@ async function produce(automatic = false) {
   applyInput();
   const beforeField = Number(machine.frames());
   const beforeClock = Number(machine.peripheral_clocks());
-  await sound.advanceField();
+  await sound.advanceField(replayAtYield(deadline));
   const fields = Number(machine.frames());
   if (fields !== beforeField + 1) throw new Error("Producer did not complete exactly one field");
   const clocks = Number(machine.peripheral_clocks());
@@ -274,11 +289,12 @@ async function start({ paced = true } = {}) {
   playing = playWanted;
   run = (async () => {
     let due = performance.now();
-    let previousCompletion = due;
+    let previousCompletion = due, previousPeriod = 0;
     while (playing) {
       if (paced && due > performance.now()) await delay(due - performance.now());
-      const period = await produce(true);
+      const period = await produce(true, paced && previousPeriod ? due + previousPeriod : Infinity);
       if (period == null) break;
+      previousPeriod = period;
       due += period;
       const now = performance.now();
       const budget = period * MAX_PACING_LAG_FIELDS;

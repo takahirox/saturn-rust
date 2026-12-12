@@ -7571,3 +7571,23 @@ fraction fell from 0.749 to 0.701 with this specialization. The count
 above 20 ms increased from 26 to 40. The story still had a median of
 one gap above 20 ms. The measurements use three independent launches
 per window. The logo needs work on the variability of alternating fields.
+
+## Overlap renderer replay at a Sound yield
+
+During the logo the two field parities averaged 15.52 and 13.52 ms of
+emulation in the first 226 fields. After that, emulation averaged less
+than 9 ms but renderer replay took about 8 ms. The renderer usually
+received just one chunk per field, close to the end of emulation.
+
+When paced playback has both a field period and a measured replay cost,
+estimate when the renderer will need to start to fit inside that period.
+Allow one millisecond for transport and the next Sound yield. If relaxed
+playback reaches a yield after that time, flush the existing journal once.
+The final chunk and ordered field marker still follow at the boundary.
+This adds no wait or queued field. The estimate never changes the guest
+clock, input sampling, producer timer or when a ready frame is presented.
+
+In three alternating Chrome launches at throttle 2.7 the median logo
+count above 20 ms fell from 40 to 14. The limit is three. A comparison
+with forced journal drains at every Sound yield preserved all 27,500
+field records across the three routes.
