@@ -2947,7 +2947,7 @@ impl CpuBus<'_> {
         first: bool,
         last: bool,
     ) {
-        self.reserve_external(address, width, write, first, last, false);
+        self.reserve_external::<false>(address, width, write, first, last, false);
         self.observe_external_data(address, width, value, write);
     }
     /// Relaxed playback issues peripheral accesses functionally; record one
@@ -2967,7 +2967,9 @@ impl CpuBus<'_> {
     /// arbiter, which also charges its VDP1 port ownership, so the relaxed
     /// CPU adjustments below (posted stores, the cycle-steal penalty and the
     /// per-access VDP1 charge) apply only to the CPU's own accesses.
-    fn reserve_external(
+    /// WRAM selects the first beat of a relaxed CPU Work RAM access,
+    /// after alignment, width and the physical RAM port were checked.
+    fn reserve_external<const WRAM: bool>(
         &self,
         address: u32,
         width: usize,
@@ -2976,14 +2978,23 @@ impl CpuBus<'_> {
         last: bool,
         dmac: bool,
     ) {
-        if (0xFFFF8000..0xFFFFC000).contains(&address) && write && width == 2 {
+        debug_assert!(
+            !WRAM
+                || (!self.scheduled
+                    && self.bus.fast_running
+                    && !dmac
+                    && first
+                    && address < 0x4000_0000
+                    && Bus::wram_port::<1>(Bus::physical(address)).is_some())
+        );
+        if !WRAM && (0xFFFF8000..0xFFFFC000).contains(&address) && write && width == 2 {
             let i = self.processor as usize;
             let states = self.bus.onchip[i]
                 .sdram_mode_states(address)
                 .expect("validated MRS");
             self.bus.claim_external_bus(self.processor);
             self.bus.cpu_bus_clocks[i].set(self.bus.cpu_bus_clocks[i].get().saturating_add(states));
-        } else if address < 0x4000_0000 {
+        } else if WRAM || address < 0x4000_0000 {
             let shared = self.bus.onchip[self.processor as usize]
                 .shared_external_access(Bus::physical(address));
             if shared {
@@ -3004,33 +3015,37 @@ impl CpuBus<'_> {
                 last,
             );
             clocks.set(clocks.get().saturating_add(base));
-            self.bus.onchip[self.processor as usize].add_external_wait_clocks(
-                self.bus
-                    .scu
-                    .abus_access(address & 0x1FFF_FFFF, width, write),
-            );
-            let physical = Bus::physical(address);
-            if (VRAM..VRAM + 0x80000).contains(&physical) {
-                let slots = self.bus.vdp2.cpu_access_slots(physical);
+            let relaxed_cpu = WRAM || (self.bus.fast_running && !dmac);
+            // CS0/CS3 RAM cannot select the SCU A-bus or a VDP port.
+            if !WRAM {
                 self.bus.onchip[self.processor as usize].add_external_wait_clocks(
-                    self.bus.raster.vram_wait_clocks(
-                        slots,
-                        self.bus.onchip[self.processor as usize].pending_wait_clocks(),
-                    ),
+                    self.bus
+                        .scu
+                        .abus_access(address & 0x1FFF_FFFF, width, write),
                 );
-            }
-            let relaxed_cpu = self.bus.fast_running && !dmac;
-            if relaxed_cpu && (vdp1::VRAM..vdp1::REGISTERS).contains(&physical) {
-                // The SCU bridges the access as 16-bit B-bus cycles, each
-                // holding the VDP1 port for the access's cycles and waits.
-                let waits = self.bus.onchip[self.processor as usize]
-                    .pending_wait_clocks()
-                    .saturating_sub(waits_before);
-                let halves = width.div_ceil(2) as u32;
-                self.bus.charge_fast_vdp1_busy(
-                    (physical < vdp1::FRAMEBUFFER, physical >= vdp1::FRAMEBUFFER),
-                    base.saturating_add(waits).saturating_mul(halves),
-                );
+                let physical = Bus::physical(address);
+                if (VRAM..VRAM + 0x80000).contains(&physical) {
+                    let slots = self.bus.vdp2.cpu_access_slots(physical);
+                    self.bus.onchip[self.processor as usize].add_external_wait_clocks(
+                        self.bus.raster.vram_wait_clocks(
+                            slots,
+                            self.bus.onchip[self.processor as usize].pending_wait_clocks(),
+                        ),
+                    );
+                }
+
+                if relaxed_cpu && (vdp1::VRAM..vdp1::REGISTERS).contains(&physical) {
+                    // The SCU bridges the access as 16-bit B-bus cycles, each
+                    // holding the VDP1 port for the access's cycles and waits.
+                    let waits = self.bus.onchip[self.processor as usize]
+                        .pending_wait_clocks()
+                        .saturating_sub(waits_before);
+                    let halves = width.div_ceil(2) as u32;
+                    self.bus.charge_fast_vdp1_busy(
+                        (physical < vdp1::FRAMEBUFFER, physical >= vdp1::FRAMEBUFFER),
+                        base.saturating_add(waits).saturating_mul(halves),
+                    );
+                }
             }
             if relaxed_cpu {
                 if first {
@@ -3102,7 +3117,7 @@ impl CpuBus<'_> {
             return None;
         }
         let line = address & !15;
-        self.reserve_external(line | ((address + 4) & 12), 4, false, true, false, false);
+        self.reserve_external::<true>(line | ((address + 4) & 12), 4, false, true, false, false);
         let base = chip.finish_relaxed_refill(address & !3);
         let clocks = &self.bus.cpu_bus_clocks[i];
         clocks.set(clocks.get().saturating_add(base));
@@ -3282,7 +3297,10 @@ impl Memory for CpuBus<'_> {
             {
                 view.bus.write_wram(high, offset, bytes);
                 let value = bytes.iter().fold(0u32, |v, b| v << 8 | u32::from(*b));
-                view.observe_external(address, N, value, true, true, true);
+                view.reserve_external::<true>(address, N, true, true, true, false);
+                if view.bus.onchip[1 - i].monitors_external_bus() {
+                    view.observe_external_data(address, N, value, true);
+                }
                 if view.cached {
                     view.bus.cache[i].get_mut().written(address, bytes);
                 }
@@ -4160,6 +4178,28 @@ mod bsc_memory_tests {
         assert_eq!(direct.direct_wram_writes, write_count);
     }
 
+    #[test]
+    fn relaxed_work_ram_store_respects_shared_bus_monitor() {
+        for shared in [false, true] {
+            let mut bus = Bus {
+                direct_wram_access: true,
+                ..Bus::default()
+            };
+            bus.set_fast_running(true);
+            let observer = &mut bus.onchip[1];
+            observer.write32(0xffff_ff60, HIGH_WRAM + 4).unwrap();
+            observer.write16(0xffff_ff68, 0xa8).unwrap();
+            observer.write16(0xffff_ff78, 0x3000).unwrap();
+            observer.read16(0xffff_ff78).unwrap();
+            // The master's partial-share setting keeps CS3 private.
+            let mut view = bus.for_cpu(Processor::Master);
+            view.write32(0xffff_ffe0, if shared { 0xa55a_0000 } else { 0xa55a_0400 })
+                .unwrap();
+            view.relaxed_write(0x2620_0004, 4, 0xfeed_face).unwrap();
+            assert_eq!(bus.read32(HIGH_WRAM + 4), Ok(0xfeed_face));
+            assert_eq!(bus.onchip[1].interrupt(), shared.then_some((15, 12)));
+        }
+    }
     #[test]
     fn relaxed_work_ram_stores_keep_cache_updates_and_external_timing() {
         for p in [Processor::Master, Processor::Slave] {

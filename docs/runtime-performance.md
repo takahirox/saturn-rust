@@ -7540,3 +7540,34 @@ In three Chrome launches at throttle 2.7 the median logo rate improved
 from 57.19 to 59.85 fields/s and the median count above 20 ms fell
 from 80 to 29. All three maxima were at most 25 ms. The count still
 exceeds the limit of three.
+
+## Work RAM bus reservations in relaxed playback
+
+During the active logo, 909 of 1,757 native samples were in the fast
+CPU loop. Writes accounted for 13.2% of this loop. The two admission
+checks for aligned, single-beat RAM stores and 32-bit high RAM refills
+already establish that the CPU is accessing Work RAM. Neither port can
+reach an A-bus device, a display slot or a VDP1 port.
+
+Specialize the common reservation function at these two calls. Retain
+bus ownership, the unmirrored BSC pins, wait clocks, cycle-steal penalty
+and posted store timing. Check for an active external monitor before
+publishing store data to the peer, retaining the normal shared-bus
+condition and physical address. A mirrored write test checks the break
+request with and without partial sharing.
+
+In a second native profile writes took 11.1% of 839 CPU samples. Mean
+time across the logo fell from 4.19 to 3.98 ms natively and from 5.12
+to 4.92 ms in standalone Wasm. Decompression results were mixed at 6.05
+to 5.68 ms natively and 7.03 to 7.15 ms in Wasm.
+
+In the initial sweep at throttle 2.7 all six windows after the logo met the strict limits in
+each of three Chrome launches. Median story gaps above 20 ms fell from
+five to one. The logo's median playback busy fraction fell from 0.757
+to 0.697 but its count above 20 ms increased from 29 to 32.
+
+After the SCU boundary correction, the logo's median playback busy
+fraction fell from 0.749 to 0.701 with this specialization. The count
+above 20 ms increased from 26 to 40. The story still had a median of
+one gap above 20 ms. The measurements use three independent launches
+per window. The logo needs work on the variability of alternating fields.
