@@ -3076,6 +3076,29 @@ impl CpuBus<'_> {
             );
         }
     }
+    /// No scheduler boundary or external data observer can split this
+    /// high RAM refill. Reserve the actual first beat for ownership,
+    /// posted stores and cycle steal. Only the backing store is mirrored.
+    fn relaxed_high_line(&self, address: u32) -> Option<[u8; 16]> {
+        let i = self.processor as usize;
+        let chip = &self.bus.onchip[i];
+        if self.scheduled
+            || !self.bus.fast_running
+            || !self.bus.direct_wram_access_enabled()
+            || !(HIGH_WRAM..0x0800_0000).contains(&address)
+            || !chip.longword_sdram(address)
+            || self.bus.onchip[1 - i].monitors_external_bus()
+        {
+            return None;
+        }
+        let line = address & !15;
+        self.reserve_external(line | ((address + 4) & 12), 4, false, true, false, false);
+        let base = chip.finish_relaxed_refill(address & !3);
+        let clocks = &self.bus.cpu_bus_clocks[i];
+        clocks.set(clocks.get().saturating_add(base));
+        Some(self.bus.read::<16>(line).expect("aligned high RAM line"))
+    }
+
     fn read<const N: usize>(&self, address: u32, instruction: bool) -> Result<[u8; N], BusError> {
         self.bus.check_smpc_width(address, N, None)?;
         if !address.is_multiple_of(N as u32) {
@@ -3087,22 +3110,27 @@ impl CpuBus<'_> {
                 return Ok(bytes);
             }
             let mut index = 0;
-            if let Some(bytes) = cache.read(address, instruction, |beat| {
-                index += 1;
-                self.external_read_group::<4>(beat, index == 1, index == 4, false)
-                    .map_err(|error| match error {
-                        BusError::Smpc(mut fault) => {
-                            fault.refill = Some(crate::smpc::diagnostics::ReadUnit {
-                                address: beat,
-                                width: 4,
-                            });
-                            fault.address = address;
-                            fault.width = N;
-                            BusError::Smpc(fault)
-                        }
-                        other => other,
-                    })
-            })? {
+            if let Some(bytes) = cache.read_with_line(
+                address,
+                instruction,
+                || self.relaxed_high_line(address),
+                |beat| {
+                    index += 1;
+                    self.external_read_group::<4>(beat, index == 1, index == 4, false)
+                        .map_err(|error| match error {
+                            BusError::Smpc(mut fault) => {
+                                fault.refill = Some(crate::smpc::diagnostics::ReadUnit {
+                                    address: beat,
+                                    width: 4,
+                                });
+                                fault.address = address;
+                                fault.width = N;
+                                BusError::Smpc(fault)
+                            }
+                            other => other,
+                        })
+                },
+            )? {
                 return Ok(bytes);
             }
         }
@@ -4091,6 +4119,42 @@ mod bsc_memory_tests {
         );
         assert_eq!(direct.direct_wram_reads.get(), read_count);
         assert_eq!(direct.direct_wram_writes, write_count);
+    }
+
+    #[test]
+    fn relaxed_high_ram_misses_preserve_wrap_mirrors_and_posted_stores() {
+        for p in [Processor::Master, Processor::Slave] {
+            for offset in [0, 4, 8, 12] {
+                let mut reference = Bus::default();
+                let mut candidate = Bus {
+                    direct_wram_access: true,
+                    ..Bus::default()
+                };
+                for b in [&mut reference, &mut candidate] {
+                    b.set_fast_running(true);
+                    let mut view = b.for_cpu(p);
+                    view.write32(0xFFFFFFE8, 0xA55A5540).unwrap();
+                    view.write32(0xFFFFFFE0, 0xA55A0401).unwrap();
+                    view.write32(0xFFFFFFEC, 0xA55AC240).unwrap();
+                    view.write8(CCR, 0x11).unwrap();
+                    for k in 0..4 {
+                        view.write32(0x26000000 + k * 4, 0x12340000 + k).unwrap();
+                    }
+                    b.direct_wram_reads.set(0);
+                }
+                for delta in [offset, 12, 4, 0, 8] {
+                    let at = 0x06200000 + delta;
+                    for b in [&mut reference, &mut candidate] {
+                        assert_eq!(b.for_cpu(p).read32(at), Ok(0x12340000 + delta / 4));
+                    }
+                    assert_eq!(candidate.fast_posted_until, reference.fast_posted_until);
+                    assert_eq!(candidate.external_owner, reference.external_owner);
+                    assert_eq!(candidate.cpu_bus_clocks, reference.cpu_bus_clocks);
+                    assert_eq!(candidate.cpu_delay(p, 1), reference.cpu_delay(p, 1));
+                }
+                assert_eq!(candidate.direct_wram_reads.get(), 1);
+            }
+        }
     }
 
     #[test]

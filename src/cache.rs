@@ -449,6 +449,16 @@ impl Cache {
         &mut self,
         address: u32,
         instruction: bool,
+        fetch: impl FnMut(u32) -> Result<[u8; 4], BusError>,
+    ) -> Result<Option<[u8; N]>, BusError> {
+        self.read_with_line(address, instruction, || None, fetch)
+    }
+
+    pub fn read_with_line<const N: usize>(
+        &mut self,
+        address: u32,
+        instruction: bool,
+        line: impl FnOnce() -> Option<[u8; 16]>,
         mut fetch: impl FnMut(u32) -> Result<[u8; 4], BusError>,
     ) -> Result<Option<[u8; N]>, BusError> {
         if address >= 0x2000_0000 || self.control & 1 == 0 {
@@ -462,15 +472,21 @@ impl Cache {
             if self.control & disable != 0 {
                 return Ok(None);
             }
-            // H §8.4.1/fig.8.4: four individual longword bus cycles, starting
-            // after the requested longword and wrapping within the line. The
-            // requested longword arrives last. Commit the line only after
-            // all reads succeed; external MMIO effects keep their bus order.
-            let mut data = [0; 16];
-            for beat in 1..=4 {
-                let at = ((address & 12) + beat * 4) & 15;
-                data[at as usize..at as usize + 4].copy_from_slice(&fetch((address & !15) | at)?);
-            }
+            let data = if let Some(line) = line() {
+                line
+            } else {
+                // H §8.4.1/fig.8.4: four individual longword bus cycles, starting
+                // after the requested longword and wrapping within the line. The
+                // requested longword arrives last. Commit the line only after
+                // all reads succeed; external MMIO effects keep their bus order.
+                let mut data = [0; 16];
+                for beat in 1..=4 {
+                    let at = ((address & 12) + beat * 4) & 15;
+                    data[at as usize..at as usize + 4]
+                        .copy_from_slice(&fetch((address & !15) | at)?);
+                }
+                data
+            };
             let way = self.victim(set);
             self.record_contents_change();
             self.sets[set].fill(way, tag, data);
