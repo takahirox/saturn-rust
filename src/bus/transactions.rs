@@ -461,6 +461,10 @@ struct DmacReadWait {
 #[derive(Default)]
 pub(super) struct Transactions {
     journals: [RefCell<Journal>; 4],
+    #[cfg(test)]
+    single_dma_beat: bool,
+    #[cfg(test)]
+    fast_dma_clocks: u64,
     #[cfg(any(test, feature = "kernel-experiment"))]
     dmac_write_wait_enabled: bool,
     dmac_write_wait: [Option<DmacWriteWait>; 2],
@@ -1212,6 +1216,14 @@ impl Bus {
             });
     }
 
+    fn retained_dmac_read(&self, processor: Processor, wait: &DmacReadWait) -> bool {
+        let i = processor as usize;
+        let journal = self.transactions.journals[i + 2].borrow();
+        journal.waiting == Some(wait.transfer)
+            && journal.current_operation == Some(wait.operation)
+            && self.onchip[i].dma.pending_write_key() == Some(wait.unit)
+            && self.onchip[i].external_bus_width(Self::physical(wait.transfer.address)) == 2
+    }
     fn prepare_dmac(&mut self, processor: Processor) {
         let i = processor as usize;
         if (i == 1 && !self.slave_enabled)
@@ -1239,12 +1251,7 @@ impl Bus {
             return;
         }
         if let Some(wait) = &self.transactions.dmac_read_wait[i] {
-            let journal = self.transactions.journals[i + 2].get_mut();
-            if journal.waiting == Some(wait.transfer)
-                && journal.current_operation == Some(wait.operation)
-                && self.onchip[i].dma.pending_write_key() == Some(wait.unit)
-                && self.onchip[i].external_bus_width(Self::physical(wait.transfer.address)) == 2
-            {
+            if self.retained_dmac_read(processor, wait) {
                 // This accepted dual-address unit cannot consume another
                 // request while its recorded physical read is still pending.
                 #[cfg(test)]
@@ -2040,6 +2047,103 @@ impl Bus {
                     && self.dmac_quiescent(p)
             })
     }
+    /// Continue an owned memory unit while no device or CPU can run.
+    /// The owner precedes refresh and SCU DMA. Each grant still reserves
+    /// the physical bus and each beat completes at its own clock.
+    pub(super) fn grant_fast_span(&mut self, limit: u32) -> Result<u32, ScuError> {
+        #[cfg(test)]
+        if self.transactions.single_dma_beat {
+            self.grant_bus_transaction();
+            return Ok(0);
+        }
+        let mut elapsed = 0;
+        if let Some(p) = self.transactions.dmac_owner
+            && self.transactions.active.is_none()
+            && self.transactions.internal.iter().all(Option::is_none)
+            && self.transactions.reset_owner.is_none()
+            && !self.onchip[0].inhibits_external_bus()
+            && !self.onchip[p as usize].reset_active()
+            && !self.onchip[p as usize].dma_stopped()
+            && (p == Processor::Master || self.slave_enabled)
+            && self.dmac_quiescent(if p == Processor::Master {
+                Processor::Slave
+            } else {
+                Processor::Master
+            })
+        {
+            let i = p as usize;
+            while self.transactions.dmac_owner == Some(p) {
+                if let Some(wait) = self.transactions.dmac_read_wait[i]
+                    && self.transactions.writes[i].is_none()
+                    && self.retained_dmac_read(p, &wait)
+                {
+                    self.transactions.previous_dmac = Some(p);
+                    self.grant_cpu_beat(p, wait.transfer, true);
+                } else if !self.onchip[i].monitors_external_bus()
+                    && self.retained_dmac_write_wait(p)
+                {
+                    let journal = self.transactions.journals[i + 2].get_mut();
+                    let beats = self.transactions.writes[i]
+                        .as_ref()
+                        .map(|w| &w.beats)
+                        .or(journal.pending_write.as_ref())
+                        .unwrap();
+                    let address = beats.front().unwrap().address;
+                    if address >= 0x4000_0000
+                        || !(VRAM..VRAM + 0x80000).contains(&Self::physical(address))
+                    {
+                        break;
+                    }
+                    self.accept_buffered_write(p, true);
+                    assert!(self.grant_buffered_write(p));
+                } else {
+                    break;
+                }
+                #[cfg(any(test, feature = "sound-worker"))]
+                {
+                    self.sound_rendezvous.next_id += 1;
+                    self.sound_rendezvous.active_id = self.sound_rendezvous.next_id;
+                }
+                let clocks = self
+                    .transactions
+                    .active
+                    .as_ref()
+                    .unwrap()
+                    .clocks_left(self.main_clocks)
+                    .max(1);
+                // At a tie devices advance first. Leave both the external
+                // beat and any internal acceptance to the ordinary path.
+                if clocks >= limit - elapsed {
+                    return Ok(elapsed);
+                }
+                #[cfg(test)]
+                {
+                    self.transactions.fast_dma_clocks += u64::from(clocks);
+                }
+                if let Some(accept) = self.transactions.internal[i].take() {
+                    // The internal acceptance takes one clock. The occupied
+                    // buffer prevents another acceptance during this drain.
+                    self.main_clocks = self.main_clocks.wrapping_add(1);
+                    self.complete_bus_transaction(accept)?;
+                    if clocks > 1 && !self.retained_dmac_write_wait(p) {
+                        // Acceptance may have finished the unit. Give any
+                        // new local request its ordinary grant opportunity.
+                        self.grant_bus_transaction();
+                        return Ok(elapsed + 1);
+                    }
+                    self.main_clocks = self.main_clocks.wrapping_add(u64::from(clocks - 1));
+                } else {
+                    self.main_clocks = self.main_clocks.wrapping_add(u64::from(clocks));
+                }
+                elapsed += clocks;
+                let active = self.transactions.active.take().unwrap();
+                self.complete_bus_transaction(active)?;
+            }
+        }
+        self.grant_bus_transaction();
+        Ok(elapsed)
+    }
+
     /// True if the allocation is settled until another operation or clock
     /// and no live IRQ input changed. With the external bus already owned, a
     /// local CPU grant can settle the allocator without changing an IRQ.
@@ -4637,6 +4741,65 @@ mod private_storage_tests {
 mod settled_dmac_grant_tests {
     use super::*;
     use crate::onchip::DMAC;
+
+    #[test]
+    fn relaxed_memory_spans_keep_physical_dma_boundaries() {
+        for burst in [false, true] {
+            let make = |single| {
+                let mut bus = Bus::default();
+                bus.set_fast_running(true);
+                bus.transactions.single_dma_beat = single;
+                bus.dmac_read_tail = true;
+                bus.transactions.dmac_write_wait_enabled = true;
+                bus.onchip[0].write32(0xFFFF_FFE4, 0xA55A_00BC).unwrap();
+                for j in 0..128 {
+                    bus.write32(LOW_WRAM + j * 4, 0x2400_0000 + j).unwrap();
+                }
+                for (offset, value) in [
+                    (0, LOW_WRAM),
+                    (4, VRAM),
+                    (8, 128),
+                    (12, 0x5E05 | if burst { 0x10 } else { 0 }),
+                    (0x30, 1),
+                ] {
+                    bus.onchip[0].write32(DMAC + offset, value).unwrap();
+                }
+                bus
+            };
+            let (mut candidate, mut reference) = (make(false), make(true));
+            for step in 0..512 {
+                let clocks = [1, 4, 11, 32, 128, 2, 7][step % 7];
+                for bus in [&mut candidate, &mut reference] {
+                    bus.fast_advance(clocks).unwrap();
+                }
+                assert_eq!(candidate.main_clocks, reference.main_clocks);
+                assert!(candidate.same_active_cpu_transfers(&reference));
+                assert!(candidate.same_cpu_journals(&reference));
+                assert_eq!(
+                    candidate.transactions.dmac_owner,
+                    reference.transactions.dmac_owner
+                );
+                assert_eq!(
+                    candidate.transactions.dmac_yield,
+                    reference.transactions.dmac_yield
+                );
+                for offset in [0, 4, 8, 12, 0x30] {
+                    assert_eq!(
+                        candidate.onchip[0].read32(DMAC + offset),
+                        reference.onchip[0].read32(DMAC + offset)
+                    );
+                }
+                for j in 0..128 {
+                    assert_eq!(
+                        candidate.read32(VRAM + j * 4),
+                        reference.read32(VRAM + j * 4)
+                    );
+                }
+            }
+            assert!(candidate.transactions.fast_dma_clocks > 0);
+            assert_eq!(candidate.read32(VRAM + 127 * 4), Ok(0x2400_007f));
+        }
+    }
 
     #[test]
     fn buffered_dmac_words_keep_acceptance_and_vdp2_publication_order() {

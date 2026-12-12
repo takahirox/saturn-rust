@@ -7299,6 +7299,42 @@ field 11,000. A test compares the mixed hardware guest with and without the
 repeats, field by field, for whole CPUs, clocks, on-chip issue epochs, audio,
 work RAM and video.
 
+### Retained SH-2 DMA beats during relaxed playback
+
+Related to #288 and #17. A picture upload in the Machi story route
+(field 8,418, counting from zero) took 179,175 iterations of the relaxed
+device loop. Timing the individual phases attributed 8.27 ms to allocation
+and 9.18 ms to completion in an instrumented 34.3 ms field. Those figures
+include timer overhead. Ordinary execution of this field took 20.98 ms
+on the board thread (median of 24 forked repetitions, Sound owner excluded).
+
+An SH-2 that already owns the external bus for a unit takes priority over
+refresh and SCU DMA. During a relaxed slice the CPUs have no scheduled
+requests. When the other DMAC is quiescent and both peripheral buses are
+idle, the owner can continue its retained Work RAM reads or buffered VDP2
+VRAM writes until the next device or slice boundary. The implementation
+rechecks the retained operation, keeps each BSC reservation and completes
+each physical beat separately. It preserves the internal write acceptance
+one clock after issue and returns to arbitration if acceptance allows a
+new request. A beat ending exactly at the boundary stays with the ordinary
+loop so device sampling still precedes completion. Sound DRAM, VDP1 ports,
+new units and the exact scheduler retain their existing paths.
+
+The same native upload took 17.24 ms. At Chrome throttle 2.7 the median
+maximum gap in the 1,200-field story window fell from 60.7 to 49.6 ms,
+with three gaps over 33.4 ms both before and after. Median presentation
+rose from 58.33 to 58.51 fields/s. Each figure uses three separate
+launches. This change does little for the sustained decompression workload
+at fields 8,280–8,312 (mean board time 7.98 ms before and 8.12 ms after).
+The Pixel 7a stability target remains unmet.
+
+Per-field renderer, PCM and instruction-count hashes agreed with eafc87b
+over the story route through 12,000 fields, the opening through 4,500
+and Chaos Seed through 11,000. The reconstructed portrait route also
+reproduced all 11,000 original baseline records. The same one-field
+brightness drop at field 9,392 remains in both relaxed builds. This
+prevents clearing the zero-dark-field compatibility check.
+
 ## Inlining the relaxed SH-2 instruction path
 
 The BIOS logo window (540–839) averaged 199,446 master instructions per
@@ -7332,6 +7368,7 @@ variants have byte-identical executable sections to their respective
 profile builds and differ in 26 data bytes each.
 
 Per-field video, PCM and both instruction counts matched eafc87b through
-12,000 story, 4,500 opening and 11,000 Chaos Seed fields. The existing
-brightness dip at portrait field 9,392 still prevents passing the
-compatibility check. The stable 60 fps target remains open.
+12,000 story, 4,500 opening and 11,000 Chaos Seed fields. The same
+brightness dip at portrait field 9,392 occurs on main and this branch.
+The performance work checks for new or worsened defects. The existing
+dip and the stable 60 fps target remain open.

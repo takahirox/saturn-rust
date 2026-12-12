@@ -1562,7 +1562,9 @@ impl Bus {
                 }
             }
             current = false;
-            self.grant_bus_transaction();
+            let span = self.grant_fast_span(remaining.min(devices - lag))?;
+            lag += span;
+            remaining -= span;
             let delta = remaining
                 .min(devices - lag)
                 .min(self.bus_main_deadline().max(1));
