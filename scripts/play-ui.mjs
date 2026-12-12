@@ -759,21 +759,29 @@ async function framePacing(browser, url) {
         // Keep the fixed rate sample above. With coarse timers even 144 Hz
         // can deliver just 125 real callbacks in two seconds. Keep driving
         // the same timer until the count is met, for at most two more seconds.
-        const deadline = performance.now() + 2000;
-        while (callbacks <= hz && performance.now() < deadline) {
-          await new Promise(resolve => setTimeout(resolve, 50));
+        const extended = callbacks <= hz;
+        if (extended) {
+          const deadline = performance.now() + 2000;
+          while ((callbacks <= hz || pacingMachine.state.frames === before + fields)
+              && performance.now() < deadline) {
+            await new Promise(resolve => setTimeout(resolve, 50));
+          }
         }
         clearInterval(timer);
+        const extraFields = pacingMachine.state.frames - before - fields;
         const totalElapsed = performance.now() - resumed;
         const totalFields = pacingMachine.state.frames - resumeFrom;
         // A burst of future RAF timestamps must never advance guest time.
         const burstFrom = pacingMachine.state.frames;
         for (let i = 0; i < 100; i++) window.deliverFrame(performance.now() + i * 500);
-        return {fields, elapsed, totalFields, totalElapsed, callbacks, withoutRaf, burst: pacingMachine.state.frames - burstFrom};
+        return {fields, elapsed, totalFields, totalElapsed, callbacks, withoutRaf, extended, extraFields,
+          burst: pacingMachine.state.frames - burstFrom};
       }, {hz, quantum, resumed, resumeFrom});
       const fps = data.fields * 1000 / data.elapsed;
       const totalFps = data.totalFields * 1000 / data.totalElapsed;
       assert(data.withoutRaf > 0, `Worker fields must progress without RAF: ${JSON.stringify({hz, quantum, ...data})}`);
+      assert(data.fields > data.withoutRaf, `Worker stalled during RAF: ${JSON.stringify({hz, quantum, ...data})}`);
+      if (data.extended) assert(data.extraFields > 0, `Worker stalled during extra callbacks: ${JSON.stringify({hz, quantum, ...data})}`);
       assert(fps > 0 && fps <= 62, JSON.stringify({hz, quantum, fps, ...data}));
       assert(totalFps > 0 && totalFps <= 62, JSON.stringify({hz, quantum, totalFps, ...data}));
       assert(data.callbacks > hz, `driver must deliver real rounded/duplicate RAF callbacks: ${JSON.stringify({hz, quantum, ...data})}`);
