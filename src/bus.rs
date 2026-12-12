@@ -2449,6 +2449,20 @@ impl Bus {
         }
     }
 
+    fn before_video_write(&mut self) {
+        // A deferred physical slot was already empty before this write's
+        // completion. Preserve its duplicate-edge marker before a flush
+        // or control write invalidates the proof. Other elapsed empty
+        // slots have no observable effect and need no replay.
+        if let Some((field, line, phase, _)) = self.raster.display_slot() {
+            self.vdp2.mark_empty_display_edge(field, line, phase);
+        }
+        self.flush_video();
+        // A flush can discard planned operands before the write. Keep
+        // the board prediction conservative for every video mutation.
+        self.display_deadline = 0;
+    }
+
     fn write_from<const N: usize>(
         &mut self,
         issuer: Processor,
@@ -2467,17 +2481,7 @@ impl Bus {
         if (vdp1::FRAMEBUFFER..vdp1::REGISTERS + 0x18).contains(&address)
             || (VRAM..VDP2 + 0x120).contains(&address)
         {
-            // A deferred physical slot was already empty before this write's
-            // completion. Preserve its duplicate-edge marker before a flush
-            // or control write invalidates the proof. Other elapsed empty
-            // slots have no observable effect and need no replay.
-            if let Some((field, line, phase, _)) = self.raster.display_slot() {
-                self.vdp2.mark_empty_display_edge(field, line, phase);
-            }
-            self.flush_video();
-            // A flush can discard planned operands before the write. Keep
-            // the board prediction conservative for every video mutation.
-            self.display_deadline = 0;
+            self.before_video_write();
         }
         if !address.is_multiple_of(N as u32) {
             return Err(BusError::Unaligned { address, width: N });
