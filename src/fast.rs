@@ -197,6 +197,10 @@ impl Machine {
         self.bus.set_fast_running(true);
         let result = self.run_fast_fields(target);
         if let Ok(progress @ (FieldProgress::Yield | FieldProgress::Hold)) = result {
+            // A host can drain video before resuming the field. Attach the
+            // pending VDP1 front changes while their quiet advance is held.
+            #[cfg(any(test, feature = "video-worker"))]
+            self.bus.settle_video_front();
             // The field continues: keep the relaxed bus state and each
             // CPU's issue time, which may trail the board.
             self.fast.resume = Some((self.bus.main_clocks, self.fast.time));

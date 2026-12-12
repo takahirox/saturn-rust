@@ -767,6 +767,51 @@ fn quiet_advances_apply_front_changes_in_order_before_the_next_raster_event() {
 }
 
 #[test]
+fn a_mid_field_video_flush_includes_deferred_front_changes() {
+    let replay = |eager| {
+        let mut image = vec![0; crate::bus::BIOS_SIZE];
+        image[..4].copy_from_slice(&0x100u32.to_be_bytes());
+        image[4..8].copy_from_slice(&(crate::bus::HIGH_WRAM + 0x1000).to_be_bytes());
+        image[0x100..0x102].copy_from_slice(&0x001bu16.to_be_bytes()); // SLEEP
+        let mut m = crate::Machine::new();
+        assert!(m.enable_video_transport(true));
+        m.reset(crate::Boot::ExternalBios(&image)).unwrap();
+        m.set_fast_mode(true);
+        m.bus.eager_front = eager;
+        m.bus.write32(crate::sound::SOUND_RAM + 4, 0x100).unwrap();
+        m.bus
+            .write16(crate::sound::SOUND_RAM + 0x100, 0x60fe)
+            .unwrap(); // BRA.S self
+        m.bus.set_sound_enabled(true).unwrap();
+        m.set_remote_sound(true);
+        m.configure_remote_sound(1, 1);
+        let mut renderer = Renderer::default();
+        assert_eq!(
+            m.advance_remote_sound_field().unwrap(),
+            crate::fast::FieldProgress::Yield
+        );
+        m.bus.vdp1.write_front(16, &[0x87, 0x65]);
+        assert_eq!(
+            m.advance_remote_sound_field().unwrap(),
+            crate::fast::FieldProgress::Yield
+        );
+        // The field is still in progress. A video write can flush scanout
+        // before another raster advance has a chance to attach the patch.
+        m.flush_video_output();
+        m.bus.write16(VDP2 + 0x70, 0x123).unwrap();
+        for chunk in m.take_video_chunks() {
+            renderer.replay_bytes(&chunk).unwrap();
+        }
+        assert!(renderer.sprites.display_surface() == m.bus.vdp1.display_surface());
+        renderer
+    };
+    let (eager, deferred) = (replay(true), replay(false));
+    assert!(eager.sprites.display_surface() == deferred.sprites.display_surface());
+    assert_eq!(eager.raster.counters(), deferred.raster.counters());
+    assert!(eager.video.scanning == deferred.video.scanning);
+}
+
+#[test]
 fn deferred_front_changes_reach_the_renderer_at_every_raster_event_and_bus_write() {
     // Relaxed line rendering reads an event-free advance's front changes
     // only when the held advance is recorded. A twin reads them after each

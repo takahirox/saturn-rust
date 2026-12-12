@@ -7591,3 +7591,8 @@ In three alternating Chrome launches at throttle 2.7 the median logo
 count above 20 ms fell from 40 to 14. The limit is three. A comparison
 with forced journal drains at every Sound yield preserved all 27,500
 field records across the three routes.
+
+A host may also request a prefix while the relaxed field is suspended.
+Before returning a yield or hold, attach any VDP1 front changes to the
+pending raster advance. Draining that advance without the changes would
+leave a following register write able to scan the previous front.
