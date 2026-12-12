@@ -2215,6 +2215,7 @@ impl Bus {
     }
 
     // SH7604 §2.3: P1 cache-through accesses share the external physical bus.
+    #[inline(always)]
     fn physical(address: u32) -> u32 {
         let address = if (0x2000_0000..0x4000_0000).contains(&address) {
             address - 0x2000_0000
