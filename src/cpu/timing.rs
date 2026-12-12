@@ -144,9 +144,11 @@ impl Instruction {
         }
     }
 
+    #[inline(always)]
     pub fn prepared_scalar(self) -> Option<super::scalar::Kind> {
         super::scalar::decode_prepared((self.0 >> 56) as u8)
     }
+    #[inline(always)]
     pub fn prepared_load(self, opcode: u16, s: &super::CpuState) -> Option<(u32, u32)> {
         let class = (self.0 >> 56) as u8;
         if class & 0x40 == 0 {
@@ -173,10 +175,12 @@ impl Instruction {
         Some((address, width))
     }
 
+    #[inline(always)]
     pub fn control_flags(self) -> u8 {
         (self.0 >> 48) as u8
     }
 
+    #[inline(always)]
     pub fn states(self, t: bool) -> u32 {
         (self.0 >> (40 + u32::from(t) * 4) & 15) as u32
     }
@@ -245,6 +249,7 @@ const fn make_instructions() -> [Instruction; 65536] {
 #[allow(long_running_const_eval)]
 static INSTRUCTIONS: [Instruction; 65536] = make_instructions();
 
+#[inline(always)]
 pub(super) fn instruction(opcode: u16) -> Instruction {
     INSTRUCTIONS[usize::from(opcode)]
 }
@@ -291,6 +296,7 @@ impl LoadPipeline {
         self.next_ex = self.next_ex.map(|at| at + clocks);
     }
 
+    #[inline(always)]
     pub fn issue_clock(&mut self, now: u64) -> u64 {
         self.issue_overlap = u32::from(self.next_ex.take().is_some_and(|ex| now == ex + 1));
         now - u64::from(self.issue_overlap)
@@ -311,6 +317,7 @@ impl LoadPipeline {
         self.fetch_split = split;
     }
 
+    #[inline(always)]
     pub fn issue_instruction(&mut self, instruction: Instruction) -> u32 {
         let uses = (instruction.0 >> (u32::from(self.forward_store_data) * 17)) as u32 & 0x1FFFF;
         let hazard = !self.fetch_split

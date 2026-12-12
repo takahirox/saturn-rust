@@ -355,6 +355,7 @@ impl Cache {
         // H §8.5.4: ways 0/1 are RAM in TW mode, never tag matches.
         if self.control & 8 != 0 { 2 } else { 0 }
     }
+    #[inline(always)]
     fn hit_way(&self, address: u32) -> Option<usize> {
         let (set, tag, _) = Self::parts(address);
         let lookup = self.lookup[set].load(Ordering::Relaxed);
@@ -387,6 +388,7 @@ impl Cache {
     pub(crate) fn peek_cached<const N: usize>(&self, address: u32) -> Option<[u8; N]> {
         self.peek_cached_touch(address).map(|(bytes, _)| bytes)
     }
+    #[inline(always)]
     pub(crate) fn peek_cached_touch<const N: usize>(
         &self,
         address: u32,
@@ -408,7 +410,7 @@ impl Cache {
     }
     /// Relaxed playback: a cache hit without its replacement update, for
     /// cached RAM or BIOS (never the SMPC, whose width rules need the bus).
-    #[inline]
+    #[inline(always)]
     pub(crate) fn relaxed_peek<const N: usize>(
         &self,
         address: u32,
@@ -418,6 +420,7 @@ impl Cache {
         }
         self.peek_cached_touch(address)
     }
+    #[inline(always)]
     pub(crate) fn publish_touch(&mut self, touch: CacheTouch) {
         self.touch(usize::from(touch.set), usize::from(touch.way));
     }
