@@ -310,6 +310,52 @@ fn width(address: u32, remaining: u32) -> usize {
     }
 }
 
+impl super::Scu {
+    /// Pick the same highest pending channel as prepare_dma_cycle. With
+    /// both CPU queues empty no A-bus start can be held. Consume only
+    /// whole, already pipelined units. Leave the final write, IRQ, table
+    /// changes and any region crossing to the ordinary phase machinery.
+    pub(crate) fn take_vdp1_words(
+        &mut self,
+        credits: [u32; 3],
+        limit: u32,
+    ) -> Option<(usize, u32, u32, u32)> {
+        use crate::{
+            bus::{HIGH_WRAM, WRAM_SIZE},
+            vdp1,
+        };
+        let index = self.channels.iter().rposition(Channel::pending)?;
+        let channel = &mut self.channels[index];
+        let t = channel.active.as_mut()?;
+        if credits[index] == 0
+            || channel.add != 0x101
+            || !t.buffer.is_empty()
+            || t.write_unit != 0
+            || t.unread != t.unwritten
+            || t.unread <= 4
+            || (t.source | t.destination) & 3 != 0
+            || !(HIGH_WRAM..HIGH_WRAM + WRAM_SIZE as u32).contains(&t.source)
+            || !(vdp1::VRAM..vdp1::FRAMEBUFFER).contains(&t.destination)
+        {
+            return None;
+        }
+        let words = limit
+            .min((t.unread - 1) / 4)
+            .min((HIGH_WRAM + WRAM_SIZE as u32 - 1 - t.source) / 4)
+            .min((vdp1::FRAMEBUFFER - t.destination) / 4);
+        // A subsequent write beat validates the incremented source when
+        // data remains. Leave a read crossing that boundary to arbitration.
+        if words == 0 {
+            return None;
+        }
+        let result = (index, t.source, t.destination, words);
+        t.source += words * 4;
+        t.destination += words * 4;
+        t.unread -= words * 4;
+        t.unwritten -= words * 4;
+        Some(result)
+    }
+}
 #[cfg(test)]
 mod tests {
     use super::*;

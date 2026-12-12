@@ -2039,6 +2039,10 @@ impl Bus {
     /// on-chip peripheral phase is in flight. Only a device event or a CPU
     /// can change this, so devices may then lag over VDP1 front changes.
     pub(crate) fn fast_bus_quiet(&self) -> bool {
+        !self.scu.dma_pending() && self.fast_bus_free()
+    }
+    /// No active grant or pending request outside the SCU.
+    fn fast_bus_free(&self) -> bool {
         self.transactions.active.is_none()
             && self.transactions.internal.iter().all(Option::is_none)
             && !self.transactions.dmac_yield
@@ -2051,7 +2055,6 @@ impl Bus {
                 .all(VecDeque::is_empty)
             && self.transactions.writes.iter().all(Option::is_none)
             && !self.onchip[0].refresh_pending()
-            && !self.scu.dma_pending()
             && [Processor::Master, Processor::Slave].into_iter().all(|p| {
                 let journal = self.transactions.journals[p as usize].borrow();
                 journal.pending_write.is_none()
@@ -2212,6 +2215,60 @@ impl Bus {
         }
         Some(times[5])
     }
+    /// With no competitors, external monitors or intervening events, a
+    /// credited high RAM read occupies one clock and the two VDP1 writes
+    /// occupy one each (scu_read_ahead). At a tie devices go first.
+    fn fast_scu_words(&mut self, limit: u32) -> Option<u32> {
+        if limit <= 3
+            || !self.fast_running
+            || !self.fast_bus_free()
+            || self.transactions.lock.is_some()
+            || self.onchip[0].inhibits_external_bus()
+            || self.onchip[0].external_bus_width(HIGH_WRAM) != 4
+            || self.transactions.scu_units.iter().any(Option::is_some)
+            || self.transactions.journals[..2]
+                .iter()
+                .any(|j| j.borrow().pipeline_wait.is_some())
+            || self.onchip.iter().any(|c| c.monitors_external_bus())
+        {
+            return None;
+        }
+        let (channel, src, dst, words) = self
+            .scu
+            .take_vdp1_words(self.transactions.scu_read_ahead, (limit - 1) / 3)?;
+        if self.external_owner.get().is_some() {
+            self.release_external_bus();
+        }
+        for k in 0..words {
+            let at = src + 4 * k;
+            // Read-ahead hides waits, but the BSC still sees the address
+            // and consumes the wait latch at each grant.
+            self.onchip[0].external_access(at, 4, false, true, true);
+            self.onchip[0].take_wait_clocks();
+            self.main_clocks = self.main_clocks.wrapping_add(1);
+            let value = self.read::<4>(at).expect("aligned high RAM");
+            let offset = (dst + 4 * k - vdp1::VRAM) as usize;
+            self.main_clocks = self.main_clocks.wrapping_add(1);
+            self.vdp1.vram[offset..offset + 2].copy_from_slice(&value[..2]);
+            self.main_clocks = self.main_clocks.wrapping_add(1);
+            self.vdp1.vram[offset + 2..offset + 4].copy_from_slice(&value[2..]);
+        }
+        self.charge_fast_vdp1_busy((true, false), words * 2);
+        // Each read consumes its channel's credit and clears all others.
+        // Both halfwords replenish it before the next unit.
+        self.transactions.scu_read_ahead = [0; 3];
+        self.transactions.scu_read_ahead[channel] = 2;
+        #[cfg(any(test, feature = "sound-worker"))]
+        {
+            self.sound_rendezvous.next_id += u64::from(words * 3);
+            self.sound_rendezvous.active_id = self.sound_rendezvous.next_id;
+        }
+        #[cfg(test)]
+        {
+            self.transactions.fast_dma_clocks += u64::from(words * 3);
+        }
+        Some(words * 3)
+    }
     /// Continue an owned memory unit while no device or CPU can run.
     /// The owner precedes refresh and SCU DMA. Each grant still reserves
     /// the physical bus and each beat completes at its own clock.
@@ -2220,6 +2277,12 @@ impl Bus {
         if self.transactions.single_dma_beat {
             self.grant_bus_transaction();
             return Ok(0);
+        }
+        if self.scu.dma_pending()
+            && let Some(clocks) = self.fast_scu_words(limit)
+        {
+            self.grant_bus_transaction();
+            return Ok(clocks);
         }
         let mut elapsed = 0;
         if let Some(p) = self.transactions.dmac_owner
@@ -4910,6 +4973,135 @@ mod settled_dmac_grant_tests {
     use super::*;
     use crate::onchip::DMAC;
 
+    #[test]
+    fn relaxed_scu_upload_checks_the_next_source_before_writing() {
+        let make = |single| {
+            let mut bus = Bus::default();
+            bus.set_fast_running(true);
+            bus.transactions.single_dma_beat = single;
+            bus.onchip[0].write32(0xFFFF_FFE4, 0xA55A_00FC).unwrap();
+            let source = HIGH_WRAM + WRAM_SIZE as u32 - 8;
+            bus.write32(source, 0x1234_5678).unwrap();
+            bus.write32(source + 4, 0x89ab_cdef).unwrap();
+            for (offset, value) in [
+                (0, source),
+                (4, vdp1::VRAM),
+                (8, 12),
+                (12, 0x101),
+                (20, 7),
+                (16, 0x101),
+            ] {
+                bus.write32(SCU + offset, value).unwrap();
+            }
+            bus
+        };
+        // Channel::beat validates the advanced source again before the
+        // first write. Compare the illegal DMA interrupt at every cut.
+        for clocks in (1..=16).chain([64]) {
+            let (mut candidate, mut reference) = (make(false), make(true));
+            assert_eq!(
+                candidate.fast_advance(clocks),
+                reference.fast_advance(clocks)
+            );
+            if clocks == 64 {
+                assert_eq!(reference.read32(SCU + 0xa4).unwrap() & 0x1000, 0x1000);
+                assert_eq!(
+                    &reference.vdp1.vram[..8],
+                    &[0x12, 0x34, 0x56, 0x78, 0, 0, 0, 0]
+                );
+            }
+            assert_eq!(&candidate.vdp1.vram[..8], &reference.vdp1.vram[..8]);
+            assert_eq!(candidate.read32(SCU + 0xa4), reference.read32(SCU + 0xa4));
+            assert_eq!(candidate.main_clocks, reference.main_clocks);
+            assert_eq!(
+                candidate.transactions.scu_read_ahead,
+                reference.transactions.scu_read_ahead
+            );
+            assert_eq!(
+                candidate.sound_rendezvous.next_id,
+                reference.sound_rendezvous.next_id
+            );
+        }
+    }
+
+    #[test]
+    fn relaxed_scu_upload_preserves_each_visible_bus_boundary() {
+        for (width, stride, eligible) in [
+            (0xfc, 0x101, true),
+            (0xbc, 0x101, false),
+            (0xfc, 0x102, false),
+        ] {
+            let make = |single| {
+                let mut bus = Bus::default();
+                bus.set_fast_running(true);
+                bus.transactions.single_dma_beat = single;
+                bus.onchip[0]
+                    .write32(0xFFFF_FFE4, 0xA55A_0000 | width)
+                    .unwrap();
+                for k in 0..128 {
+                    bus.write32(HIGH_WRAM + 4 * k, 0x5a00_b100 + 0x10001 * k)
+                        .unwrap();
+                }
+                for (offset, value) in [
+                    (0, HIGH_WRAM),
+                    (4, vdp1::VRAM),
+                    (8, 512),
+                    (12, stride),
+                    (20, 0x10107),
+                    (16, 0x101),
+                ] {
+                    bus.write32(SCU + offset, value).unwrap();
+                }
+                bus
+            };
+            let (mut candidate, mut reference) = (make(false), make(true));
+            for step in 0..1024 {
+                let clocks = [1, 3, 4, 11, 17, 2, 64][step % 7];
+                for bus in [&mut candidate, &mut reference] {
+                    if step == 3 {
+                        // A new, higher-priority channel can preempt the upload.
+                        for (offset, value) in [
+                            (0, HIGH_WRAM + 256),
+                            (4, vdp1::VRAM + 1024),
+                            (8, 4),
+                            (12, 0x101),
+                            (20, 7),
+                            (16, 0x101),
+                        ] {
+                            bus.write32(SCU + 0x40 + offset, value).unwrap();
+                        }
+                    }
+                    bus.fast_advance(clocks).unwrap();
+                }
+                assert_eq!(candidate.main_clocks, reference.main_clocks);
+                assert!(candidate.same_active_cpu_transfers(&reference));
+                assert_eq!(candidate.external_owner, reference.external_owner);
+                candidate.onchip[0].assert_cached_read_bus_matches(&reference.onchip[0]);
+                assert_eq!(candidate.fast_vdp1_busy, reference.fast_vdp1_busy);
+                assert_eq!(&candidate.vdp1.vram[..1036], &reference.vdp1.vram[..1036]);
+                assert_eq!(
+                    candidate.transactions.scu_read_ahead,
+                    reference.transactions.scu_read_ahead
+                );
+                assert_eq!(
+                    candidate.sound_rendezvous.next_id,
+                    reference.sound_rendezvous.next_id
+                );
+                for offset in [0, 4, 0x7c, 0xa4] {
+                    assert_eq!(
+                        candidate.read32(SCU + offset),
+                        reference.read32(SCU + offset)
+                    );
+                }
+                if !reference.scu.dma_pending() {
+                    break;
+                }
+            }
+            assert!(!candidate.scu.dma_pending());
+            assert_eq!(candidate.read32(SCU + 0xa4).unwrap() & 0xa00, 0xa00);
+            assert_eq!(candidate.transactions.fast_dma_clocks > 0, eligible);
+        }
+    }
     #[test]
     fn relaxed_memory_spans_keep_physical_dma_boundaries() {
         for burst in [false, true] {
