@@ -448,6 +448,23 @@ impl Bsc {
         Some((head + suffix, u64::from(beats)))
     }
 
+    pub(super) fn longword_sdram(&self, address: u32) -> bool {
+        self.interface(address) == Interface::Sdram && self.bus_width(address) == 4
+    }
+
+    /// H §7.5. After the head of a four-word SDRAM read the row is
+    /// established, recovery is covered by busy time and the middle two
+    /// words take one base clock each. Relaxed issue reserves all four
+    /// beats before advancing time. Keep the actual tail for precharge.
+    pub(super) fn finish_relaxed_refill(&self, last: u32) -> (u32, u32) {
+        debug_assert!(self.longword_sdram(last));
+        debug_assert_eq!(self.burst_words.get(), 1);
+        self.burst_words.set(3);
+        self.extend_access(2);
+        let (base, waits) = self.access_timing(last, 4, false, false, true);
+        (2 + base, waits)
+    }
+
     pub fn extend_access(&self, clocks: u32) {
         if let Some(mut access) = self.access.get() {
             access.busy = access.busy.saturating_add(clocks);
@@ -1117,6 +1134,37 @@ mod cached_refill_tests {
             clocks += base + waits;
         }
         (clocks, count as u64)
+    }
+
+    #[test]
+    fn relaxed_sdram_refill_preserves_both_clock_counts_and_protocol() {
+        for mcr in [0x0040, 0x0240, 0xC040, 0xC240] {
+            for wcr in [0, 0x5555, 0xAAAA, 0xAAFF] {
+                for previous in [LOW_WRAM, HIGH_WRAM, HIGH_WRAM + 0x400] {
+                    for offset in [0, 4, 8, 12] {
+                        let mut bus = Bsc::default();
+                        bus.write(BSC, 0xA55A_0401).unwrap();
+                        bus.write(BSC + 8, 0xA55A_0000 | wcr).unwrap();
+                        bus.write(BSC + 12, 0xA55A_0000 | mcr).unwrap();
+                        bus.access_timing(previous, bus.bus_width(previous), false, true, true);
+                        bus.refresh_remaining.set(12);
+                        let at = |i: u32| HIGH_WRAM | ((offset + 4 * i) & 15);
+                        assert!(bus.longword_sdram(at(1)));
+                        bus.access_timing(at(1), 4, false, true, false);
+                        let reference = bus.clone();
+                        let mut total = (0, 0);
+                        for i in 2..=4 {
+                            let (base, waits) =
+                                reference.access_timing(at(i), 4, false, false, i == 4);
+                            total.0 += base;
+                            total.1 += waits;
+                        }
+                        assert_eq!(bus.finish_relaxed_refill(at(4)), total);
+                        assert_eq!(bus, reference);
+                    }
+                }
+            }
+        }
     }
 
     #[test]

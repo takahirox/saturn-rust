@@ -183,6 +183,16 @@ impl OnChip {
         self.bsc.commit_read_protocol(&plan);
         Some(times)
     }
+    pub(crate) fn longword_sdram(&self, address: u32) -> bool {
+        self.bsc.longword_sdram(address)
+    }
+
+    pub(crate) fn finish_relaxed_refill(&self, last: u32) -> u32 {
+        let (base, waits) = self.bsc.finish_relaxed_refill(last);
+        self.add_wait_clocks(waits);
+        base
+    }
+
     pub(crate) fn external_access(
         &self,
         physical_address: u32,

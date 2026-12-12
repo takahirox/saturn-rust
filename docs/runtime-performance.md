@@ -7396,3 +7396,28 @@ median maximum gap over the 1,200-field story window fell from 48.0 to
 34.0 ms. The count over 20 ms rose from 107 to 111. The busy decoding
 fields still need separate work. The 27,500 per-field comparisons of
 video, PCM and both instruction counts matched the original reference.
+
+## Relaxed high Work RAM cache refills
+
+After the DMA change, a native count in the logo window showed about
+30,500 high RAM refill beats per field. During picture decompression
+it reached 38,600. The measured cost of the external read groups was
+about 0.86 and 0.69 ms per field respectively, after subtracting the
+timer cost. These are upper bounds on the savings.
+
+When the CPU can read all four longwords of a high RAM line without a
+scheduler cut or peer bus monitor, the relaxed path now reads the line
+once. It reserves the real wrapped first beat, so ownership, row selection,
+posted store drain and cycle-steal costs still apply. The two middle SDRAM
+words take one base clock each. The last access uses normal timing for the
+requested longword and precharge. The BSC sees the original address pins
+even when the backing storage is mirrored. Cache lookup, replacement and
+publication use the existing cache code. Scheduled transfers, narrower
+interfaces and devices keep the per-beat path.
+
+Native mean board time fell from 5.71 to 5.38 ms in the logo window and
+from 7.12 to 6.39 ms on fields 8,280 through 8,311. Median throughput in
+three Chrome launches at throttle 2.7 rose from 48.20 to 53.51 fields/s
+in the logo and from 59.23 to 59.73 in the story. The story count above
+20 ms fell from 111 to 43. The median maximum rose from 34.0 to 35.5 ms.
+Upload spikes and the remaining CPU work still prevent stable 60 fps.
