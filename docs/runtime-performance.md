@@ -7509,3 +7509,34 @@ In three Chrome launches at throttle 2.7 the median logo rate improved
 from 56.34 to 57.19 fields/s. The median story maximum fell from 31.8
 to 29.3 ms. The concurrent sweep also had a large spread in gaps above
 20 ms, including 38, 27 and 0 in the Chunsoft window.
+
+## SCU uploads from high Work RAM to VDP1
+
+Profiling the startup logo attributed 401 of 1,929 native samples to
+board advancement, including 174 in the bus grant path. Across 300
+fields, the SCU averaged 2,483 aligned high RAM reads and 4,967 VDP1
+halfword writes per field. In the active portion of the logo this work
+concentrated on alternating fields.
+
+Relaxed playback can consume complete longwords when the highest-priority
+channel already has read-ahead credit and increments both addresses
+contiguously. No other request, monitor or partially sampled unit may
+intervene. Each read still drives the 32-bit BSC and consumes its waits.
+Read-ahead makes one clock visible and each B-bus write takes one clock.
+Charge both VDP1 port clocks and leave two clocks of credit on this
+channel only. Stop strictly before device deadlines and slice ends.
+Normal arbitration handles the last transfer, interrupt and descriptor
+changes, as well as crossings into another region.
+
+The original guest test compares with one-beat arbitration after varying
+slice lengths, including preemption, narrow reads and a different stride.
+It checks physical bus state, transfer progress, video data, port clocks,
+read-ahead, Sound grant IDs and interrupts. A second profile attributed
+13.9% of samples to board advancement, down from 20.8%. Full-window
+mean board time fell from 4.70 to 4.19 ms natively and from 5.45 to
+5.12 ms in standalone Wasm.
+
+In three Chrome launches at throttle 2.7 the median logo rate improved
+from 57.19 to 59.85 fields/s and the median count above 20 ms fell
+from 80 to 29. All three maxima were at most 25 ms. The count still
+exceeds the limit of three.
