@@ -39,6 +39,7 @@ impl CacheSet {
         ways & (0xF << first_way)
     }
 
+    #[inline(always)]
     fn first_match(&self, tag: u32, first_way: usize) -> Option<usize> {
         let ways = self.matching_ways(tag, first_way);
         (ways != 0).then(|| ways.trailing_zeros() as usize)
@@ -326,6 +327,7 @@ impl Cache {
             (address & 15) as usize,
         )
     }
+    #[inline(always)]
     fn touch(&mut self, set: usize, way: usize) {
         if let Some(log) = &mut self.loop_touches {
             log.touches.push(CacheTouch {
@@ -335,6 +337,7 @@ impl Cache {
         }
         self.lru[set] = Self::touch_replacement(self.lru[set], way);
     }
+    #[inline(always)]
     fn touch_replacement(lru: u8, way: usize) -> u8 {
         let (mask, value) = [(0x38, 0), (0x26, 0x20), (0x15, 0x14), (0x0B, 0x0B)][way];
         (lru & !mask) | value
@@ -498,6 +501,7 @@ impl Cache {
         self.touch(set, way);
         Ok(Some(bytes))
     }
+    #[inline(always)]
     pub fn written<const N: usize>(&mut self, address: u32, bytes: [u8; N]) {
         let mut ways = self.written_ways(address);
         let (set, _, offset) = Self::parts(address);
@@ -511,6 +515,7 @@ impl Cache {
             ways &= ways - 1;
         }
     }
+    #[inline(always)]
     fn written_ways(&self, address: u32) -> u8 {
         if address >= 0x2000_0000 || self.control & 1 == 0 {
             return 0;

@@ -7488,3 +7488,24 @@ In a separate lower-load comparison alternating the two builds, the
 median story maximum fell from 34.4 to 30.0 ms. Counts above 20 ms
 were 4, 5, 7 before and 7, 4, 4 after. All three new runs passed the
 story limits, with an unchanged median rate of 59.83 fields/s.
+
+## Inlining cache and physical address helpers
+
+During the active part of the startup logo, 869 of 1,917 native samples
+were in the fast CPU loop. Fetch, operand reads and writes accounted for
+17.3%, 14.0% and 13.9% of that loop respectively. Keep physical address
+decoding, the four-way tag search, replacement updates and write-through
+helpers visible at the call sites. The lookup and update rules stay the
+same. In particular a speculative lookup still defers its replacement
+update until commitment.
+
+In a second logo profile, fetch, reads and writes took 13.7%, 13.3% and
+12.6% of 904 CPU samples. Across the full logo window mean board time
+changed from 4.81 to 4.70 ms natively and 5.76 to 5.45 ms in standalone
+Wasm. Decompression was flat natively (5.88 to 5.90 ms) and improved in
+Wasm (6.89 to 6.63 ms).
+
+In three Chrome launches at throttle 2.7 the median logo rate improved
+from 56.34 to 57.19 fields/s. The median story maximum fell from 31.8
+to 29.3 ms. The concurrent sweep also had a large spread in gaps above
+20 ms, including 38, 27 and 0 in the Chunsoft window.
