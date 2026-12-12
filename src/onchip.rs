@@ -150,6 +150,39 @@ impl OnChip {
         self.bsc.release_shared_bus();
     }
 
+    /// Plan the remaining low RAM reads and three buffered longwords.
+    /// Access times accumulate until the next device event. Keep the live
+    /// BSC unchanged on a tie or an earlier cut so ordinary grants can run.
+    pub(crate) fn commit_dmac_prefix(
+        &self,
+        src: u32,
+        dst: u32,
+        limit: u32,
+        start: u32,
+    ) -> Option<[u32; 6]> {
+        if self.pending_wait_clocks() != 0 {
+            return None;
+        }
+        let plan = self.bsc.clone();
+        let mut at = 0;
+        for k in start..8 {
+            let (base, waits) = plan.access_timing(src + 2 * k, 2, false, k == 0, k == 7);
+            at += base + waits;
+        }
+
+        let mut times = [0; 6];
+        for (k, t) in times.iter_mut().enumerate() {
+            let (base, waits) =
+                plan.access_timing(dst + 2 * k as u32, 2, true, k % 2 == 0, k % 2 == 1);
+            at += base + waits;
+            if at >= limit {
+                return None;
+            }
+            *t = at;
+        }
+        self.bsc.commit_read_protocol(&plan);
+        Some(times)
+    }
     pub(crate) fn external_access(
         &self,
         physical_address: u32,
