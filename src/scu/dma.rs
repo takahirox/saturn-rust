@@ -341,8 +341,13 @@ impl super::Scu {
         }
         let words = limit
             .min((t.unread - 1) / 4)
-            .min((HIGH_WRAM + WRAM_SIZE as u32 - t.source) / 4)
+            .min((HIGH_WRAM + WRAM_SIZE as u32 - 1 - t.source) / 4)
             .min((vdp1::FRAMEBUFFER - t.destination) / 4);
+        // A subsequent write beat validates the incremented source when
+        // data remains. Leave a read crossing that boundary to arbitration.
+        if words == 0 {
+            return None;
+        }
         let result = (index, t.source, t.destination, words);
         t.source += words * 4;
         t.destination += words * 4;

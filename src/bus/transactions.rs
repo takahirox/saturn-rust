@@ -4974,6 +4974,57 @@ mod settled_dmac_grant_tests {
     use crate::onchip::DMAC;
 
     #[test]
+    fn relaxed_scu_upload_checks_the_next_source_before_writing() {
+        let make = |single| {
+            let mut bus = Bus::default();
+            bus.set_fast_running(true);
+            bus.transactions.single_dma_beat = single;
+            bus.onchip[0].write32(0xFFFF_FFE4, 0xA55A_00FC).unwrap();
+            let source = HIGH_WRAM + WRAM_SIZE as u32 - 8;
+            bus.write32(source, 0x1234_5678).unwrap();
+            bus.write32(source + 4, 0x89ab_cdef).unwrap();
+            for (offset, value) in [
+                (0, source),
+                (4, vdp1::VRAM),
+                (8, 12),
+                (12, 0x101),
+                (20, 7),
+                (16, 0x101),
+            ] {
+                bus.write32(SCU + offset, value).unwrap();
+            }
+            bus
+        };
+        // Channel::beat validates the advanced source again before the
+        // first write. Compare the illegal DMA interrupt at every cut.
+        for clocks in (1..=16).chain([64]) {
+            let (mut candidate, mut reference) = (make(false), make(true));
+            assert_eq!(
+                candidate.fast_advance(clocks),
+                reference.fast_advance(clocks)
+            );
+            if clocks == 64 {
+                assert_eq!(reference.read32(SCU + 0xa4).unwrap() & 0x1000, 0x1000);
+                assert_eq!(
+                    &reference.vdp1.vram[..8],
+                    &[0x12, 0x34, 0x56, 0x78, 0, 0, 0, 0]
+                );
+            }
+            assert_eq!(&candidate.vdp1.vram[..8], &reference.vdp1.vram[..8]);
+            assert_eq!(candidate.read32(SCU + 0xa4), reference.read32(SCU + 0xa4));
+            assert_eq!(candidate.main_clocks, reference.main_clocks);
+            assert_eq!(
+                candidate.transactions.scu_read_ahead,
+                reference.transactions.scu_read_ahead
+            );
+            assert_eq!(
+                candidate.sound_rendezvous.next_id,
+                reference.sound_rendezvous.next_id
+            );
+        }
+    }
+
+    #[test]
     fn relaxed_scu_upload_preserves_each_visible_bus_boundary() {
         for (width, stride, eligible) in [
             (0xfc, 0x101, true),
