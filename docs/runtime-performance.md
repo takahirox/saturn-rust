@@ -7439,3 +7439,26 @@ from 53.51 to 57.04 fields/s. Gaps above 20 ms fell from 107 to 79 there
 and from 43 to 11 in the story. The movie median moved from 8 to 20 gaps
 with counts of 31, 20 and 4 on the new build. Timing varied with host
 load. The story passed every limit in one launch out of three.
+
+## Direct retirement of register operations and branches
+
+Register-only scalar operations and branches together accounted for 67%
+of relaxed instructions in the Chunsoft window, 71% on the title and in
+the movie, and 70% during picture decompression. These counts describe
+the instruction mix. A native profile of the movie attributed 792 of
+2,084 samples in the reported hot functions to the CPU loop itself,
+including inlined work. The sample also includes Sound and video replay.
+
+The relaxed tier now completes these two classes before constructing the
+operand and multiplier dispatch. All paths share fetch commitment, issue,
+load interlocks and retirement. A conditional branch still inhibits the
+appropriate interrupt even if it does not redirect. The fast loop checks
+its clock and idle criteria after each instruction as before.
+
+Mean native board time fell from 6.42 to 5.91 ms during decompression
+and from 4.34 to 3.86 ms in the movie. At throttle 2.7, the median of
+three Chrome launches had one gap above 20 ms in both the Chunsoft and
+movie windows, down from 62 and 20 respectively. All three title runs
+kept audio at full speed. Each still had a gap above 33 ms. The story
+median fell from 11 to 4 gaps above 20 ms, but its three maximum gaps
+were 34.7, 33.3 and 33.9 ms. The BIOS logo still needs separate work.

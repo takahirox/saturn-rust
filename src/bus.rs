@@ -3237,6 +3237,7 @@ impl Memory for CpuBus<'_> {
     }
     #[inline(always)]
     fn relaxed_read(&self, address: u32, width: u32) -> Result<u32, BusError> {
+        #[inline(always)]
         fn hit<const N: usize>(bus: &CpuBus, address: u32) -> Result<u32, BusError> {
             if bus.cached {
                 let mut cache = bus.bus.cache[bus.processor as usize].borrow_mut();

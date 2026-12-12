@@ -19,7 +19,6 @@ use crate::bus::Memory;
 const READ: &str = "RAM, BIOS and cache reads cannot fail";
 
 enum Operation {
-    Scalar(scalar::Kind),
     /// Address, width and whether the operand is outside RAM and BIOS.
     Load(u32, u32, bool),
     Store {
@@ -28,7 +27,6 @@ enum Operation {
         value: u32,
         device: bool,
     },
-    Branch(Branch),
     /// Register multiply, CLRMAC or STS MACH/MACL.
     Multiply,
     /// MAC.W/MAC.L: operand width and the Rn and Rm operand addresses.
@@ -105,6 +103,26 @@ impl Cpu {
             // Slot-illegal instruction: the ordinary step raises it.
             return None;
         }
+        // Register-only ALU operations and branches need neither operand
+        // routing nor multiplier issue. Keep the same fetch, interlock and
+        // redirect boundaries as instructions that use those paths.
+        if let Some(kind) = instruction.prepared_scalar() {
+            self.issue_relaxed(bus, fetch, instruction);
+            scalar::execute(kind, opcode, &mut self.state);
+            self.retire_relaxed(bus, opcode, None, false);
+            self.multiplier.clock += u64::from(self.last_clocks);
+            return Some(Ok((self.last_clocks, false)));
+        }
+        if control & timing::REWRITES_PC != 0 {
+            if opcode == 0x002B {
+                return None;
+            }
+            let branch = Branch::decode(opcode, s)?;
+            self.issue_relaxed(bus, fetch, instruction);
+            self.retire_relaxed(bus, opcode, Some(branch), false);
+            self.multiplier.clock += u64::from(self.last_clocks);
+            return Some(Ok((self.last_clocks, false)));
+        }
         let aligned = |address: u32, width: u32, write| {
             address & (width - 1) == 0 && bus.relaxed_memory(address, write)
         };
@@ -127,9 +145,7 @@ impl Cpu {
                 || (0xFFFF_8000..0xFFFF_C000).contains(&address);
             (!invalid).then_some(true)
         };
-        let operation = if let Some(kind) = instruction.prepared_scalar() {
-            Operation::Scalar(kind)
-        } else if let Some((address, width)) = instruction.prepared_load(opcode, s) {
+        let operation = if let Some((address, width)) = instruction.prepared_load(opcode, s) {
             let pc_relative = matches!(opcode >> 12, 9 | 0xD);
             Operation::Load(address, width, route(address, width, false, pc_relative)?)
         } else if let Some((address, width, value)) = store(opcode, s) {
@@ -162,24 +178,10 @@ impl Cpu {
                 return None;
             }
             Operation::Mac(width, first, second)
-        } else if opcode != 0x002B
-            && control & timing::REWRITES_PC != 0
-            && let Some(branch) = Branch::decode(opcode, s)
-        {
-            Operation::Branch(branch)
         } else {
             return None;
         };
-        bus.relaxed_commit_fetch(pc, fetch)
-            .expect("RAM, BIOS and cache fetches cannot fail");
-        bus.relaxed_issue();
-        // The unscheduled step's issue bookkeeping (no bus clock).
-        let states = instruction.states(self.state.sr & T != 0);
-        self.load_pipeline.issue_overlap = 0;
-        let ex = self.load_pipeline.issue_clock(self.multiplier.clock);
-        let interlock = self.load_pipeline.issue_instruction(instruction);
-        self.last_clocks = states + interlock;
-        self.execution_clock = None;
+        let (ex, interlock) = self.issue_relaxed(bus, fetch, instruction);
         // Multiplier unit without a bus clock: the stall before its result.
         let multiplier = matches!(operation, Operation::Multiply | Operation::Mac(..))
             .then(|| {
@@ -191,9 +193,6 @@ impl Cpu {
             })
             .flatten();
         let s = &mut self.state;
-        let mut sequential = pc.wrapping_add(2);
-        let mut next_branch = None;
-        let mut direct = false;
         let mut inhibit = false;
         let mut memory = false;
         let mut device = false;
@@ -213,7 +212,6 @@ impl Cpu {
             }
         };
         match operation {
-            Operation::Scalar(kind) => scalar::execute(kind, opcode, s),
             Operation::Load(address, width, outside) => {
                 let value = match read(bus, address, width, outside) {
                     Ok(value) => value,
@@ -312,25 +310,75 @@ impl Cpu {
                 let b = read(bus, second);
                 commit_mac(s, opcode, width, [a, b]);
             }
-            Operation::Branch(branch) => {
-                if branch.link {
-                    s.pr = pc.wrapping_add(4);
-                }
-                inhibit = branch.inhibit;
-                if let Some(target) = branch.target {
-                    if branch.delayed {
-                        next_branch = Some(target);
-                    } else {
-                        sequential = target;
-                        direct = true;
-                    }
-                }
-            }
         }
         if memory {
             // MovAccess without fetch slots: MA ends two clocks after EX.
             self.load_pipeline.load_split(false);
             self.load_pipeline.retain_ex(ex + u64::from(interlock) + 1);
+        }
+        self.retire_relaxed(bus, opcode, None, inhibit);
+        if let Some(access) = multiplier {
+            self.last_clocks += self
+                .multiplier
+                .finish_at(access, None, &mut self.load_pipeline);
+        }
+        self.multiplier.clock += u64::from(self.last_clocks);
+        if device {
+            // As the ordinary step after retirement: a device read of the
+            // last-written UBC register activates queued break conditions,
+            // which can match this instruction.
+            bus.instruction_break(pc, true);
+        }
+        Some(Ok((self.last_clocks, device)))
+    }
+
+    #[inline(always)]
+    fn issue_relaxed(
+        &mut self,
+        bus: &impl Memory,
+        fetch: crate::bus::RelaxedFetch,
+        instruction: timing::Instruction,
+    ) -> (u64, u32) {
+        bus.relaxed_commit_fetch(self.state.pc, fetch)
+            .expect("RAM, BIOS and cache fetches cannot fail");
+        bus.relaxed_issue();
+        // The unscheduled step's issue bookkeeping (no bus clock).
+        let states = instruction.states(self.state.sr & T != 0);
+        self.load_pipeline.issue_overlap = 0;
+        let ex = self.load_pipeline.issue_clock(self.multiplier.clock);
+        let interlock = self.load_pipeline.issue_instruction(instruction);
+        self.last_clocks = states + interlock;
+        self.execution_clock = None;
+
+        (ex, interlock)
+    }
+
+    #[inline(always)]
+    fn retire_relaxed(
+        &mut self,
+        bus: &impl Memory,
+        opcode: u16,
+        branch: Option<Branch>,
+        mut inhibit: bool,
+    ) {
+        let s = &mut self.state;
+        let pc = s.pc;
+        let mut sequential = pc.wrapping_add(2);
+        let mut next_branch = None;
+        let mut direct = false;
+        if let Some(branch) = branch {
+            if branch.link {
+                s.pr = pc.wrapping_add(4);
+            }
+            inhibit = branch.inhibit;
+            if let Some(target) = branch.target {
+                if branch.delayed {
+                    next_branch = Some(target);
+                } else {
+                    sequential = target;
+                    direct = true;
+                }
+            }
         }
         if direct || next_branch.is_some() {
             // As the unscheduled redirect, which clears the IF pipeline.
@@ -345,18 +393,5 @@ impl Cpu {
         self.interrupt_inhibited = inhibit;
         self.address_error_inhibited =
             next_branch.is_some() || matches!(opcode & 0xFF00, 0x8D00 | 0x8F00);
-        if let Some(access) = multiplier {
-            self.last_clocks += self
-                .multiplier
-                .finish_at(access, None, &mut self.load_pipeline);
-        }
-        self.multiplier.clock += u64::from(self.last_clocks);
-        if device {
-            // As the ordinary step after retirement: a device read of the
-            // last-written UBC register activates queued break conditions,
-            // which can match this instruction.
-            bus.instruction_break(pc, true);
-        }
-        Some(Ok((self.last_clocks, device)))
     }
 }
