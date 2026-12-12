@@ -204,6 +204,7 @@ impl Branch {
             || matches!(opcode & 0xF0FF, 0x400B | 0x402B | 0x0003 | 0x0023)
             || opcode == 0x000B
     }
+    #[inline(always)]
     fn decode(opcode: u16, s: &CpuState) -> Option<Self> {
         let relative = |offset: u32| s.pc.wrapping_add(4).wrapping_add(offset);
         if matches!(opcode >> 8, 0x89 | 0x8B | 0x8D | 0x8F) {
