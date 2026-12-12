@@ -423,6 +423,7 @@ enum Owner {
     WriteBuffer(Processor, bool),
 }
 #[derive(Clone)]
+#[cfg_attr(test, derive(PartialEq))]
 struct BufferedWrite {
     dmac: bool,
     beats: WriteBeats,
@@ -465,6 +466,8 @@ pub(super) struct Transactions {
     single_dma_beat: bool,
     #[cfg(test)]
     fast_dma_clocks: u64,
+    #[cfg(test)]
+    dmac_prefixes: u64,
     #[cfg(any(test, feature = "kernel-experiment"))]
     dmac_write_wait_enabled: bool,
     dmac_write_wait: [Option<DmacWriteWait>; 2],
@@ -1290,7 +1293,17 @@ impl Bus {
         }
     }
     fn finish_dmac_journal(&mut self, processor: Processor, burst: bool, acknowledged: bool) {
-        *self.transactions.journals[processor as usize + 2].get_mut() = Journal::default();
+        // Keep capacity for the next unit, never the last unit's data.
+        let journal = self.transactions.journals[processor as usize + 2].get_mut();
+        journal.operations.clear();
+        journal.beats.clear();
+        let operations = std::mem::take(&mut journal.operations);
+        let beats = std::mem::take(&mut journal.beats);
+        *journal = Journal {
+            operations,
+            beats,
+            ..Journal::default()
+        };
         if self.transactions.dmac_owner == Some(processor) && !burst {
             self.transactions.dmac_owner = None;
             self.transactions.dmac_yield = acknowledged;
@@ -2047,6 +2060,146 @@ impl Bus {
                     && self.dmac_quiescent(p)
             })
     }
+
+    /// Continue a retained 16-byte unit through the first three writes.
+    /// The caller excludes device edges, competing grants and local requests.
+    /// The fourth write stays on the normal path because its acceptance can
+    /// release ownership, raise TE or admit a new request.
+    fn block_prefix(&mut self, p: Processor, limit: u32) -> Option<u32> {
+        let i = p as usize;
+        let wait = self.transactions.dmac_read_wait[i]?;
+        let Operation::DmaRead(addr, first, last) = wait.operation else {
+            return None;
+        };
+        let src = addr & !15;
+        let slot = ((addr - src) / 4) as usize;
+        if first != (slot == 0) || last != (slot == 3) || !addr.is_multiple_of(4) {
+            return None;
+        }
+        let dst = wait.unit.full_block_destination(src)?;
+        if self.transactions.writes[i].is_some()
+            || self.inline.is_some()
+            || self.transactions.lock.is_some()
+            || self.transactions.dmac_write_wait[i].is_some()
+            || self.cpu_bus_clocks[i].get() != 0
+            || self.external_owner.get() != Some(p)
+            || src >= 0x4000_0000
+            || dst >= 0x4000_0000
+            || self.onchip[i].monitors_external_bus()
+            || !self.dmac_pending_write_runtime()
+            || !self.retained_dmac_read(p, &wait)
+        {
+            return None;
+        }
+        let source = Self::physical(src);
+        let destination = Self::physical(dst);
+        if !matches!(Self::wram_port::<16>(source), Some((false, _)))
+            || !(VRAM..=VRAM + 0x80000 - 16).contains(&destination)
+            || (destination ^ (destination + 15)) & (1 << 18) != 0
+            || self.onchip[i].external_bus_width(destination) != 4
+            || self.onchip[i].external_little_endian(destination)
+            || self.vdp2.cpu_access_slots(destination) != 255
+        {
+            return None;
+        }
+        let journal = self.transactions.journals[i + 2].get_mut();
+        let mut values = [0; 4];
+        if journal.cursor != slot
+            || journal.operations.len() != slot
+            || journal.write_accepted
+            || journal.pending_write.is_some()
+            || journal.synchronous_stack
+        {
+            return None;
+        }
+        for (k, &(op, result)) in journal.operations.iter().enumerate() {
+            if op != Operation::DmaRead(src + k as u32 * 4, k == 0, false) {
+                return None;
+            }
+            values[k] = result.ok()?;
+        }
+        let high = Transfer {
+            address: addr,
+            width: 2,
+            first,
+            unit_end: addr + 4,
+            ..Default::default()
+        };
+        let low = Transfer {
+            address: addr + 2,
+            first: false,
+            last,
+            ..high
+        };
+        // A slice may resume halfway through the longword. The high
+        // half then comes from the bus journal, even if RAM has changed.
+        let top = match (journal.beat_cursor, journal.beats.as_slice()) {
+            (0, []) if wait.transfer == high => None,
+            (1, [(t, Ok(v))]) if *t == high && wait.transfer == low => Some(*v),
+            _ => return None,
+        };
+        let start = 2 * slot as u32 + u32::from(top.is_some());
+        // Low RAM and VDP2 use neither the A-bus nor Sound. The owner
+        // already holds the shared bus and both halves of the destination
+        // port grant every slot. Only the BSC adds wait states here.
+        let times = self.onchip[i].commit_dmac_prefix(source, destination, limit, start)?;
+        let now = self.main_clocks;
+        self.transactions.previous_dmac = Some(p);
+        for (k, value) in values.iter_mut().enumerate().skip(slot) {
+            let at = src + 4 * k as u32;
+            let hi = if let Some(v) = top.filter(|_| k == slot) {
+                v
+            } else {
+                let v = u32::from(u16::from_be_bytes(self.read::<2>(at).unwrap()));
+                self.for_cpu(p).observe_external_data(at, 2, v, false);
+                v
+            };
+            let lo = u32::from(u16::from_be_bytes(self.read::<2>(at + 2).unwrap()));
+            self.for_cpu(p).observe_external_data(at + 2, 2, lo, false);
+            *value = hi << 16 | lo;
+            self.onchip[i].observe_access(at, 4, *value, false, false, false);
+            self.transactions.journals[i + 2]
+                .get_mut()
+                .retain_operation(Operation::DmaRead(at, k == 0, k == 3), Ok(*value));
+        }
+        self.transactions.journals[i + 2].get_mut().completed = true;
+        self.transactions.journals[i + 2].get_mut().waiting = None;
+        self.transactions.dmac_read_wait[i] = None;
+        self.transactions.previous = Some(p);
+        // No other request can use the single-entry buffer between
+        // acceptance and drain. Publish each physical word at its own
+        // clock, then observe the CPU-facing longword at its last phase.
+        for k in 0..3 {
+            let at = dst + k as u32 * 4;
+            let value = values[k];
+            self.for_cpu(p).note_write();
+            self.transactions.journals[i + 2]
+                .get_mut()
+                .retain_operation(Operation::Write(at, 4, value), Ok(0));
+            self.main_clocks = now.wrapping_add(u64::from(times[2 * k]));
+            self.write_from(p, at, ((value >> 16) as u16).to_be_bytes())
+                .unwrap();
+            self.main_clocks = now.wrapping_add(u64::from(times[2 * k + 1]));
+            self.write_from(p, at + 2, (value as u16).to_be_bytes())
+                .unwrap();
+            self.for_cpu(p).observe_external_data(at, 4, value, true);
+        }
+        self.request_dmac_block_write(p, dst + 12, values[3]);
+        #[cfg(test)]
+        {
+            self.transactions.dmac_prefixes += 1;
+        }
+        #[cfg(any(test, feature = "sound-worker"))]
+        {
+            self.sound_rendezvous.next_id += u64::from(14 - start);
+            self.sound_rendezvous.active_id = self.sound_rendezvous.next_id;
+        }
+        #[cfg(test)]
+        {
+            self.transactions.fast_dma_clocks += u64::from(times[5]);
+        }
+        Some(times[5])
+    }
     /// Continue an owned memory unit while no device or CPU can run.
     /// The owner precedes refresh and SCU DMA. Each grant still reserves
     /// the physical bus and each beat completes at its own clock.
@@ -2072,6 +2225,9 @@ impl Bus {
             })
         {
             let i = p as usize;
+            if let Some(prefix) = self.block_prefix(p, limit) {
+                elapsed = prefix;
+            }
             while self.transactions.dmac_owner == Some(p) {
                 if let Some(wait) = self.transactions.dmac_read_wait[i]
                     && self.transactions.writes[i].is_none()
@@ -4745,59 +4901,82 @@ mod settled_dmac_grant_tests {
     #[test]
     fn relaxed_memory_spans_keep_physical_dma_boundaries() {
         for burst in [false, true] {
-            let make = |single| {
-                let mut bus = Bus::default();
-                bus.set_fast_running(true);
-                bus.transactions.single_dma_beat = single;
-                bus.dmac_read_tail = true;
-                bus.transactions.dmac_write_wait_enabled = true;
-                bus.onchip[0].write32(0xFFFF_FFE4, 0xA55A_00BC).unwrap();
-                for j in 0..128 {
-                    bus.write32(LOW_WRAM + j * 4, 0x2400_0000 + j).unwrap();
-                }
-                for (offset, value) in [
-                    (0, LOW_WRAM),
-                    (4, VRAM),
-                    (8, 128),
-                    (12, 0x5E05 | if burst { 0x10 } else { 0 }),
-                    (0x30, 1),
-                ] {
-                    bus.onchip[0].write32(DMAC + offset, value).unwrap();
-                }
-                bus
-            };
-            let (mut candidate, mut reference) = (make(false), make(true));
-            for step in 0..512 {
-                let clocks = [1, 4, 11, 32, 128, 2, 7][step % 7];
-                for bus in [&mut candidate, &mut reference] {
-                    bus.fast_advance(clocks).unwrap();
-                }
-                assert_eq!(candidate.main_clocks, reference.main_clocks);
-                assert!(candidate.same_active_cpu_transfers(&reference));
-                assert!(candidate.same_cpu_journals(&reference));
-                assert_eq!(
-                    candidate.transactions.dmac_owner,
-                    reference.transactions.dmac_owner
-                );
-                assert_eq!(
-                    candidate.transactions.dmac_yield,
-                    reference.transactions.dmac_yield
-                );
-                for offset in [0, 4, 8, 12, 0x30] {
-                    assert_eq!(
-                        candidate.onchip[0].read32(DMAC + offset),
-                        reference.onchip[0].read32(DMAC + offset)
+            for (waits, room) in [(0xaaff, true), (0xaaff, false), (0, false), (0, true)] {
+                let make = |single| {
+                    let mut bus = Bus::default();
+                    bus.set_fast_running(true);
+                    bus.transactions.single_dma_beat = single;
+                    bus.dmac_read_tail = true;
+                    bus.transactions.dmac_write_wait_enabled = true;
+                    bus.onchip[0].write32(0xFFFF_FFE4, 0xA55A_00BC).unwrap();
+                    bus.onchip[0]
+                        .write32(0xFFFF_FFE8, 0xA55A_0000 | waits)
+                        .unwrap();
+                    for j in 0..128 {
+                        bus.write32(LOW_WRAM + j * 4, 0x2400_0000 + j).unwrap();
+                    }
+                    for (offset, value) in [
+                        (0, LOW_WRAM),
+                        (4, VRAM),
+                        (8, 128),
+                        (12, 0x5E05 | if burst { 0x10 } else { 0 }),
+                        (0x30, 1),
+                    ] {
+                        bus.onchip[0].write32(DMAC + offset, value).unwrap();
+                    }
+                    bus
+                };
+                let (mut candidate, mut reference) = (make(false), make(true));
+                for step in 0..1024 {
+                    let clocks = if room {
+                        [1, 4, 11, 32, 128, 2, 7][step % 7]
+                    } else {
+                        12
+                    };
+                    for bus in [&mut candidate, &mut reference] {
+                        bus.fast_advance(clocks).unwrap();
+                    }
+                    assert_eq!(candidate.main_clocks, reference.main_clocks);
+                    assert_eq!(candidate.fast_writes, reference.fast_writes);
+                    assert!(candidate.transactions.active == reference.transactions.active);
+                    assert!(candidate.transactions.internal == reference.transactions.internal);
+                    assert!(candidate.transactions.writes == reference.transactions.writes);
+                    assert!(
+                        *candidate.transactions.journals[2].borrow()
+                            == *reference.transactions.journals[2].borrow()
                     );
-                }
-                for j in 0..128 {
                     assert_eq!(
-                        candidate.read32(VRAM + j * 4),
-                        reference.read32(VRAM + j * 4)
+                        candidate.sound_rendezvous.next_id,
+                        reference.sound_rendezvous.next_id
                     );
+                    assert!(candidate.same_active_cpu_transfers(&reference));
+                    assert!(candidate.same_cpu_journals(&reference));
+                    assert_eq!(
+                        candidate.transactions.dmac_owner,
+                        reference.transactions.dmac_owner
+                    );
+                    assert_eq!(
+                        candidate.transactions.dmac_yield,
+                        reference.transactions.dmac_yield
+                    );
+                    for offset in [0, 4, 8, 12, 0x30] {
+                        assert_eq!(
+                            candidate.onchip[0].read32(DMAC + offset),
+                            reference.onchip[0].read32(DMAC + offset)
+                        );
+                    }
+                    for j in 0..128 {
+                        assert_eq!(
+                            candidate.read32(VRAM + j * 4),
+                            reference.read32(VRAM + j * 4)
+                        );
+                    }
                 }
+                assert!(candidate.transactions.fast_dma_clocks > 0);
+                assert_eq!(candidate.transactions.dmac_prefixes > 0, room);
+
+                assert_eq!(candidate.read32(VRAM + 127 * 4), Ok(0x2400_007f));
             }
-            assert!(candidate.transactions.fast_dma_clocks > 0);
-            assert_eq!(candidate.read32(VRAM + 127 * 4), Ok(0x2400_007f));
         }
     }
 

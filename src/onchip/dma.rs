@@ -106,6 +106,13 @@ impl PendingWriteKey {
             .then_some((self.source, self.destination))
     }
 
+    pub(crate) fn full_block_destination(self, source: u32) -> Option<u32> {
+        (self.source == source
+            && self.matches_block_write(self.destination, 0)
+            && (self.count == 0 || self.count >= 4))
+            .then_some(self.destination)
+    }
+
     pub(crate) fn full_block_last_write(self, address: u32) -> Option<(u32, u32)> {
         (self.matches_block_write(address, 3) && (self.count == 0 || self.count >= 4))
             .then_some((self.source, self.destination))

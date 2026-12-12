@@ -7372,3 +7372,27 @@ Per-field video, PCM and both instruction counts matched eafc87b through
 brightness dip at portrait field 9,392 occurs on main and this branch.
 The performance work checks for new or worsened defects. The existing
 dip and the stable 60 fps target remain open.
+
+## Low RAM to VDP2 block transfers in relaxed playback
+
+On the picture upload, field 8,312 alone had 45,479 retained reads and
+45,479 retained writes. Of the spans that started with the DMAC in
+control, 3,473 issued 14 beats. A run of these beats can use one timing
+plan when the processor already owns the bus, the destination grants all
+slots and no competing request or device boundary can intervene.
+
+The plan reuses the BSC timing function on a copy. It admits only a
+complete 16-byte unit from low Work RAM to VDP2 VRAM and stops before
+the fourth longword store. Previously sampled data comes from the
+journal, including a first halfword if the slice ended midway through a
+read. Each physical write still reaches VRAM at its own clock. The last
+store uses the ordinary buffer and arbiter for acceptance, completion,
+interrupts and release. A tie with the next event takes the ordinary path.
+Sound DRAM, peripheral transfers and CPU execution are outside this plan.
+
+In 24 forked repetitions of field 8,418, median native board time fell
+from 17.63 to 13.93 ms. Across three Chrome launches at throttle 2.7 the
+median maximum gap over the 1,200-field story window fell from 48.0 to
+34.0 ms. The count over 20 ms rose from 107 to 111. The busy decoding
+fields still need separate work. The 27,500 per-field comparisons of
+video, PCM and both instruction counts matched the original reference.
