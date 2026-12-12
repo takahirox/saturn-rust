@@ -73,6 +73,10 @@ impl Default for Renderer {
     }
 }
 impl Renderer {
+    #[cfg(test)]
+    pub(super) fn vram(&self) -> &[u8] {
+        &self.video.vram
+    }
     pub fn replay_bytes(&mut self, bytes: &[u8]) -> Result<(), String> {
         wire::replay(self, bytes)
     }
