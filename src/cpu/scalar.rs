@@ -71,6 +71,7 @@ const fn make_prepared_kinds() -> [Option<Kind>; 64] {
 }
 #[allow(long_running_const_eval)]
 static PREPARED_KINDS: [Option<Kind>; 64] = make_prepared_kinds();
+#[inline(always)]
 pub(super) fn decode_prepared(tag: u8) -> Option<Kind> {
     PREPARED_KINDS.get(usize::from(tag)).copied().flatten()
 }
@@ -137,6 +138,7 @@ pub(super) const fn decode_literal(opcode: u16) -> Option<Kind> {
     }
 }
 
+#[inline(always)]
 pub(super) fn execute(kind: Kind, opcode: u16, s: &mut CpuState) {
     let n = ((opcode >> 8) & 15) as usize;
     let m = ((opcode >> 4) & 15) as usize;

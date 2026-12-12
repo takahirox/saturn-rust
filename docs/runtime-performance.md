@@ -7298,3 +7298,40 @@ story route to field 12,000, its opening to field 4,500 and Chaos Seed to
 field 11,000. A test compares the mixed hardware guest with and without the
 repeats, field by field, for whole CPUs, clocks, on-chip issue epochs, audio,
 work RAM and video.
+
+## Inlining the relaxed SH-2 instruction path
+
+The BIOS logo window (540–839) averaged 199,446 master instructions per
+field. The Chunsoft, title and movie windows each averaged over 200,000.
+In the logo, weighting short backward branches by their instruction
+span gave at most 8,512 instructions per field for any one span. This is
+an estimate. Timed calls to the underlying memory
+paths on fetches, reads and writes accounted for about 1.18 ms per logo
+field and 1.70 ms per decompression field (8,280–8,311). The latter
+includes about 0.55 ms of instruction fetches. These are approximate
+measurements with timer overhead subtracted.
+
+Inlining only the instruction step and scalar execution had little effect.
+In a native comparison, inlining the bus helpers alone reduced mean logo
+board time from 6.37 to 5.96 ms. Adding cache and timing helpers reduced
+it to 5.74 ms. Including the direct step, store preparation and scalar
+helpers brought it to 5.61 ms. A separate full route with the final hints
+averaged 5.77 ms in the logo and 7.04 ms during decompression, compared
+with 6.39 and 7.85 ms on a reference run. Board time excludes the remote
+Sound owner and video replay. These changes leave the interpreter, bus
+transactions and idle checks intact. The threaded Wasm grew from
+3,278,887 to 3,332,179 bytes.
+
+Three Chrome launches at throttle 2.7 with the same Wasm code section
+gave a median of 50.28 fields/s in the logo, up from 45.55. The median
+number of gaps over 20 ms fell from 225 to 143. In the 1,200-field story
+window the count fell from 129 to 113, but three gaps still exceeded
+33.4 ms and the median maximum rose from 60.7 to 62.6 ms. The profile
+build included extra hints removed after isolation. Both final Wasm
+variants have byte-identical executable sections to their respective
+profile builds and differ in 26 data bytes each.
+
+Per-field video, PCM and both instruction counts matched eafc87b through
+12,000 story, 4,500 opening and 11,000 Chaos Seed fields. The existing
+brightness dip at portrait field 9,392 still prevents passing the
+compatibility check. The stable 60 fps target remains open.

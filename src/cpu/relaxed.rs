@@ -40,6 +40,7 @@ enum Operation {
 }
 
 /// Ordinary MOV stores: address, width and source value, before execution.
+#[inline(always)]
 fn store(opcode: u16, s: &super::CpuState) -> Option<(u32, u32, u32)> {
     let n = usize::from(opcode >> 8 & 15);
     let m = usize::from(opcode >> 4 & 15);
@@ -84,7 +85,7 @@ impl Cpu {
     /// whether it accessed a device or on-chip register, or decline with no
     /// side effect. A device access fails as in the ordinary step. The caller
     /// has checked that no break comparison is armed or pending.
-    #[inline]
+    #[inline(always)]
     pub(crate) fn step_relaxed(
         &mut self,
         bus: &mut impl Memory,

@@ -2711,10 +2711,12 @@ impl Memory for Bus {
 
 impl CpuBus<'_> {
     /// Relaxed playback: the CPU's main clock for posted-store accounting.
+    #[inline(always)]
     pub(crate) fn set_fast_time(&self, time: u64) {
         self.bus.fast_cpu_time[self.processor as usize].set(time);
     }
     /// Relaxed playback: main clocks for an instruction's states and waits.
+    #[inline(always)]
     pub(crate) fn main_delay(&self, states: u32) -> u32 {
         self.bus.cpu_main_delay(self.processor, states)
     }
@@ -3126,6 +3128,7 @@ impl CpuBus<'_> {
     }
 }
 impl Memory for CpuBus<'_> {
+    #[inline(always)]
     fn relaxed_peek_fetch(&self, pc: u32) -> Option<(u16, RelaxedFetch)> {
         let i = self.processor as usize;
         if let Some((next, word)) = self.bus.instruction_word[i].get()
@@ -3158,6 +3161,7 @@ impl Memory for CpuBus<'_> {
         self.note_external_access();
         Some((word, RelaxedFetch(RelaxedSource::Memory)))
     }
+    #[inline(always)]
     fn relaxed_commit_fetch(&self, pc: u32, fetch: RelaxedFetch) -> Result<(), BusError> {
         // As `fetch16`; the caller checked that no break comparison is armed.
         let retained = &self.bus.instruction_word[self.processor as usize];
@@ -3170,9 +3174,11 @@ impl Memory for CpuBus<'_> {
         }
         Ok(())
     }
+    #[inline(always)]
     fn relaxed_issue(&self) {
         self.bus.onchip[self.processor as usize].count_cached_instructions(1);
     }
+    #[inline(always)]
     fn relaxed_hold(&self, address: u32, width: u32, write: bool) -> bool {
         #[cfg(any(test, feature = "sound-worker"))]
         {
@@ -3184,6 +3190,7 @@ impl Memory for CpuBus<'_> {
             false
         }
     }
+    #[inline(always)]
     fn relaxed_memory(&self, address: u32, write: bool) -> bool {
         if address >= 0x4000_0000 {
             return false;
@@ -3193,6 +3200,7 @@ impl Memory for CpuBus<'_> {
             || (LOW_WRAM..LOW_WRAM + WRAM_SIZE as u32).contains(&physical)
             || (HIGH_WRAM..HIGH_WRAM + WRAM_SIZE as u32).contains(&physical)
     }
+    #[inline(always)]
     fn relaxed_read(&self, address: u32, width: u32) -> Result<u32, BusError> {
         fn hit<const N: usize>(bus: &CpuBus, address: u32) -> Result<u32, BusError> {
             if bus.cached {
@@ -3212,6 +3220,7 @@ impl Memory for CpuBus<'_> {
             _ => hit::<4>(self, address),
         }
     }
+    #[inline(always)]
     fn relaxed_write(&mut self, address: u32, width: u32, value: u32) -> Result<(), BusError> {
         self.note_write();
         match width {
