@@ -333,7 +333,9 @@ impl Scsp {
             }
             0..=0x3FF => (), // Unused slot padding has no write function.
             0x400 => {
-                if value & !0x20F != 0 {
+                // ST-077 §4.2: bit 8 selects the DAC interface width.
+                // Retain it across byte writes. Our PCM endpoint stays i16.
+                if value & !0x30F != 0 {
                     return Err(Self::error(offset));
                 }
                 self.common[0] = value;

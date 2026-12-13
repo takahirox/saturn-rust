@@ -13,6 +13,13 @@ places MVOL after direct/effect/external mixing and explicitly says lowering
 MVOL cannot remove existing overflow distortion. Printed p.35 specifies zero
 reads for write-only fields. Printed p.ii describes half amplitude as -6 dB.
 
+The common control word at SCSP offset `0x400` also selects the digital
+output interface. ST-077 §4.2 assigns DAC18B to bit 8. Preserve this bit
+across low-byte writes and return zero on reads, as for MEM4MB and MVOL.
+The player exports signed 16-bit PCM in either setting. This models the
+register selection only. The additional precision and serial timing of an
+18-bit converter remain outside the output model.
+
 We model those nominal steps using the manual's binary amplitude convention:
 for setting `v=1..15`, `a(v)=2^((v-15)/2)`, and `a(0)=0`. This choice makes
 13 exactly half amplitude and 1 exactly 1/128. It differs from interpreting each
