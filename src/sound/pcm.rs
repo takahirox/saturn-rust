@@ -396,6 +396,51 @@ impl Scsp {
         });
         true
     }
+    /// Relaxed playback runs the 68K before this part of a sample. Before
+    /// refresh at step 124, PCM has even grants and DSP has odd grants.
+    /// With DMA idle there is no other claimant. A fault must still leave
+    /// the ordinary memory owner visible at the failing step.
+    pub(super) fn relaxed_cycles(
+        &mut self,
+        mut step: usize,
+        end: usize,
+        ram: &mut [u8],
+    ) -> Result<(), BusError> {
+        debug_assert!(step < end && end <= 128);
+        if !self.reset_held
+            && self.refresh_pending == 0
+            && !self.dma_active()
+            && self.common[11] & 0x1000 == 0
+            && (step & 1 != 0 || self.pcm_word.is_none())
+            && self.dsp.program_cannot_fault()
+        {
+            // No register writes can change the arbitration conditions
+            // here. Keep the individual DSP and PCM memory deadlines.
+            while step < end.min(124) {
+                if step & 1 != 0 {
+                    self.complete_pcm(ram);
+                } else {
+                    if step == 0 {
+                        self.begin_sample();
+                    }
+                    if step & 3 == 0 {
+                        self.pipeline_slot(step / 4);
+                    }
+                    self.grant_pcm(step);
+                }
+                self.dsp_step(step, ram, None)?;
+                step += 1;
+            }
+            self.memory_owner = None;
+        }
+        while step < end {
+            self.sample_cycle(step, ram)?;
+            self.memory_owner = None;
+            step += 1;
+        }
+        Ok(())
+    }
+
     /// Completion precedes the next grant. In particular DMA carried across
     /// the frame edge publishes before the first PCM address is accepted.
     pub(super) fn sample_cycle(&mut self, step: usize, ram: &mut [u8]) -> Result<bool, BusError> {

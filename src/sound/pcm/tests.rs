@@ -24,6 +24,74 @@ fn voice(s: &mut Sound, slot: u32, control: u16, direct: bool) {
     s.scsp.write16(0x400, 0x20F).unwrap();
 }
 #[test]
+fn relaxed_ranges_keep_pcm_dsp_dma_refresh_and_fault_boundaries() {
+    use crate::sound::wire::Wire;
+
+    for chunk in [1, 2, 7, 26, 27, 128] {
+        let mut sound = Sound::default();
+        for slot in 0..32 {
+            voice(&mut sound, slot, 0, true);
+        }
+        sound.ram[0x1000..0x1008].copy_from_slice(&[0x12, 0x34, 0x56, 0x78, 5, 6, 7, 8]);
+        // Read on step 9, then overwrite the same word on step 11.
+        for (reg, value) in [
+            (0x780, 0x800),
+            (0x84C, 0xA002),
+            (0x84E, 0x8000),
+            (0x85C, 0xC002),
+            (0x85E, 0x8000),
+        ] {
+            sound.scsp.write16(reg, value).unwrap();
+        }
+        let mut reference = sound.scsp.clone();
+        let mut ram = sound.ram.clone();
+        for sample in 0..6 {
+            for scsp in [&mut reference, &mut sound.scsp] {
+                match sample {
+                    1 => {
+                        for (reg, value) in [(0x412, 0x1000), (0x414, 0x700), (0x416, 0x1004)] {
+                            scsp.write16(reg, value).unwrap();
+                        }
+                    }
+                    2 => scsp.set_reset(true),
+                    3 => scsp.set_reset(false),
+                    4 => scsp.refresh_pending = 2,
+                    // An invalid input faults after DSP has won step 9.
+                    5 => {
+                        scsp.write16(0x84A, 63 << 6).unwrap();
+                        scsp.write16(0x84C, 0x2000).unwrap();
+                    }
+                    _ => (),
+                }
+            }
+            for start in (0..128).step_by(chunk) {
+                let end = (start + chunk).min(128);
+                let expected = (start..end).try_for_each(|step| {
+                    reference.sample_cycle(step, &mut ram)?;
+                    reference.memory_owner = None;
+                    Ok(())
+                });
+                let actual = sound.scsp.relaxed_cycles(start, end, &mut sound.ram);
+                assert_eq!(actual, expected);
+                let (mut left, mut right) = (Vec::new(), Vec::new());
+                sound.scsp.put(&mut left);
+                reference.put(&mut right);
+                assert!(
+                    left == right && sound.ram == ram,
+                    "{chunk} {sample} {start}"
+                );
+                if actual.is_err() {
+                    assert_eq!(sample, 5);
+                    assert_eq!(sound.scsp.memory_owner, Some(memory::Owner::Dsp));
+                    break;
+                }
+                assert!(sample != 5 || end <= 9);
+            }
+        }
+    }
+}
+
+#[test]
 fn two_operand_reads_retain_separate_data_and_publish_only_after_interpolation() {
     for slot in [0, 7, 31] {
         for chunk in [1, 3, 17, 10000] {

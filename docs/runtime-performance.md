@@ -7650,3 +7650,35 @@ from 3.93 to 3.86 ms natively and 4.76 to 4.51 ms in standalone Wasm.
 For the 33 fields of picture decompression it went from 5.73 to 5.58 ms
 and from 6.66 to 6.48 ms, respectively. This removes redundant host work
 but leaves the cost of executing the guest instructions.
+
+## Uncontested SCSP cycles in relaxed playback
+
+On a USB-connected Pixel 7a, the story picture transition took 36.25 ms
+per field in the main emulation calls, up from 15.89 ms in the preceding
+86 fields. Video replay took 18.63 and 18.83 ms respectively. The remote
+Sound worker spent 15.41 ms per field processing records over the full
+9,630-field route. These worker times overlap. A single CPU throttle
+factor does not reproduce their relative costs.
+
+This diagnostic used a separate player instance with persistence off,
+S-Video rendering and a live AudioWorklet at zero output gain. A separate
+instrumented run measured worker costs. In three uninstrumented runs the
+median minimum reported stretch rate during the 33-field transition was
+0.295. Underflow and dropped sample counts stayed flat during that window.
+The end-of-window rate alone can miss much of the slowdown.
+
+The relaxed scheduler runs the 68K before advancing the SCSP through
+part of a sample. Without DMA, reset or outstanding refresh, the only
+claimants before cycle 124 are PCM on even cycles and DSP on odd cycles.
+Check these conditions once per range. Keep the PCM operand grant and
+completion on separate cycles, execute every DSP instruction at its
+usual position and resume ordinary arbitration for refresh and the
+sample boundary. A potentially faulting program keeps ordinary arbitration
+so the failing cycle still exposes its memory owner.
+
+In three paired local runs the median mean Sound owner time per field
+fell from 1.60 to 1.21 ms natively and from 2.02 to 1.71 ms in standalone
+Wasm during the BIOS logo. The story window went from 1.98 to 1.69 ms
+and from 2.50 to 2.16 ms respectively. The main emulation calls during
+picture decompression still took 6.46 ms in standalone Wasm. The phone
+measurements above predate this change.
