@@ -509,6 +509,35 @@ impl Dma {
         Some(self.complete_transfer(selected, size, count, single, input))
     }
 
+    /// An unopposed, auto-requested cycle steal. The source is fixed,
+    /// the destination increments and the terminal unit stays on the
+    /// ordinary path for TE and interrupt delivery.
+    pub(crate) fn word_fill(&self, serial: [bool; 2]) -> Option<(usize, u32, u32, u32)> {
+        if self.selected.is_some() || self.address_error {
+            return None;
+        }
+        let i = self.requested_channel(serial)?;
+        let c = &self.channels[i];
+        if self.channels[1 - i].control & 3 == 1
+            || c.control & 0xFE1B != 0x4601
+            || c.count <= 1
+            || (c.source | c.destination) & 1 != 0
+        {
+            return None;
+        }
+        Some((i, c.source, c.destination, c.count - 1))
+    }
+
+    pub(crate) fn complete_word_fill(&mut self, channel: usize, words: u32) {
+        let c = &mut self.channels[channel];
+        debug_assert!(words > 0 && words < c.count);
+        c.external_edge = false;
+        c.burst = false;
+        for _ in 0..words {
+            self.complete_transfer(channel, 2, 1, false, false);
+        }
+    }
+
     pub(crate) fn complete_buffered_dual(&mut self, key: PendingWriteKey, size: u32) -> u8 {
         debug_assert!(self.pending_write_key() == Some(key));
         self.selected = None;

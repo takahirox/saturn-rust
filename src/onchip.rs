@@ -197,6 +197,35 @@ impl OnChip {
         }
         completed.map(|(at, n)| (at, n, times))
     }
+    /// A word fill alternates independent read and write cycles. Commit
+    /// only complete pairs strictly before the next event.
+    pub(crate) fn commit_word_fill(
+        &self,
+        src: u32,
+        dst: u32,
+        limit: u32,
+        cap: u32,
+    ) -> Option<(u32, u32)> {
+        if self.pending_wait_clocks() != 0 {
+            return None;
+        }
+        let plan = self.bsc.clone();
+        let mut elapsed = 0;
+        let mut words = 0;
+        for k in 0..cap {
+            let (read, read_wait) = plan.access_timing(src, 2, false, true, true);
+            let (write, write_wait) = plan.access_timing(dst + 2 * k, 2, true, true, true);
+            let clocks = read + read_wait + write + write_wait;
+            if clocks >= limit - elapsed {
+                break;
+            }
+            elapsed += clocks;
+            self.bsc.commit_read_protocol(&plan);
+            words += 1;
+        }
+        (words != 0).then_some((elapsed, words))
+    }
+
     pub(crate) fn longword_sdram(&self, address: u32) -> bool {
         self.bsc.longword_sdram(address)
     }

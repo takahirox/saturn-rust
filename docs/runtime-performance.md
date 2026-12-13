@@ -7781,3 +7781,38 @@ were 19.5, 18.0 and 18.0 ms. This measures the transition in Chrome.
 The phone was disconnected before the change could be tested on it.
 The earlier word transfers to VDP2 and the BIOS logo still miss the
 pacing target.
+
+## Cycle-steal fills of VDP2 RAM
+
+In three Pixel 7a runs at c7a69d6, the Worklet ran out of audio in the
+transition after the BIOS logo. A separate instrumented run measured
+59.2 ms per field in the playback Worker across seven fields. The local
+replay issued about 39,880 SH-2 word transfers in a full field of this
+fill, alternating a fixed high Work RAM read with a VDP2 write.
+
+During relaxed playback, an unopposed auto-request can reclaim the bus
+immediately at a cycle-steal release. Plan complete pairs of physical
+cycles with the BSC up to the next event. Stop before the final unit
+or a change of VDP2 bank pair. Require every slot in the pair to admit
+CPU access. No other master, monitor or device can see an intermediate
+store in this span, so the fixed source is sampled once and the renderer
+receives a single update. Keep each idle-loop write marker and leave
+the last yield pending for arbitration.
+
+Across three paired replays, median mean board time for fields 1,107
+through 1,113 fell from 14.53 to 5.29 ms natively and 19.27 to 6.94 ms
+in standalone Wasm. In three continuous paced Chrome runs at 2.7× per
+build, the median maximum gap there fell from 48.3 to 22.9 ms. The
+median minimum Worklet rate rose from 0.41 to 1.00.
+
+**Pacing regression.** After this stall disappeared, presentation
+followed the variable cost of individual fields much more closely.
+In the fixed 2.7× runs the median number of gaps over 20 ms rose from
+zero to 59 in the subsequent logo, 29 at the title, 27 in the movie,
+34 during selection and 69 in the story. Only the portrait scene
+still passed three times. In separate continuous runs the mean time
+from input sampling to presentation in the story fell from 33.3 to
+13.6 ms. These times cover the player through the draw callback and
+exclude the physical display. No change was made to pacing, audio
+capacity, input sampling or the number of pending fields. The fill
+optimization has not been retested on the phone.
