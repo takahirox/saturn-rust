@@ -120,6 +120,14 @@ impl PendingWriteKey {
 }
 
 impl Dma {
+    /// Only an auto-request with more units to follow can release the
+    /// buffer without asserting TE, acknowledging an external request
+    /// or handing the internal bus to a second channel.
+    pub(crate) fn unopposed_block(&self, key: PendingWriteKey) -> bool {
+        key.count > 4
+            && key.control & 0x200 != 0
+            && self.channels[1 - key.selected].control & 3 != 1
+    }
     pub(crate) fn pending_write_key(&self) -> Option<PendingWriteKey> {
         let selected = self.selected?;
         let channel = &self.channels[selected];

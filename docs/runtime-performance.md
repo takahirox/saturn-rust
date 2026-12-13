@@ -7596,3 +7596,32 @@ A host may also request a prefix while the relaxed field is suspended.
 Before returning a yield or hold, attach any VDP1 front changes to the
 pending raster advance. Draining that advance without the changes would
 leave a following register write able to scan the previous front.
+
+## Stop retained DMA at whole longwords before a deadline
+
+At the story picture upload near field 9,270 the old low RAM to VDP2
+path completed 6,356 prefixes and declined 7,082 attempts. A short
+slice had to leave all remaining beats to the ordinary path whenever
+the third write would reach the device deadline.
+
+Commit only pairs of physical beats that finish strictly before that
+deadline. If the high half was already sampled, keep the journal value.
+Resume at the next read or buffered write. A nonterminal auto-request
+can also finish the fourth write when no other channel or bus master
+can take the released slot. Update the controller one clock after the
+third write drains and publish the two external halves at their own
+clocks. Leave the terminal transfer and any contested release to the
+ordinary arbiter.
+
+On matched local replays the upload took 11.84 then 8.23 ms on the
+native board thread and 12.43 then 9.32 ms in standalone Wasm. Three
+paced Chrome traces per build at throttle 3.5 reduced median Main time
+for this upload from 40.9 to 31.1 ms and its presentation gap from
+37.2 to 27.8 ms. This is an additional stress test. The factor has not
+been calibrated against a phone. The usual 2.7 test still applies.
+
+The preceding decompression still took over 21 ms per field on Main.
+Sampling the latest Worklet report at each presentation caught a median
+minimum stretch rate of 0.767 around the transition, with no reported
+underflow or drop. The end-of-window rate alone missed that slowdown.
+The change leaves audio, presentation and input timing unchanged.
