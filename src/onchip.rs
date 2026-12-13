@@ -158,7 +158,8 @@ impl OnChip {
 
     /// Plan low RAM reads and buffered writes strictly before the next edge.
     /// Return elapsed clocks, the completed longword count in the entire
-    /// unit (four reads, then up to four writes), and write beat offsets.
+    /// unit (four reads, then up to four writes), the end of the reads
+    /// and each write beat offset. Offsets for unfinished beats are unused.
     /// Only commit the BSC at complete longwords so a cut between halves
     /// leaves both halves to the ordinary arbiter.
     pub(crate) fn commit_dmac_prefix(
@@ -168,14 +169,14 @@ impl OnChip {
         limit: u32,
         start: u32,
         finish: bool,
-    ) -> Option<(u32, usize, [u32; 8])> {
+    ) -> Option<(u32, usize, [u32; 9])> {
         if self.pending_wait_clocks() != 0 {
             return None;
         }
         let plan = self.bsc.clone();
         let mut at = 0;
         let mut completed = None;
-        let mut times = [0; 8];
+        let mut times = [0; 9];
         for k in start..(if finish { 16 } else { 14 }) {
             let (base, waits) = if k < 8 {
                 plan.access_timing(src + 2 * k, 2, false, k == 0, k == 7)
@@ -186,8 +187,8 @@ impl OnChip {
             if at >= limit {
                 break;
             }
-            if k >= 8 {
-                times[(k - 8) as usize] = at;
+            if k >= 7 {
+                times[(k - 7) as usize] = at;
             }
             if k % 2 == 1 {
                 self.bsc.commit_read_protocol(&plan);

@@ -2123,12 +2123,17 @@ impl Bus {
         }
         let source = Self::physical(src);
         let destination = Self::physical(dst);
+        // VDP1 command and texture RAM has no display-slot waits. Keep
+        // mirrored addresses on the ordinary path so the BSC sees its pins.
+        let to_vdp1 = self.fast_running
+            && destination == dst & 0x1FFF_FFFF
+            && (vdp1::VRAM..=vdp1::VRAM + vdp1::VRAM_SIZE as u32 - 16).contains(&destination);
         if !matches!(Self::wram_port::<16>(source), Some((false, _)))
-            || !(VRAM..=VRAM + 0x80000 - 16).contains(&destination)
+            || (!to_vdp1 && !(VRAM..=VRAM + 0x80000 - 16).contains(&destination))
             || (destination ^ (destination + 15)) & (1 << 18) != 0
             || self.onchip[i].external_bus_width(destination) != 4
             || self.onchip[i].external_little_endian(destination)
-            || self.vdp2.cpu_access_slots(destination) != 255
+            || (!to_vdp1 && self.vdp2.cpu_access_slots(destination) != 255)
         {
             return None;
         }
@@ -2190,7 +2195,7 @@ impl Bus {
                 let j = j.borrow();
                 j.waiting.is_none() && j.pending_write.is_none() && j.vector_waiting.is_none()
             });
-        let (elapsed, words, times) =
+        let (elapsed, words, [read_end, times @ ..]) =
             self.onchip[i].commit_dmac_prefix(source, destination, limit, start, finish)?;
         let now = self.main_clocks;
         self.transactions.previous_dmac = Some(p);
@@ -2220,14 +2225,27 @@ impl Bus {
             // No other request can use the single-entry buffer between
             // acceptance and drain. Publish each physical word at its own
             // clock, then observe the CPU-facing longword at its last phase.
-            // The span ends strictly before the next device edge. All
-            // physical words have the same raster position. Flush there once
-            // and send a contiguous update before any following video advance.
-            self.before_video_write();
-            let offset = (destination - VRAM) as usize;
+            let offset = if to_vdp1 {
+                // fast_advance charges the active beat after this span.
+                // Charge only the completed writes to the VDP1 port here.
+                self.charge_fast_vdp1_busy((true, false), elapsed - read_end);
+                (destination - vdp1::VRAM) as usize
+            } else {
+                // All VDP2 words have the same raster position. Flush once
+                // and send the update before the next video advance.
+                self.before_video_write();
+                (destination - VRAM) as usize
+            };
             for (k, &value) in values.iter().enumerate().take(writes) {
                 let at = dst + k as u32 * 4;
                 self.for_cpu(p).note_write();
+                if to_vdp1 {
+                    // Ordinary VDP1 stores mark both the request and its
+                    // acceptance for idle detection. Only acceptance notifies
+                    // the issuing DMA monitor.
+                    self.for_cpu(p).note_write();
+                    self.onchip[i].observe_access(at, 4, value, true, false, false);
+                }
                 if k == 3 {
                     // The internal buffer accepts the fourth word one
                     // clock after the previous word drains, before either
@@ -2242,13 +2260,18 @@ impl Bus {
                 self.main_clocks = now.wrapping_add(u64::from(times[2 * k]));
                 let pos = offset + 4 * k;
                 let bytes = value.to_be_bytes();
-                self.vdp2.vram[pos..pos + 2].copy_from_slice(&bytes[..2]);
+                let vram = if to_vdp1 {
+                    &mut self.vdp1.vram[..]
+                } else {
+                    &mut self.vdp2.vram[..]
+                };
+                vram[pos..pos + 2].copy_from_slice(&bytes[..2]);
                 self.main_clocks = now.wrapping_add(u64::from(times[2 * k + 1]));
-                self.vdp2.vram[pos + 2..pos + 4].copy_from_slice(&bytes[2..]);
+                vram[pos + 2..pos + 4].copy_from_slice(&bytes[2..]);
                 self.for_cpu(p).observe_external_data(at, 4, value, true);
             }
             #[cfg(any(test, feature = "video-worker"))]
-            if self.video_domain.is_some() {
+            if !to_vdp1 && self.video_domain.is_some() {
                 self.record_video_command(super::video_queue::Command::Vram {
                     offset,
                     bytes: self.vdp2.vram[offset..offset + 4 * writes].to_vec(),
@@ -5208,7 +5231,12 @@ mod settled_dmac_grant_tests {
     }
     #[test]
     fn relaxed_memory_spans_keep_physical_dma_boundaries() {
-        for burst in [false, true] {
+        for (burst, destination) in [
+            (false, VRAM),
+            (true, VRAM),
+            (false, vdp1::VRAM),
+            (true, vdp1::VRAM),
+        ] {
             for (waits, room, peer) in [
                 (0xaaff, true, false),
                 (0xaaff, false, false),
@@ -5222,8 +5250,14 @@ mod settled_dmac_grant_tests {
                         assert!(bus.enable_video_transport(true));
                     }
                     bus.set_fast_running(true);
+                    if destination == vdp1::VRAM {
+                        // Make all charges observable even after the device catch-up.
+                        bus.fast_vdp1_busy[0].set(20000);
+                    }
                     bus.transactions.single_dma_beat = single;
-                    bus.dmac_read_tail = true;
+                    // VDP1 previously replayed each accepted store. Use that
+                    // path as the reference, including both write markers.
+                    bus.dmac_read_tail = !single || destination == VRAM;
                     bus.transactions.dmac_write_wait_enabled = true;
                     bus.onchip[0].write32(0xFFFF_FFE4, 0xA55A_00BC).unwrap();
                     bus.onchip[0]
@@ -5238,7 +5272,7 @@ mod settled_dmac_grant_tests {
                     }
                     for (offset, value) in [
                         (0, LOW_WRAM),
-                        (4, VRAM),
+                        (4, destination),
                         (8, 128),
                         (12, 0x5E05 | if burst { 0x10 } else { 0 }),
                         (0x30, 1),
@@ -5272,6 +5306,7 @@ mod settled_dmac_grant_tests {
                             assert_eq!(&renderer.vram()[..512], &bus.vdp2.vram[..512]);
                         }
                     }
+                    assert_eq!(candidate.fast_vdp1_busy, reference.fast_vdp1_busy);
                     assert_eq!(candidate.main_clocks, reference.main_clocks);
                     assert_eq!(candidate.fast_writes, reference.fast_writes);
                     assert!(candidate.transactions.active == reference.transactions.active);
@@ -5303,8 +5338,8 @@ mod settled_dmac_grant_tests {
                     }
                     for j in 0..128 {
                         assert_eq!(
-                            candidate.read32(VRAM + j * 4),
-                            reference.read32(VRAM + j * 4)
+                            candidate.read32(destination + j * 4),
+                            reference.read32(destination + j * 4)
                         );
                     }
                 }
@@ -5314,7 +5349,7 @@ mod settled_dmac_grant_tests {
                 assert_eq!(prefixes[8] > 0, room && !peer);
                 assert!(prefixes[1..7].iter().any(|&n| n > 0), "{prefixes:?}");
 
-                assert_eq!(candidate.read32(VRAM + 127 * 4), Ok(0x2400_007f));
+                assert_eq!(candidate.read32(destination + 127 * 4), Ok(0x2400_007f));
             }
         }
     }
