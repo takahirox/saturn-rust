@@ -919,3 +919,18 @@ worker to the worker with over 600 seconds remaining. The manifest union,
 selection rules and existing runner regressions validate the assignment; exact
 head CI must pass before merge. Historical timings above retain their original
 assignments. No post-merge verification is required.
+
+## Browser shard balance for Issue #318 (2026-12-13)
+
+In [PR #320 run 49054685764](https://github.com/takahirox/saturn-rust/actions/runs/49054685764),
+`shared` passed in 823.856 seconds. The first 46 groups in `scenarios` took
+1,171.293 seconds, leaving under 29 seconds for `hardwareBoundaries` before
+the worker timed out.
+
+Move `externalStartup`, `scspMvol` and `largeMedia` to fresh contexts after
+`cdStream` in `shared`. Together they took 261.202 seconds in that run.
+At those timings, `shared` would take about 1,085 seconds and `scenarios`
+would have about 289 seconds left for `hardwareBoundaries` after setup.
+Actual runner speeds vary. The 35/44 split retains all 79 groups, the
+original serial order, two workers, the 1,200-second limit and the same
+revision and artifact checks. The new PR head still needs to pass CI.

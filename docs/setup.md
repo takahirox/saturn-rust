@@ -347,8 +347,9 @@ key, no fallback keys, and the existing build always verifies CLI version
 checked SHA-256; the build always verifies optimizer version 127 and runs `-O4`.
 The browser tests and Pages publication consume that same optimized artifact.
 A cold cache performs the original locked install. Two `browser` matrix jobs
-download that same artifact. `shared` runs the dependent UI trace and two
-independent modules (32 groups total). `scenarios` runs the other 47 modules,
+download that same artifact. `shared` runs the dependent UI trace followed by
+`chd`, `cdStream`, `externalStartup`, `scspMvol` and `largeMedia` (35 groups
+total). `scenarios` runs the other 44 modules,
 including `biosLibrary`, `discLibrary` and `pwa`. Every independent module receives a fresh browser
 context. Both jobs use Chromium. Runner regression tests execute once in `shared`.
 The retained `build` status depends on native, Wasm and **both** browser jobs.
@@ -360,7 +361,7 @@ On main pushes only, `site` waits for all those jobs and uploads that same
 artifact; `deploy` still checks current main. PRs cannot publish. Main runs are
 serialized and superseded PR validation can be canceled.
 
-The direct `npm run test:browser` command runs **all 77 registered groups** with
+The direct `npm run test:browser` command runs **all 79 registered groups** with
 at most two independent Node/Chromium process trees. Each owns its loopback
 server, browser contexts, media and console storage. The scenario shard creates a fresh
 context for each module and closes it before the next; the shared UI trace
@@ -379,7 +380,7 @@ npm run test:browser -- --serial
 npm run test:browser -- --group=scspMvol
 # Shared UI groups have ordering dependencies; reproduce the whole trace:
 npm run test:browser -- --shard=shared
-# Run the independent modules, each in a fresh context:
+# Run the remaining independent modules, each in a fresh context:
 npm run test:browser -- --shard=scenarios
 # Original lossless/raw protocol fallback, also running the complete suite:
 BROWSER_TRANSPORT=raw npm run test:browser -- --serial
@@ -392,7 +393,7 @@ python3 scripts/ci-time.py native-tests cargo test --locked
 Neither mode changes emulation, guest clocks, operands, expected pixels/PCM or
 fixture data. `scripts/browser-groups.json` is the required group inventory and
 `scripts/browser-shards.json` maps each group to one shard.
-Unknown selections fail. Single-group selection is available for the 47
+Unknown selections fail. Single-group selection is available for all 49
 independent modules; dependent UI groups deliberately stay in `shared`.
 
 Timings are always printed, including on failure. `BROWSER_GROUP_START` identifies
