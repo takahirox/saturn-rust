@@ -5,6 +5,10 @@
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'">
   <title>saturn-rust · Saturn player</title>
+  <meta name="theme-color" content="#f3f4f6">
+  <link rel="manifest" href="app.webmanifest">
+  <link rel="icon" href="icon-192.png">
+  <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -265,6 +269,10 @@
       <h3>Controls</h3>
       <p>Focus the display to use the keyboard. Player 1 uses the arrows for directions, Z/X/C for A/B/C, A/S/D for X/Y/Z, Q/W for L/R and Enter for Start. Keys use physical positions. Player 2 uses I/K/J/L for up/down/left/right, U/O/P for A/B/C and Right Shift for Start.</p>
       <p>The first two gamepads fill free ports. Standard buttons 0–5 map to A/B/C/X/Y/Z, 7/6 to L/R, 9 to Start and 12–15 to the D-pad. On touch screens, slide across the D-pad to press diagonals and hold several buttons at once.</p>
+      <h3>Install and play offline</h3>
+      <p>On Android, open the browser menu and choose Install app or Add to Home screen. In Safari on iPhone or iPad, choose Share → Add to Home Screen. On desktop, look for Install in the address bar or browser menu.</p>
+      <p>Open the player online first and wait for “Ready for offline use” here. Only the player is cached. Bring your own authorized media. Installed apps may have separate storage, so check your libraries and saves in the app before going offline.</p>
+      <p id="offline-status" role="status">Offline setup unavailable.</p>
       <h3>Local media</h3>
       <p>Use Insert or Change in the Disc slot to open My discs. Select a saved copy or choose Open local disc. The player remembers accepted files when browser storage is available and restores the last saved selection. Select Play to load it. Clear empties the Disc slot and keeps the saved copy. Remove in My discs deletes the copy and clears the slot if that disc was selected.</p>
       <p>Insert one CHD v5 CD-ROM (cdlz/cdzl/cdfl or uncompressed), a cooked 2048-byte-sector ISO, or a CUE and all its BINARY tracks together. You can also drop them on the Disc slot. CHD and CUE track data are limited to 1,058,400,000 bytes, CUE sheets to 1 MiB, and ISO images to 18–450,000 sectors. CUE sheets may explicitly reference an SRW1 diagnostic companion. Large images need sufficient browser memory.</p>

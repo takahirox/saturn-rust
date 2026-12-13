@@ -21,6 +21,7 @@ import { bBusReads } from "./b-bus-reads.mjs";
 import { scuFringe } from "./scu-fringe.mjs";
 import { dmacBus } from "./dmac-bus.mjs";
 import { sh2Store } from "./sh2-store.mjs";
+import { pwa } from "./pwa.mjs";
 import { playUi } from "./play-ui.mjs";
 import { biosLibrary } from "./bios-library.mjs";
 import { discLibrary } from "./disc-library.mjs";
@@ -72,7 +73,8 @@ const assert = timings.instrumentAssertions(nodeAssert);
 
 setup("assets");
 // Fail before upload if web/ includes anything beyond the public runtime assets.
-const assets = ["bios-library.js", "disc-library.js", "console-saves.js", "worker-emulator.js", "playback-client.js", "playback-worker.js", "sound-client.js", "sound-worker.js", "audio.js", "audio-worklet.js", "video-render-client.js", "video-worker.js", "app.js", "crt-display.js", "index.html", "pkg/saturn_rust.js", "pkg/saturn_rust_bg.wasm", "pkg/saturn_rust_compatible_bg.wasm", "style.css", "star-collector.iso", "star-collector-LICENSE.txt", "prism-courier.iso", "prism-courier-LICENSE.txt", "hardware-lab.iso", "hardware-lab-audio.bin", "hardware-lab.cue", "hardware-lab-LICENSE.txt"];
+const assets = ["app.webmanifest", "icon-192.png", "icon-512.png", "icon-maskable-512.png", "apple-touch-icon.png",
+  "service-worker.js", "bios-library.js", "disc-library.js", "console-saves.js", "worker-emulator.js", "playback-client.js", "playback-worker.js", "sound-client.js", "sound-worker.js", "audio.js", "audio-worklet.js", "video-render-client.js", "video-worker.js", "app.js", "crt-display.js", "index.html", "pkg/saturn_rust.js", "pkg/saturn_rust_bg.wasm", "pkg/saturn_rust_compatible_bg.wasm", "style.css", "star-collector.iso", "star-collector-LICENSE.txt", "prism-courier.iso", "prism-courier-LICENSE.txt", "hardware-lab.iso", "hardware-lab-audio.bin", "hardware-lab.cue", "hardware-lab-LICENSE.txt"];
 assert.deepEqual((await readdir("web", { recursive: true })).sort(), [...assets, "pkg"].sort());
 assert((await lstat("web/pkg")).isDirectory());
 for (const asset of assets) {
@@ -139,8 +141,10 @@ try {
   const fallbackContext = await browser.newContext();
   try {
     const fallbackPage = await fallbackContext.newPage();
+    await fallbackPage.addInitScript(() => { delete Navigator.prototype.serviceWorker; });
     await fallbackPage.goto(address + prefix);
     await fallbackPage.waitForFunction(() => document.getElementById("status").textContent === "Ready");
+    assert.equal(await fallbackPage.locator("#offline-status").textContent(), "Offline setup unavailable.");
     const fallbackUrl = prefix + "pkg/saturn_rust_compatible_bg.wasm";
     const fallbackResponse = fallbackPage.waitForResponse(response =>
       new URL(response.url()).pathname === fallbackUrl);
@@ -193,6 +197,10 @@ try {
         }
         if (name === "discLibrary") {
           await discLibrary(browser, address + prefix);
+          return;
+        }
+        if (name === "pwa") {
+          await pwa(browser, address + prefix, mount, assets);
           return;
         }
         if (name === "largeMedia") {
@@ -3621,6 +3629,9 @@ try {
   });
   if (includeScenarios) await timings.measure("discLibrary", async () => {
     await discLibrary(browser, address + prefix);
+  });
+  if (includeScenarios) await timings.measure("pwa", async () => {
+    await pwa(browser, address + prefix, mount, assets);
   });
   timings.group("cdda");
   // IEC 60908 PRE changes actual CD PCM, driven only by an original SH-2

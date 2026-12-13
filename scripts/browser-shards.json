@@ -79,6 +79,7 @@
     "consoleSaves",
     "biosLibrary",
     "discLibrary",
+    "pwa",
     "hardwareBoundaries"
   ]
 }
