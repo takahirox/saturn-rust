@@ -129,6 +129,12 @@ impl OnChip {
     pub(crate) fn refresh_pending(&self) -> bool {
         self.bsc.refresh_is_pending()
     }
+    pub(crate) fn in_self_refresh(&self) -> bool {
+        self.bsc.in_self_refresh()
+    }
+    pub(crate) fn sdram_asleep(&self, address: u32) -> bool {
+        self.bsc.sdram_asleep(address)
+    }
     pub(crate) fn inhibits_external_bus(&self) -> bool {
         self.bsc.inhibits_external_bus()
     }

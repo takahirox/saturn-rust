@@ -1876,6 +1876,33 @@ impl Bus {
         }
         true
     }
+    fn grant_self_refresh_master(&mut self) {
+        let master = Processor::Master;
+        let ordinary = |t: &Transfer| Bus::physical(t.address) < 0x0400_0000;
+        if let Some(write) = &self.transactions.writes[0] {
+            if !write.dmac
+                && write.beats.front().is_some_and(ordinary)
+                && self.grant_buffered_write(master)
+            {
+                self.transactions.dmac_yield = false;
+            }
+            return;
+        }
+        let waiting = self.transactions.journals[0].borrow().waiting;
+        if self.transactions.internal[0].is_none()
+            && let Some(t) = waiting.filter(ordinary)
+        {
+            self.grant_cpu_request(master, t);
+        }
+    }
+    fn grant_cpu_request(&mut self, processor: Processor, transfer: Transfer) {
+        if transfer.locked {
+            self.transactions.lock = Some(processor);
+        }
+        self.grant_cpu_beat(processor, transfer, false);
+        self.transactions.dmac_yield = false;
+        self.transactions.previous = Some(processor);
+    }
     fn grant_buffered_write(&mut self, processor: Processor) -> bool {
         if self.transactions.lock.is_some_and(|p| p != processor) {
             return false;
@@ -2675,6 +2702,21 @@ impl Bus {
         // A narrow operand already accepted by the BSC finishes before
         // self-refresh can inhibit a new external request (§§7.5.7/7.10).
         if self.onchip[0].inhibits_external_bus() {
+            // H §§7.2.1, 7.5.7, 7.10: the master retains ownership.
+            // CS0 and CS1 cannot select refreshable memory. The master
+            // can still fetch ROM and program the SMPC through these areas.
+            // Keep the full hold during exit recovery.
+            if self.onchip[0].in_self_refresh()
+                && !self.onchip[0].reset_active()
+                && self.transactions.dmac_owner.is_none()
+                && self
+                    .transactions
+                    .lock
+                    .is_none_or(|p| p == Processor::Master)
+                && !self.external_monitor_waits_for_internal()
+            {
+                self.grant_self_refresh_master();
+            }
             self.grant_cpu_internal();
             return false;
         }
@@ -2893,12 +2935,7 @@ impl Bus {
             if transfer.address >= 0xFFFF_FE00 {
                 continue;
             }
-            if transfer.locked {
-                self.transactions.lock = Some(processor);
-            }
-            self.grant_cpu_beat(processor, transfer, false);
-            self.transactions.dmac_yield = false;
-            self.transactions.previous = Some(processor);
+            self.grant_cpu_request(processor, transfer);
             return false;
         }
         // Sleeping/cache-only CPUs need no external cycle. Cycle-steal must
@@ -3655,6 +3692,23 @@ impl CpuBus<'_> {
         } else {
             self.observe_external_data(t.address, t.width, value, t.write.is_some());
         }
+    }
+    pub(super) fn nmi_stack_in_self_refresh(&self, address: u32) -> bool {
+        let physical = Bus::physical(address);
+        if self.processor != Processor::Master
+            || !(HIGH_WRAM..0x0800_0000).contains(&physical)
+            || !self.bus.onchip[0].sdram_asleep(physical)
+        {
+            return false;
+        }
+        let journal = self.bus.transactions.journals[0].borrow();
+        // The one-shot NMI clear flag may already have been consumed
+        // before the first stack MA. The replay log retains its source.
+        journal.synchronous_stack
+            && journal
+                .operations
+                .iter()
+                .any(|(op, _)| *op == Operation::ClearNmi)
     }
     pub(super) fn buffered_write_locked(&self) -> bool {
         self.bus.transactions.lock == Some(self.processor)
