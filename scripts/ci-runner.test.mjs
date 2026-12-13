@@ -146,7 +146,7 @@ test("shared versus fresh contexts retain complete guest clock, DMAC, Canvas and
 test("complete-suite inventory covers all original groups and missing groups fail", async () => {
   const source = await readFile(new URL("./browser-smoke.mjs", import.meta.url), "utf8");
   const registered = [...source.matchAll(/(?:timings\.(?:group|measure)|setup)\("([^"]+)"/g)].map(m => m[1]);
-  assert.equal(groups.length, 78);
+  assert.equal(groups.length, 79);
   assert(groups.includes("sh2Store"));
   assert(groups.includes("sh2Fetch"));
   assert(groups.includes("cdRw"));
@@ -162,14 +162,14 @@ test("complete-suite inventory covers all original groups and missing groups fai
   assert.deepEqual(scenarioGroups, [...source.matchAll(/timings.measure\("([^"]+)"/g)].map(m => m[1]));
   assert.deepEqual(shards.shared, [...groups.filter(g => !scenarioGroups.includes(g)), ...sharedScenarios]);
   const scenarioRegistry = source.match(/const scenarios = \{ ([^}]+) \}/)[1].split(/,\s+/);
-  assert.deepEqual([...scenarioRegistry, "largeMedia", "crtDisplay", "consoleSaves", "biosLibrary", "discLibrary"].sort(), [...scenarioGroups].sort());
-  assert.equal((source.match(/if \(includeScenarios\) await timings.measure/g) ?? []).length, 48);
+  assert.deepEqual([...scenarioRegistry, "largeMedia", "crtDisplay", "consoleSaves", "biosLibrary", "discLibrary", "pwa"].sort(), [...scenarioGroups].sort());
+  assert.equal((source.match(/if \(includeScenarios\) await timings.measure/g) ?? []).length, 49);
   assert.deepEqual(selection([]).groups, groups);
-  assert.equal(shards.shared.length, 32);
-  assert.equal(shards.scenarios.length, 46);
+  assert.equal(shards.shared.length, 35);
+  assert.equal(shards.scenarios.length, 44);
   assert(shards.scenarios.includes("hardwareBoundaries"));
   assert(!shards.shared.includes("hardwareBoundaries"));
-  assert.deepEqual(sharedScenarios, ["chd", "cdStream"]);
+  assert.deepEqual(sharedScenarios, ["chd", "cdStream", "externalStartup", "scspMvol", "largeMedia"]);
   for (const name of sharedScenarios) {
     assert.deepEqual(selection([`--group=${name}`]), { mode: "scenarios", groups: [name], report: undefined });
     assert(!shards.scenarios.includes(name), "Moved modules must run only once in the complete suite");
@@ -303,14 +303,16 @@ test("aggregate rejects missing/duplicate groups or shards, failed assertions, s
       r[0].groups.splice(-1, 0, ...r[1].groups.splice(at, 1));
     }
   });
-  // Even a complete, successful pair from the old 31/43 split must fail.
-  bad(r => {
-    for (const name of ["chd", "cdStream"]) {
-      const at = r[0].groups.findIndex(group => group.name === name);
-      r[1].groups.push(...r[0].groups.splice(at, 1));
-    }
-  });
-  for (const name of ["chd", "cdStream", "scspMvol", "largeMedia", "crtDisplay"]) {
+  // Reject prior assignments even when the union still passes all 79 groups.
+  for (const moved of [["chd", "cdStream"], ["externalStartup", "scspMvol", "largeMedia"]]) {
+    bad(r => {
+      for (const name of moved) {
+        const at = r[0].groups.findIndex(group => group.name === name);
+        r[1].groups.push(...r[0].groups.splice(at, 1));
+      }
+    });
+  }
+  for (const name of [...sharedScenarios, "crtDisplay"]) {
     const shard = shards.shared.includes(name) ? 0 : 1;
     bad(r => { r[shard].groups = r[shard].groups.filter(group => group.name !== name); });
     bad(r => { r[shard].groups.find(group => group.name === name).status = "failed"; });

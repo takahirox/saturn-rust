@@ -99,8 +99,10 @@ export function instrumentPage(page, { compact, record }) {
 export function instrumentBrowser(browser, timings, mode = process.env.BROWSER_TRANSPORT ?? "compact") {
   if (!["compact", "raw"].includes(mode)) throw new Error(`Unknown BROWSER_TRANSPORT: ${mode}`);
   const newContext = browser.newContext.bind(browser);
-  browser.newContext = async (...args) => {
-    const context = await newContext(...args);
+  // Only the PWA scenario needs a shell install. Keep request interception
+  // (including missing-build and Worker failure probes) in other contexts.
+  browser.newContext = async options => {
+    const context = await newContext({ serviceWorkers: "block", ...options });
     context.on("page", page => instrumentPage(page, {
       compact: mode === "compact",
       record: (category, ms, browserMs) => timings.operation(category, ms, browserMs),

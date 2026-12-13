@@ -31,7 +31,10 @@
     "cdda",
     "hle-player",
     "chd",
-    "cdStream"
+    "cdStream",
+    "externalStartup",
+    "scspMvol",
+    "largeMedia"
   ],
   "scenarios": [
     "vdp2Status",
@@ -51,7 +54,6 @@
     "spriteShrink",
     "refreshArbitration",
     "interruptEntry",
-    "externalStartup",
     "cdRuntime",
     "externalDiscovery",
     "sh2Fetch",
@@ -73,12 +75,11 @@
     "scspDma",
     "scspPcm",
     "scspCpuMemory",
-    "scspMvol",
-    "largeMedia",
     "crtDisplay",
     "consoleSaves",
     "biosLibrary",
     "discLibrary",
+    "pwa",
     "hardwareBoundaries"
   ]
 }

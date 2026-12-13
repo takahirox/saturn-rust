@@ -22,7 +22,7 @@ async function useHostClock(context, url, now) {
   }));
 }
 
-function backupIncrementGuest() {
+export function backupIncrementGuest() {
   const rom = Buffer.alloc(524288);
   rom.writeUInt32BE(0x200, 0); // Original reset-vector guest.
   rom.writeUInt32BE(0x060FF000, 4);

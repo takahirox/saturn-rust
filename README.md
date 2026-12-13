@@ -4,6 +4,26 @@ An independently implemented Rust SH-2 interpreter and minimal Saturn devices,
 compiled to WebAssembly. Open the [saturn-rust player](https://takahirox.github.io/saturn-rust/),
 insert an authorized local disc or BIOS, then select **Play**.
 
+## Install and play offline
+
+Installation is optional. On Android, choose **Install app** or **Add to Home
+screen** in the browser menu. In Safari on iPhone or iPad, choose **Share →
+Add to Home Screen** and enable **Open as Web App** if offered. On desktop,
+use **Install** in the address bar or browser menu where available.
+
+Open the player online in the app or browser you plan to use. Wait for
+**Help → Ready for offline use**, then check that your authorized media is
+available locally. The offline cache contains only the player. Updates take
+effect after you close all player tabs and windows and reopen it.
+
+The app shares libraries and saves when it uses the same site storage as the
+browser. Some platforms, including iOS and iPadOS, can give a Home Screen app
+separate storage. You may need to reopen your files and import exported saves.
+Clearing site data or storage eviction can remove offline files and saves.
+Keep your originals and export backups under **Advanced → Save management**.
+
+## Playing
+
 - **Disc** accepts a supported self-contained CHD v5 CD-ROM, a cooked ISO, or
   a CUE and all referenced BINARY tracks. **Insert/Change** opens **My discs**,
   where you can select a saved copy or choose **Open local disc…**. You can also

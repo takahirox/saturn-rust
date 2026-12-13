@@ -116,6 +116,12 @@ file when the browser validates a WebAssembly tail-call instruction. Other brows
 load the compatible Wasm file with the existing instruction requirements.
 Serve both files together. [WebAssembly feature status](https://webassembly.org/features/)
 
+The last build step generates `web/service-worker.js` from the final runtime
+files. After editing static assets, rerun `python3 scripts/build-service-worker.py`
+and close all player windows to let an update activate. For live edits, use
+the browser developer tools to bypass the service worker. Offline setup
+requires HTTPS or a trustworthy loopback origin. Check **Help** for readiness.
+
 The accelerated build uses measured branch counts with the standard compiler
 arguments on Rust 1.100.0 (`0ef1bc386`). Other compiler builds and custom
 `RUSTFLAGS` use the regular optimizer settings. The checked-in compressed
@@ -285,7 +291,9 @@ assets, HTML/CSS/JS/Wasm responses and MIME types, stylesheet loading and Wasm
 initialization. It checks fixture results, controls, invalid run counts,
 missing/invalid BIOS, synthetic reset vectors, visible execution faults,
 reset/mode transitions, offline execution and the absence of requests carrying
-BIOS/disc data. The `biosLibrary` group checks keyboard and mobile picker
+BIOS/disc data. Run `npm run test:browser -- --group=pwa` for the focused
+installability, offline guest and release update checks. The `biosLibrary`
+group checks keyboard and mobile picker
 behavior, deduplication, guest execution after BIOS restore, clear and removal,
 and recovery from missing data and failed writes. The `discLibrary` group
 checks original ISO, CHD and CUE files in OPFS, metadata-only startup and listing,
@@ -339,9 +347,10 @@ key, no fallback keys, and the existing build always verifies CLI version
 checked SHA-256; the build always verifies optimizer version 127 and runs `-O4`.
 The browser tests and Pages publication consume that same optimized artifact.
 A cold cache performs the original locked install. Two `browser` matrix jobs
-download that same artifact. `shared` runs the dependent UI trace and two
-independent modules (32 groups total). `scenarios` runs the other 45 modules,
-including `biosLibrary`. Every independent module receives a fresh browser
+download that same artifact. `shared` runs the dependent UI trace followed by
+`chd`, `cdStream`, `externalStartup`, `scspMvol` and `largeMedia` (35 groups
+total). `scenarios` runs the other 44 modules,
+including `biosLibrary`, `discLibrary` and `pwa`. Every independent module receives a fresh browser
 context. Both jobs use Chromium. Runner regression tests execute once in `shared`.
 The retained `build` status depends on native, Wasm and **both** browser jobs.
 Its always-run first step explicitly fails on any failed, skipped or cancelled
@@ -352,7 +361,7 @@ On main pushes only, `site` waits for all those jobs and uploads that same
 artifact; `deploy` still checks current main. PRs cannot publish. Main runs are
 serialized and superseded PR validation can be canceled.
 
-The direct `npm run test:browser` command runs **all 77 registered groups** with
+The direct `npm run test:browser` command runs **all 79 registered groups** with
 at most two independent Node/Chromium process trees. Each owns its loopback
 server, browser contexts, media and console storage. The scenario shard creates a fresh
 context for each module and closes it before the next; the shared UI trace
@@ -371,7 +380,7 @@ npm run test:browser -- --serial
 npm run test:browser -- --group=scspMvol
 # Shared UI groups have ordering dependencies; reproduce the whole trace:
 npm run test:browser -- --shard=shared
-# Run the independent modules, each in a fresh context:
+# Run the remaining independent modules, each in a fresh context:
 npm run test:browser -- --shard=scenarios
 # Original lossless/raw protocol fallback, also running the complete suite:
 BROWSER_TRANSPORT=raw npm run test:browser -- --serial
@@ -384,7 +393,7 @@ python3 scripts/ci-time.py native-tests cargo test --locked
 Neither mode changes emulation, guest clocks, operands, expected pixels/PCM or
 fixture data. `scripts/browser-groups.json` is the required group inventory and
 `scripts/browser-shards.json` maps each group to one shard.
-Unknown selections fail. Single-group selection is available for the 47
+Unknown selections fail. Single-group selection is available for all 49
 independent modules; dependent UI groups deliberately stay in `shared`.
 
 Timings are always printed, including on failure. `BROWSER_GROUP_START` identifies
