@@ -7704,3 +7704,23 @@ in the selection window. Movie times fell from 3.68 to 3.49 ms and
 from 4.44 to 4.15 ms respectively. The BIOS logo had no qualifying
 rows. The story picture decompression interval still took 6.18 ms
 per field in standalone Wasm before throttling.
+
+## Four-bit VDP2 tile lines
+
+The portrait dialogue averaged about 261,000 normal screen lookups per
+field. These cost about 2.08 ms of the 4.65 ms spent replaying a field
+on the native video owner. The common case was a four-bit tile screen
+with a unit horizontal increment.
+
+Resolve the scroll origin, vertical mosaic group, palette offset and
+transparency once per rendered span on eligible screens. Quantize
+horizontal mosaic using the absolute display column. A register change
+between spans therefore takes effect even within a mosaic group. Keep
+the per-dot tile, color, priority and special-function decisions. Windows,
+line and cell scroll, bitmap modes, high resolution and scheduled fetches
+keep their existing paths.
+
+In three paired runs the median mean native replay time in that window
+fell from 4.65 to 2.72 ms per field. A separate Wasm replay measured
+5.76 and 3.91 ms. These timings exclude emulation on the producer,
+audio and presentation.

@@ -132,6 +132,15 @@ fn insert_visible_layer<const N: usize>(
     }
 }
 
+#[derive(Clone, Copy)]
+struct FourBitLine {
+    x: usize,
+    y: usize,
+    mosaic: usize,
+    control: u16,
+    opaque: bool,
+    offset: usize,
+}
 struct Pixel {
     rgb: [u8; 3],
     code: u16,
@@ -784,6 +793,82 @@ impl Vdp2 {
         };
         Some((base, (cy & 7) * 8 + (cx & 7), palette, special))
     }
+
+    /// The limited compositor has already checked layer availability.
+    /// For ordinary 16-color tiles at unit horizontal scale, only the
+    /// mosaic group and source column vary across this span. A register
+    /// write ends the span, even when it splits a mosaic group.
+    fn four_bit_line(&self, layer: usize, mut y: usize) -> Option<FourBitLine> {
+        // Exclude high resolution and any active window, including
+        // AND with no inputs. Its initial value masks the whole line.
+        if self.word(0) & 6 != 0
+            || self.word(0x20) & (1 << layer) == 0
+            || (self.word(0xD0 + (layer / 2) * 2) >> ((layer & 1) * 8)) & 0xAA != 0
+        {
+            return None;
+        }
+        let (control, format) = self.character_control(layer);
+        if format != 0 {
+            return None;
+        }
+        #[cfg(test)]
+        if self.disable_cell_memo {
+            return None;
+        }
+        let mut mosaic = 1;
+        let size = self.word(0x22);
+        if size & (1 << layer) != 0 {
+            mosaic = usize::from((size >> 8) & 15) + 1;
+            let my = usize::from(size >> 12) + 1;
+            y = self.mosaic_y(layer, y);
+            y -= y % my;
+        }
+        let (x, y) = if layer < 2 {
+            if control & 2 != 0
+                || self.word(0x9A) >> (layer * 8) & 15 != 0
+                || self.long(0x78 + layer * 0x10) & 0x7FF00 != 0x10000
+            {
+                return None;
+            }
+            self.normal_coordinates(layer, 0, y)?
+        } else {
+            (
+                usize::from(self.word(0x90 + (layer - 2) * 4) & 0x7FF),
+                y + usize::from(self.word(0x92 + (layer - 2) * 4) & 0x7FF),
+            )
+        };
+        Some(FourBitLine {
+            x,
+            y,
+            mosaic,
+            control,
+            opaque: self.word(0x20) & (0x100 << layer) != 0,
+            offset: usize::from(self.word(0xE4) >> (layer * 4) & 7) * 256,
+        })
+    }
+    #[inline(always)]
+    fn line_background(
+        &self,
+        layer: usize,
+        x: usize,
+        y: usize,
+        sprite_window: bool,
+        lines: &[Option<FourBitLine>; 4],
+    ) -> Option<Layer> {
+        let Some(line) = lines[layer] else {
+            return self.background(layer, x, y, sprite_window);
+        };
+        let sx = line.x
+            + if line.mosaic == 1 {
+                x
+            } else {
+                x - x % line.mosaic
+            };
+        let (base, pixel, palette, special) =
+            self.memoized_tile(layer, line.control, 0, sx, line.y)?;
+        let pixel = self.color(layer, 0, base, pixel, line.offset, palette, line.opaque)?;
+        self.scroll_layer(layer, 0, pixel, special)
+    }
     #[inline(always)]
     fn background(&self, layer: usize, x: usize, y: usize, sprite_window: bool) -> Option<Layer> {
         if self.word(0x20) & 0x20 != 0
@@ -1137,6 +1222,13 @@ impl Vdp2 {
                     },
                 ))
             };
+            // No slot plan, scheduled samples or rotation borrowing NBG0.
+            let lines = if ranks < 4 && self.line_rendering_lookup() && self.word(0x20) & 0x20 == 0
+            {
+                std::array::from_fn(|layer| self.four_bit_line(layer, y))
+            } else {
+                [None; 4]
+            };
             for x in columns.clone() {
                 self.display_fetch.pixel.set(x);
                 if self.word(0) & 0x8000 == 0 {
@@ -1173,7 +1265,13 @@ impl Vdp2 {
                         let layer = match screen {
                             0 => self.rotation(x, y, sprite_window),
                             1 => self.rotation1(x, y, sprite_window),
-                            _ => self.background(usize::from(screen - 2), x, y, sprite_window),
+                            _ => self.line_background(
+                                usize::from(screen - 2),
+                                x,
+                                y,
+                                sprite_window,
+                                &lines,
+                            ),
                         };
                         if let Some(layer) = layer {
                             let tie = bound & 7;
