@@ -468,6 +468,8 @@ pub(super) struct Transactions {
     fast_dma_clocks: u64,
     #[cfg(test)]
     dmac_prefixes: [u64; 9],
+    #[cfg(test)]
+    fill_words: u64,
     #[cfg(any(test, feature = "kernel-experiment"))]
     dmac_write_wait_enabled: bool,
     dmac_write_wait: [Option<DmacWriteWait>; 2],
@@ -2364,6 +2366,92 @@ impl Bus {
         }
         Some(words * 3)
     }
+    /// Enter at a cycle-steal release. With both CPUs between slices,
+    /// no other requester and no device edge, each offered slot returns
+    /// to the same channel. The last write leaves the yield set again.
+    fn fast_word_fill(&mut self, limit: u32) -> Option<u32> {
+        let t = &self.transactions;
+        let p = t.previous_dmac?;
+        let i = p as usize;
+        let chip = &self.onchip[i];
+        let (channel, src, dst, cap) = chip.dma.word_fill(chip.serial_dma_requests())?;
+        let source = src & 0x1FFF_FFFF;
+        let destination = dst & 0x1FFF_FFFF;
+        if !self.fast_running
+            || self.inline.is_some()
+            || !self.dmac_pending_write_runtime()
+            || !self.fast_bus_idle()
+            || t.dmac_owner.is_some()
+            || t.internal.iter().any(Option::is_some)
+            || t.writes.iter().any(Option::is_some)
+            || t.reset_drains.iter().any(|d| !d.is_empty())
+            || self.onchip[0].inhibits_external_bus()
+            || self.onchip[0].refresh_pending()
+            || self.scu.dma_pending()
+            || chip.dma_stopped()
+            || chip.reset_active()
+            || (i == 1 && !self.slave_enabled)
+            || !chip.relaxed_tier_allowed()
+            || self.onchip[1 - i].monitors_external_bus()
+            || self.cpu_bus_clocks[i].get() != 0
+            || self.external_owner.get() != Some(p)
+            || !self.dmac_quiescent(if i == 0 {
+                Processor::Slave
+            } else {
+                Processor::Master
+            })
+            || t.dmac_read_wait[i].is_some()
+            || t.dmac_write_wait[i].is_some()
+            || *t.journals[i + 2].borrow() != Journal::default()
+            || src >= 0x4000_0000
+            || dst >= 0x4000_0000
+            || !(HIGH_WRAM..HIGH_WRAM + WRAM_SIZE as u32).contains(&source)
+            || !(VRAM..VRAM + 0x80000).contains(&destination)
+            || chip.external_bus_width(source) < 2
+            || chip.external_bus_width(destination) < 2
+            || chip.external_little_endian(source)
+            || chip.external_little_endian(destination)
+            || self.vdp2.cpu_access_slots(destination) != 255
+        {
+            return None;
+        }
+        // A18 selects the VDP2 bank pair. Do not carry a slot check
+        // into the other pair or past the end of RAM.
+        let count = cap.min((0x40000 - (destination & 0x3FFFF)) / 2);
+        let (elapsed, words) = chip.commit_word_fill(source, destination, limit, count)?;
+        // No CPU, monitor or peripheral can observe an intermediate
+        // value. All words see the same RAM and raster position.
+        let value = self.read::<2>(src).expect("aligned high RAM");
+        self.before_video_write();
+        let offset = (destination - VRAM) as usize;
+        let end = offset + 2 * words as usize;
+        for pos in (offset..end).step_by(2) {
+            self.for_cpu(p).note_write();
+            self.vdp2.vram[pos..pos + 2].copy_from_slice(&value);
+        }
+        #[cfg(any(test, feature = "video-worker"))]
+        if self.video_domain.is_some() {
+            self.record_video_command(super::video_queue::Command::Vram {
+                offset,
+                bytes: self.vdp2.vram[offset..end].to_vec(),
+            });
+        }
+        self.onchip[i].dma.complete_word_fill(channel, words);
+        self.onchip[i].acknowledge_serial_dma(0);
+        self.transactions.previous = Some(p);
+        self.main_clocks = self.main_clocks.wrapping_add(u64::from(elapsed));
+        #[cfg(any(test, feature = "sound-worker"))]
+        {
+            self.sound_rendezvous.next_id += u64::from(2 * words);
+            self.sound_rendezvous.active_id = self.sound_rendezvous.next_id;
+        }
+        #[cfg(test)]
+        {
+            self.transactions.fill_words += u64::from(words);
+        }
+        Some(elapsed)
+    }
+
     /// Continue an owned memory unit while no device or CPU can run.
     /// The owner precedes refresh and SCU DMA. Each grant still reserves
     /// the physical bus and each beat completes at its own clock.
@@ -2372,6 +2460,14 @@ impl Bus {
         if self.transactions.single_dma_beat {
             self.grant_bus_transaction();
             return Ok(0);
+        }
+        if self.transactions.dmac_yield
+            && limit > 4
+            && self.transactions.active.is_none()
+            && let Some(clocks) = self.fast_word_fill(limit)
+        {
+            self.grant_bus_transaction();
+            return Ok(clocks);
         }
         if self.scu.dma_pending()
             && let Some(clocks) = self.fast_scu_words(limit)
@@ -5351,6 +5447,94 @@ mod settled_dmac_grant_tests {
 
                 assert_eq!(candidate.read32(destination + 127 * 4), Ok(0x2400_007f));
             }
+        }
+    }
+
+    #[test]
+    fn relaxed_cycle_steal_fills_stop_before_other_grants_and_the_final_word() {
+        let src = HIGH_WRAM + 0x120;
+        // Cross A18 and change the fill value between scheduler slices.
+        let dst = VRAM + 0x40000 - 64;
+        for (waits, control, peer) in [
+            (0, 0x4605, false),
+            (0xaaff, 0x4605, false),
+            (0, 0x4605, true),
+            (0, 0x5605, false),
+        ] {
+            let make = |single| {
+                let mut bus = Bus::default();
+                assert!(bus.enable_video_transport(true));
+                bus.set_fast_running(true);
+                bus.transactions.single_dma_beat = single;
+                bus.transactions.dmac_write_wait_enabled = true;
+                bus.onchip[0]
+                    .write32(0xFFFF_FFE8, 0xA55A_0000 | waits)
+                    .unwrap();
+                if peer {
+                    // Even a second channel waiting for DREQ rules out the span.
+                    bus.onchip[0].write32(DMAC + 0x1c, 0x41).unwrap();
+                }
+                for (offset, value) in [(0, src), (4, dst), (8, 96), (12, control), (0x30, 1)] {
+                    bus.onchip[0].write32(DMAC + offset, value).unwrap();
+                }
+                bus
+            };
+            let (mut candidate, mut reference) = (make(false), make(true));
+            let mut renderer = super::super::video_queue::Renderer::default();
+            for step in 0..256 {
+                for bus in [&mut candidate, &mut reference] {
+                    bus.write16(src, 0x8100 + step as u16).unwrap();
+                    bus.fast_advance([1, 11, 4, 32, 7, 128, 2][step % 7])
+                        .unwrap();
+                }
+                for chunk in candidate.take_video_chunks() {
+                    renderer.replay_bytes(&chunk).unwrap();
+                }
+                let range = 0x40000 - 64..0x40000 + 128;
+                assert_eq!(
+                    renderer.vram()[range.clone()],
+                    reference.vdp2.vram[range.clone()]
+                );
+                assert_eq!(
+                    candidate.vdp2.vram[range.clone()],
+                    reference.vdp2.vram[range]
+                );
+                assert_eq!(candidate.main_clocks, reference.main_clocks);
+                assert_eq!(candidate.fast_writes, reference.fast_writes);
+                assert_eq!(
+                    candidate.sound_rendezvous.next_id,
+                    reference.sound_rendezvous.next_id
+                );
+                assert!(candidate.same_active_cpu_transfers(&reference));
+                assert!(candidate.same_cpu_journals(&reference));
+                assert_eq!(
+                    candidate.transactions.dmac_owner,
+                    reference.transactions.dmac_owner
+                );
+                assert_eq!(
+                    candidate.transactions.previous_dmac,
+                    reference.transactions.previous_dmac
+                );
+                assert_eq!(
+                    candidate.transactions.dmac_yield,
+                    reference.transactions.dmac_yield
+                );
+                assert_eq!(
+                    candidate.transactions.previous,
+                    reference.transactions.previous
+                );
+                for offset in [0, 4, 8, 12, 0x30] {
+                    assert_eq!(
+                        candidate.onchip[0].read32(DMAC + offset),
+                        reference.onchip[0].read32(DMAC + offset)
+                    );
+                }
+            }
+            assert_eq!(candidate.onchip[0].read32(DMAC + 12).unwrap() & 2, 2);
+            assert_eq!(
+                candidate.transactions.fill_words > 0,
+                !peer && control == 0x4605
+            );
         }
     }
 
