@@ -1527,9 +1527,10 @@ impl Bus {
         // Devices are not advanced while only bus beats complete, so their
         // deadline stays valid until the next catch-up, even if a beat
         // completing after it changes a device.
-        let mut devices = self.fast_device_deadline(false).max(1);
-        // `devices` was read where all devices had caught up, and no beat
-        // has completed since.
+        // A fresh interval chooses its deadline below, after checking the bus.
+        let mut devices = 0;
+        // All devices have caught up and no beat has completed since.
+        // Only in this case can we take a fresh deadline.
         let mut current = true;
         // `devices` omits VDP1 front changes: while the bus is quiet,
         // nothing observes them before the next device event.
@@ -1539,9 +1540,20 @@ impl Bus {
             // Tests compare with catch-ups at every VDP1 deadline.
             #[cfg(test)]
             let quiet = quiet && !self.fast_front_events;
-            if quiet && current && !merged {
-                devices = self.fast_device_deadline(true).max(1);
-                merged = true;
+            if current {
+                debug_assert_eq!(lag, 0);
+                devices = self.fast_device_deadline(quiet).max(1);
+                merged = quiet;
+                // No pending grant, port charge or CPU pipeline completion.
+                // Relaxed playback already withdrew any stale Sound request
+                // at entry. Check the bus again after every device event.
+                if quiet && self.fast_running && self.no_pipeline_wait() {
+                    let delta = remaining.min(devices);
+                    self.main_clocks = self.main_clocks.wrapping_add(u64::from(delta));
+                    self.fast_devices(delta)?;
+                    remaining -= delta;
+                    continue;
+                }
             } else if !quiet && merged {
                 // Return to the catch-ups that front changes would have
                 // made: none of them has been observed yet. Only device
@@ -1577,7 +1589,10 @@ impl Bus {
             remaining -= delta;
             if lag == devices || remaining == 0 {
                 self.fast_devices(std::mem::take(&mut lag))?;
-                devices = self.fast_device_deadline(false).max(1);
+                // Take a non-quiet deadline before completing the beat.
+                if !quiet && remaining != 0 {
+                    devices = self.fast_device_deadline(false).max(1);
+                }
                 merged = false;
                 // A quiet iteration completes no beat below, so this
                 // reading stays current for the next iteration.

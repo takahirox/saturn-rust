@@ -7625,3 +7625,28 @@ Sampling the latest Worklet report at each presentation caught a median
 minimum stretch rate of 0.767 around the transition, with no reported
 underflow or drop. The end-of-window rate alone missed that slowdown.
 The change leaves audio, presentation and input timing unchanged.
+
+## Advance quiet slices directly to a device event
+
+The relaxed scheduler used to ask for a device deadline before checking
+bus activity, again after recognizing a quiet bus, and once more after
+advancing to the end of the slice. During the BIOS logo it queried
+deadlines 16,836 times and entered the grant path 11,233 times per field.
+
+Choose the deadline after checking the bus when the devices are current.
+When relaxed playback has no grant, pending request or pipeline wait,
+advance directly to the earlier of that event and the slice end. Recheck
+all bus masters there. A beat in progress still requires taking the next
+deadline before completing it. Entering relaxed mode still withdraws stale
+Sound requests. The change preserves every device advance and CPU slice.
+
+The logo averages dropped to 8,486 deadline queries and 6,392 grant
+attempts, with the same 8,486 device advances. During story decompression
+the counts fell from 13,230 to 5,966 queries and from 11,429 to 7,675
+grant attempts. There were 5,966 device advances in both cases.
+
+Across three paired replays, median mean board time in the logo went
+from 3.93 to 3.86 ms natively and 4.76 to 4.51 ms in standalone Wasm.
+For the 33 fields of picture decompression it went from 5.73 to 5.58 ms
+and from 6.66 to 6.48 ms, respectively. This removes redundant host work
+but leaves the cost of executing the guest instructions.
