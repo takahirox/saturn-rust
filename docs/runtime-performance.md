@@ -7746,3 +7746,38 @@ Across three paired runs, median mean Sound time per story field fell from
 1.62 ms. A repeat using the same build directory for both versions measured
 2.02 to 1.93 ms. The native savings varied considerably. Main still took
 about 6.2 ms per field in standalone Wasm during picture decompression.
+
+## Retained block transfers into VDP1 RAM
+
+Three continuous runs on a Pixel 7a at c7a69d6 reported audio underflows
+just before character selection. The fixed selection window starts after
+the transfer. A separate instrumented run measured 74.8 ms per field in
+the board Worker across the two affected fields. The corresponding local
+replay started 7,424 and 3,867 SH-2 DMA units of 16 bytes each, from low
+Work RAM to VDP1 command and texture RAM.
+
+Relaxed playback can use the existing low RAM block plan for this port.
+The plan records the end of the reads so only the clocks spent writing
+charge VDP1. Each completed halfword reaches RAM at its original clock.
+The write request and its acceptance both invalidate idle-loop reuse,
+and acceptance still notifies the issuing DMA monitor. The remaining
+buffered writes use ordinary arbitration. Framebuffers, device registers
+and mirrored VDP1 destinations stay outside this plan.
+
+In three paired runs the two fields averaged 14.14 then 7.13 ms each on
+the native board thread and 18.65 then 8.77 ms in standalone Wasm, taking
+the median of the per-run means. A second native build comparison measured
+14.59 then 7.60 ms. Sound runs on a separate owner. Native story Sound
+time varied with the build, rising from 1.59 to 1.92 ms in the first pair
+of builds and falling from 2.01 to 1.94 ms in the second. Standalone Wasm
+story Sound time was 1.93 then 1.94 ms. No input or audio scheduling
+parameters changed.
+
+In three continuous paced Chrome runs per build at 2.7×, the upload
+started between fields 7,436 and 7,495. Over fields 7,101 through 7,500
+the median peak board time fell from 55.7 to 24.7 ms and the median
+maximum presentation gap from 43.8 to 18.0 ms. The three new maxima
+were 19.5, 18.0 and 18.0 ms. This measures the transition in Chrome.
+The phone was disconnected before the change could be tested on it.
+The earlier word transfers to VDP2 and the BIOS logo still miss the
+pacing target.
