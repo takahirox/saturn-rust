@@ -5,6 +5,26 @@ import { CrtDisplay } from "./crt-display.js";
 import { listDiscs, readDiscCopy, rememberDisc, removeDiscCopy, selectDiscCopy, selectedDisc } from "./disc-library.js";
 import { WorkerEmulator } from "./worker-emulator.js";
 const $ = (id) => document.getElementById(id);
+
+async function prepareOfflinePlayer() {
+  const status = $("offline-status");
+  try {
+    if (!navigator.serviceWorker) return;
+    status.textContent = "Preparing the offline player…";
+    const registration = await navigator.serviceWorker.register("./service-worker.js", { scope: "./" });
+    const worker = registration.active ?? registration.waiting ?? registration.installing;
+    const update = () => {
+      if (worker.state === "activated") status.textContent = "Ready for offline use.";
+      if (worker.state === "redundant") status.textContent = "Offline setup unavailable.";
+    };
+    worker.addEventListener("statechange", update);
+    update();
+  } catch {
+    status.textContent = "Offline setup unavailable.";
+  }
+}
+prepareOfflinePlayer();
+
 const hex = (value) => `0x${value.toString(16).toUpperCase().padStart(8, "0")}`;
 export let emulator;
 let pendingDisc = null;

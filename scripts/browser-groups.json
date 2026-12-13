@@ -75,6 +75,7 @@
   "consoleSaves",
   "biosLibrary",
   "discLibrary",
+  "pwa",
   "cdda",
   "hle-player"
 ]

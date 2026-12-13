@@ -65,3 +65,4 @@ else
 fi
 optimize_package "$tail_package" --enable-tail-call
 python3 scripts/select-web-wasm.py web/pkg "$tail_package"
+python3 scripts/build-service-worker.py
