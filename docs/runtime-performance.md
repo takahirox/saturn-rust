@@ -7682,3 +7682,25 @@ Wasm during the BIOS logo. The story window went from 1.98 to 1.69 ms
 and from 2.50 to 2.16 ms respectively. The main emulation calls during
 picture decompression still took 6.46 ms in standalone Wasm. The phone
 measurements above predate this change.
+
+## Forward VDP1 bank-color rows
+
+The one-to-one row loop handled an average of 166,663 dots per field in
+the selection window. It used about 0.29 ms of the native board's
+2.53 ms per field. The movie averaged 151,571 such dots and 0.26 ms.
+Both windows used forward rows of four-bit or eight-bit bank indices.
+
+For an unclipped run of at least 12 dots, draw the remaining indices
+from the latched character word, then consume whole words from VRAM.
+Each whole word supplies at least two clocks for the overlapping fetch.
+Keep the following word latched, even when the read wraps to address
+zero. Short initial overlaps, partial tails, runs crossing the end of
+VRAM and other modes retain the individual dot path. The final dot
+still goes through the ordinary row completion logic.
+
+Across three paired runs, median mean board time per field fell from
+2.53 to 2.32 ms natively and from 3.17 to 2.85 ms in standalone Wasm
+in the selection window. Movie times fell from 3.68 to 3.49 ms and
+from 4.44 to 4.15 ms respectively. The BIOS logo had no qualifying
+rows. The story picture decompression interval still took 6.18 ms
+per field in standalone Wasm before throttling.

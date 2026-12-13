@@ -1148,6 +1148,50 @@ impl Vdp1 {
         let step = (line.b.x - line.a.x).signum();
         let interlace = self.draw_control & 8 != 0;
         let field = i32::from(self.draw_control >> 2 & 1);
+        // A forward run of bank colors can consume complete character
+        // words without recomputing clipping and the overlap at each dot.
+        // Leave short runs to the loop below and the last dot to draw_next.
+        let count = budget.min((line.last - line.dot) as u32) as usize;
+        let x = line.a.x + line.dot;
+        let y = line.a.y;
+        if count >= 12
+            && step == 1
+            && !interlace
+            && !flip
+            && matches!(mode, 0 | 4)
+            && c[2] & 0x40 == 0
+            && x >= 0
+            && x + count as i32 - 1 <= self.system.x.min(511)
+            && (0..=self.system.y.min(255)).contains(&y)
+        {
+            let dots_per_word = if mode == 0 { 4 } else { 2 };
+            let pixel = texture.row + texture.u as usize;
+            let leading = dots_per_word - pixel % dots_per_word;
+            let words = (count - leading) / dots_per_word;
+            let stop = current + 2 + words * 2;
+            // Finish the retained word only if the next fetch completes.
+            // Every whole word gives at least two clocks of overlap.
+            if draw.overlap + leading as u32 >= COMMAND_WORD_CLOCKS && stop <= VRAM_SIZE {
+                let dots = leading + words * dots_per_word;
+                let pos = (y as usize * 512 + x as usize) * 2;
+                Self::draw_bank_words(
+                    &mut self.buffers[self.draw][pos..pos + dots * 2],
+                    draw.texture.unwrap().1,
+                    leading,
+                    &self.vram[current + 2..stop],
+                    mode,
+                    c[3],
+                );
+                // The texture advances exactly one dot per clock, leaving
+                // its remainder unchanged. The next word is already latched.
+                texture.u += dots as i32;
+                line.dot += dots as i32;
+                draw.overlap = 0;
+                let next = stop & (VRAM_SIZE - 2);
+                draw.texture = Some((next, self.word(next)));
+                return dots as u32;
+            }
+        }
         let mut used = 0;
         while used < budget && line.dot < line.last {
             let n = line.dot;
@@ -1202,6 +1246,46 @@ impl Vdp1 {
         }
         used
     }
+
+    /// Draw the remaining indices in display order of a word fetched on an
+    /// earlier clock, then whole words. Index zero preserves the old pixel.
+    #[inline(always)]
+    fn draw_bank_words(
+        dst: &mut [u8],
+        latched: u16,
+        leading: usize,
+        src: &[u8],
+        mode: u16,
+        color: u16,
+    ) {
+        let bits = if mode == 0 { 4 } else { 8 };
+        let mask = (1u16 << bits) - 1;
+        let bank = color & !mask;
+        let (prefix, rest) = dst.split_at_mut(leading * 2);
+        for (n, px) in prefix.as_chunks_mut::<2>().0.iter_mut().enumerate() {
+            let index = (latched >> ((leading - 1 - n) * bits)) & mask;
+            if index != 0 {
+                px.copy_from_slice(&(bank | index).to_be_bytes());
+            }
+        }
+        if mode == 0 {
+            for (&b, px) in src.iter().zip(rest.as_chunks_mut::<4>().0) {
+                if b >> 4 != 0 {
+                    px[..2].copy_from_slice(&(bank | u16::from(b >> 4)).to_be_bytes());
+                }
+                if b & 15 != 0 {
+                    px[2..].copy_from_slice(&(bank | u16::from(b & 15)).to_be_bytes());
+                }
+            }
+        } else {
+            for (&b, px) in src.iter().zip(rest.as_chunks_mut::<2>().0) {
+                if b != 0 {
+                    px.copy_from_slice(&(bank | u16::from(b)).to_be_bytes());
+                }
+            }
+        }
+    }
+
     #[inline(always)]
     fn draw_next(&mut self, draw: &mut Drawing) {
         if draw.line.is_none() {
