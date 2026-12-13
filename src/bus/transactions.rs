@@ -2273,9 +2273,7 @@ impl Bus {
             || self.onchip[0].inhibits_external_bus()
             || self.onchip[0].external_bus_width(HIGH_WRAM) != 4
             || self.transactions.scu_units.iter().any(Option::is_some)
-            || self.transactions.journals[..2]
-                .iter()
-                .any(|j| j.borrow().pipeline_wait.is_some())
+            || !self.no_pipeline_wait()
             || self.onchip.iter().any(|c| c.monitors_external_bus())
         {
             return None;
@@ -2942,6 +2940,11 @@ impl Bus {
     }
     pub(crate) fn bus_transaction_deadline(&self) -> u32 {
         self.system_clock.deadline(self.bus_main_deadline()).max(1)
+    }
+    pub(super) fn no_pipeline_wait(&self) -> bool {
+        self.transactions.journals[..2]
+            .iter()
+            .all(|journal| journal.borrow().pipeline_wait.is_none())
     }
     pub(super) fn bus_main_deadline(&self) -> u32 {
         let bus = self

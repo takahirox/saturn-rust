@@ -12,6 +12,22 @@ fn relaxed() -> Bus {
     bus
 }
 
+#[test]
+fn a_quiet_relaxed_bus_still_completes_local_pipeline_waits() {
+    let mut bus = relaxed();
+    bus.set_slave_enabled(true);
+    for cpu in [Processor::Master, Processor::Slave] {
+        bus.queue_cached_pipeline_wait(cpu, 5);
+        assert!(bus.fast_bus_quiet());
+        bus.fast_advance(2).unwrap();
+        assert!(!bus.take_cpu_transaction_completion(cpu));
+        bus.fast_advance(128).unwrap();
+        assert!(bus.take_cpu_transaction_completion(cpu));
+        assert!(!bus.take_cpu_transaction_completion(cpu));
+        bus.finish_cpu_transaction(cpu);
+    }
+}
+
 /// The store's own bus time, as the serial model charged it to the CPU.
 fn serial_store_clocks() -> u32 {
     let mut bus = Bus::default();
