@@ -150,38 +150,45 @@ impl OnChip {
         self.bsc.release_shared_bus();
     }
 
-    /// Plan the remaining low RAM reads and three buffered longwords.
-    /// Access times accumulate until the next device event. Keep the live
-    /// BSC unchanged on a tie or an earlier cut so ordinary grants can run.
+    /// Plan low RAM reads and buffered writes strictly before the next edge.
+    /// Return elapsed clocks, the completed longword count in the entire
+    /// unit (four reads, then up to four writes), and write beat offsets.
+    /// Only commit the BSC at complete longwords so a cut between halves
+    /// leaves both halves to the ordinary arbiter.
     pub(crate) fn commit_dmac_prefix(
         &self,
         src: u32,
         dst: u32,
         limit: u32,
         start: u32,
-    ) -> Option<[u32; 6]> {
+        finish: bool,
+    ) -> Option<(u32, usize, [u32; 8])> {
         if self.pending_wait_clocks() != 0 {
             return None;
         }
         let plan = self.bsc.clone();
         let mut at = 0;
-        for k in start..8 {
-            let (base, waits) = plan.access_timing(src + 2 * k, 2, false, k == 0, k == 7);
-            at += base + waits;
-        }
-
-        let mut times = [0; 6];
-        for (k, t) in times.iter_mut().enumerate() {
-            let (base, waits) =
-                plan.access_timing(dst + 2 * k as u32, 2, true, k % 2 == 0, k % 2 == 1);
+        let mut completed = None;
+        let mut times = [0; 8];
+        for k in start..(if finish { 16 } else { 14 }) {
+            let (base, waits) = if k < 8 {
+                plan.access_timing(src + 2 * k, 2, false, k == 0, k == 7)
+            } else {
+                plan.access_timing(dst + 2 * (k - 8), 2, true, k % 2 == 0, k % 2 == 1)
+            };
             at += base + waits;
             if at >= limit {
-                return None;
+                break;
             }
-            *t = at;
+            if k >= 8 {
+                times[(k - 8) as usize] = at;
+            }
+            if k % 2 == 1 {
+                self.bsc.commit_read_protocol(&plan);
+                completed = Some((at, k as usize / 2 + 1));
+            }
         }
-        self.bsc.commit_read_protocol(&plan);
-        Some(times)
+        completed.map(|(at, n)| (at, n, times))
     }
     pub(crate) fn longword_sdram(&self, address: u32) -> bool {
         self.bsc.longword_sdram(address)

@@ -467,7 +467,7 @@ pub(super) struct Transactions {
     #[cfg(test)]
     fast_dma_clocks: u64,
     #[cfg(test)]
-    dmac_prefixes: u64,
+    dmac_prefixes: [u64; 9],
     #[cfg(any(test, feature = "kernel-experiment"))]
     dmac_write_wait_enabled: bool,
     dmac_write_wait: [Option<DmacWriteWait>; 2],
@@ -2064,10 +2064,10 @@ impl Bus {
             })
     }
 
-    /// Continue a retained 16-byte unit through the first three writes.
-    /// The caller excludes device edges, competing grants and local requests.
-    /// The fourth write stays on the normal path because its acceptance can
-    /// release ownership, raise TE or admit a new request.
+    /// Continue a retained 16-byte unit through as many whole longwords
+    /// as fit before the next device edge. The caller excludes local grants
+    /// and the other CPU's DMA. The fourth write needs a separate check:
+    /// its acceptance can release ownership before the low half drains.
     fn block_prefix(&mut self, p: Processor, limit: u32) -> Option<u32> {
         let i = p as usize;
         let wait = self.transactions.dmac_read_wait[i]?;
@@ -2145,10 +2145,29 @@ impl Bus {
         // Low RAM and VDP2 use neither the A-bus nor Sound. The owner
         // already holds the shared bus and both halves of the destination
         // port grant every slot. Only the BSC adds wait states here.
-        let times = self.onchip[i].commit_dmac_prefix(source, destination, limit, start)?;
+        // Refresh and other bus masters may win the arbitration between
+        // the two halves of the last write after a cycle-steal release.
+        let finish = self.onchip[i].dma.unopposed_block(wait.unit)
+            && self.transactions.cpu_group.is_none()
+            && !self.transactions.dmac_yield
+            && !self.scu.dma_pending()
+            && !self.onchip[0].refresh_pending()
+            && self
+                .transactions
+                .reset_drains
+                .iter()
+                .all(VecDeque::is_empty)
+            && !self.onchip[1 - i].monitors_external_bus()
+            && self.transactions.writes[1 - i].is_none()
+            && self.transactions.journals[..2].iter().all(|j| {
+                let j = j.borrow();
+                j.waiting.is_none() && j.pending_write.is_none() && j.vector_waiting.is_none()
+            });
+        let (elapsed, words, times) =
+            self.onchip[i].commit_dmac_prefix(source, destination, limit, start, finish)?;
         let now = self.main_clocks;
         self.transactions.previous_dmac = Some(p);
-        for (k, value) in values.iter_mut().enumerate().skip(slot) {
+        for (k, value) in values.iter_mut().enumerate().take(words).skip(slot) {
             let at = src + 4 * k as u32;
             let hi = if let Some(v) = top.filter(|_| k == slot) {
                 v
@@ -2168,52 +2187,80 @@ impl Bus {
         self.transactions.journals[i + 2].get_mut().completed = true;
         self.transactions.journals[i + 2].get_mut().waiting = None;
         self.transactions.dmac_read_wait[i] = None;
-        self.transactions.previous = Some(p);
-        // No other request can use the single-entry buffer between
-        // acceptance and drain. Publish each physical word at its own
-        // clock, then observe the CPU-facing longword at its last phase.
-        // The span ends strictly before the next device edge. All six
-        // physical words have the same raster position. Flush there once
-        // and send a contiguous update before any following video advance.
-        self.before_video_write();
-        let offset = (destination - VRAM) as usize;
-        for k in 0..3 {
-            let at = dst + k as u32 * 4;
-            let value = values[k];
-            self.for_cpu(p).note_write();
-            self.transactions.journals[i + 2]
-                .get_mut()
-                .retain_operation(Operation::Write(at, 4, value), Ok(0));
-            self.main_clocks = now.wrapping_add(u64::from(times[2 * k]));
-            let pos = offset + 4 * k;
-            let bytes = value.to_be_bytes();
-            self.vdp2.vram[pos..pos + 2].copy_from_slice(&bytes[..2]);
-            self.main_clocks = now.wrapping_add(u64::from(times[2 * k + 1]));
-            self.vdp2.vram[pos + 2..pos + 4].copy_from_slice(&bytes[2..]);
-            self.for_cpu(p).observe_external_data(at, 4, value, true);
+        let writes = words.saturating_sub(4);
+        if writes != 0 {
+            self.transactions.previous = Some(p);
+            // No other request can use the single-entry buffer between
+            // acceptance and drain. Publish each physical word at its own
+            // clock, then observe the CPU-facing longword at its last phase.
+            // The span ends strictly before the next device edge. All
+            // physical words have the same raster position. Flush there once
+            // and send a contiguous update before any following video advance.
+            self.before_video_write();
+            let offset = (destination - VRAM) as usize;
+            for (k, &value) in values.iter().enumerate().take(writes) {
+                let at = dst + k as u32 * 4;
+                self.for_cpu(p).note_write();
+                if k == 3 {
+                    // The internal buffer accepts the fourth word one
+                    // clock after the previous word drains, before either
+                    // external half becomes visible.
+                    self.main_clocks = now.wrapping_add(u64::from(times[5]) + 1);
+                    self.finish_dmac_buffered_transfer(p, wait.unit, 16);
+                } else {
+                    self.transactions.journals[i + 2]
+                        .get_mut()
+                        .retain_operation(Operation::Write(at, 4, value), Ok(0));
+                }
+                self.main_clocks = now.wrapping_add(u64::from(times[2 * k]));
+                let pos = offset + 4 * k;
+                let bytes = value.to_be_bytes();
+                self.vdp2.vram[pos..pos + 2].copy_from_slice(&bytes[..2]);
+                self.main_clocks = now.wrapping_add(u64::from(times[2 * k + 1]));
+                self.vdp2.vram[pos + 2..pos + 4].copy_from_slice(&bytes[2..]);
+                self.for_cpu(p).observe_external_data(at, 4, value, true);
+            }
+            #[cfg(any(test, feature = "video-worker"))]
+            if self.video_domain.is_some() {
+                self.record_video_command(super::video_queue::Command::Vram {
+                    offset,
+                    bytes: self.vdp2.vram[offset..offset + 4 * writes].to_vec(),
+                });
+            }
         }
-        #[cfg(any(test, feature = "video-worker"))]
-        if self.video_domain.is_some() {
-            self.record_video_command(super::video_queue::Command::Vram {
-                offset,
-                bytes: self.vdp2.vram[offset..offset + 12].to_vec(),
+        self.main_clocks = now.wrapping_add(u64::from(elapsed));
+        if words < 4 {
+            let next = src + 4 * words as u32;
+            let journal = self.transactions.journals[i + 2].get_mut();
+            journal.current_operation = Some(Operation::DmaRead(next, false, words == 3));
+            journal.beat_cursor = 0;
+            journal.waiting = Some(Transfer {
+                address: next,
+                unit_end: next + 4,
+                ..low
             });
+            self.retain_dmac_read_wait(p);
+        } else if words == 8 {
+            // No master could take the offered slot. The ordinary grant
+            // clears the yield before draining the last halfword.
+            self.transactions.dmac_yield = false;
+        } else {
+            self.request_dmac_block_write(p, dst + 4 * writes as u32, values[writes]);
         }
-        self.request_dmac_block_write(p, dst + 12, values[3]);
         #[cfg(test)]
         {
-            self.transactions.dmac_prefixes += 1;
+            self.transactions.dmac_prefixes[words] += 1;
         }
         #[cfg(any(test, feature = "sound-worker"))]
         {
-            self.sound_rendezvous.next_id += u64::from(14 - start);
+            self.sound_rendezvous.next_id += u64::from(2 * words as u32 - start);
             self.sound_rendezvous.active_id = self.sound_rendezvous.next_id;
         }
         #[cfg(test)]
         {
-            self.transactions.fast_dma_clocks += u64::from(times[5]);
+            self.transactions.fast_dma_clocks += u64::from(elapsed);
         }
-        Some(times[5])
+        Some(elapsed)
     }
     /// With no competitors, external monitors or intervening events, a
     /// credited high RAM read occupies one clock and the two VDP1 writes
@@ -5105,7 +5152,13 @@ mod settled_dmac_grant_tests {
     #[test]
     fn relaxed_memory_spans_keep_physical_dma_boundaries() {
         for burst in [false, true] {
-            for (waits, room) in [(0xaaff, true), (0xaaff, false), (0, false), (0, true)] {
+            for (waits, room, peer) in [
+                (0xaaff, true, false),
+                (0xaaff, false, false),
+                (0, false, false),
+                (0, true, false),
+                (0, true, true),
+            ] {
                 let make = |single| {
                     let mut bus = Bus::default();
                     if burst {
@@ -5121,6 +5174,10 @@ mod settled_dmac_grant_tests {
                         .unwrap();
                     for j in 0..128 {
                         bus.write32(LOW_WRAM + j * 4, 0x2400_0000 + j).unwrap();
+                    }
+                    if peer {
+                        // Enabled second channel waiting for an external edge.
+                        bus.onchip[0].write32(DMAC + 0x1c, 0x41).unwrap();
                     }
                     for (offset, value) in [
                         (0, LOW_WRAM),
@@ -5195,7 +5252,10 @@ mod settled_dmac_grant_tests {
                     }
                 }
                 assert!(candidate.transactions.fast_dma_clocks > 0);
-                assert_eq!(candidate.transactions.dmac_prefixes > 0, room);
+                let prefixes = candidate.transactions.dmac_prefixes;
+                assert_eq!(prefixes[7] + prefixes[8] > 0, room);
+                assert_eq!(prefixes[8] > 0, room && !peer);
+                assert!(prefixes[1..7].iter().any(|&n| n > 0), "{prefixes:?}");
 
                 assert_eq!(candidate.read32(VRAM + 127 * 4), Ok(0x2400_007f));
             }
