@@ -26,6 +26,32 @@ those records with source labels and a literal SR. The HLE service temporarily
 uses an empty RTE handler and restores the caller's vector afterward. R8–R14,
 PR and the caller's stack balance are preserved by the service.
 
+## Master access during SDRAM self-refresh
+
+The [SH7604 manual](https://antime.kapsi.fi/sega/files/sh7604.pdf)
+§§7.2.1, 7.5.7 and 7.10 distinguishes bus ownership from SDRAM availability.
+The master retains the bus, the slave waits and SDRAM stays in self-refresh
+across standby and NMI wake. Only CS2 and CS3 can be configured for SDRAM.
+The exact arbiter lets the master CPU use CS0 and CS1, including ROM refills
+and buffered SMPC writes, while retaining the hold on the other areas, DMA
+and peer requests. Recovery after the guest clears self-refresh still uses
+the existing deadline.
+
+Software should place its exception stack in available memory. The manual
+does not specify the result of an attempted SDRAM store with CKE low.
+For an NMI stack write to self-refreshing high Work RAM, the exact scheduler
+advances the CPU through the stack operation without issuing a command to
+SDRAM. A cache hit can still update the cache. The handler must tolerate
+an absent frame in SDRAM and clear self-refresh itself. This is a bounded
+model choice, not evidence of electrical behavior. It does not extend to
+ordinary stores or to the relaxed interpreter's functional memory accesses.
+
+The [original standby test](../tests/standby.rs) runs the same ROM with
+the stack in high and low Work RAM. Both runs reach the handler and publish
+a marker after recovery. Only the low RAM stack receives the saved PC and
+SR. [Arbitration tests](../src/bus/refresh_tests.rs) also check peer
+exclusion, non-NMI stack stalls and resumption after recovery.
+
 ## Specified behavior and deterministic choices
 
 The Sega guide establishes master standby and a post-processing NMI; SMPC

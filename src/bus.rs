@@ -2912,6 +2912,12 @@ impl CpuBus<'_> {
         if self.scheduled && !self.buffered_write_locked() {
             return self.buffered_external_write(address, bytes);
         }
+        // H §7.5.7: CKE stays low across an NMI wake. The CPU can
+        // enter its handler but SDRAM cannot latch the exception frame.
+        // Do not issue a DRAM command or suppress cache hit updates.
+        if self.scheduled && self.nmi_stack_in_self_refresh(address) {
+            return Ok(());
+        }
         for (i, bytes) in bytes.chunks(width).enumerate() {
             let at = address + (i * width) as u32;
             let value = bytes.iter().fold(0u32, |v, b| v << 8 | u32::from(*b));

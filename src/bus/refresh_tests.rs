@@ -325,3 +325,38 @@ fn entering_self_refresh_does_not_cancel_an_already_accepted_bus_cycle() {
     b.set_slave_enabled(false);
     assert!(b.onchip[0].inhibits_external_bus());
 }
+
+#[test]
+fn self_refresh_keeps_the_peer_and_sdram_waiting_while_the_master_uses_cs0() {
+    let mut b = board();
+    let master = Processor::Master;
+    let slave = Processor::Slave;
+    b.onchip[0].write32(BSC, 0xA55A_0001).unwrap(); // SDRAM on CS3
+    b.onchip[0].write32(BSC + 12, 0xA55A_004C).unwrap();
+    assert_eq!(b.replay_cpu(slave).read16(LOW_WRAM), Err(BusError::Pending));
+    assert_eq!(
+        b.replay_cpu(master).write32(LOW_WRAM, 0x1234_ABCD),
+        Err(BusError::Pending)
+    );
+    b.advance_clocks(32).unwrap();
+    assert_eq!(b.read32(LOW_WRAM), Ok(0x1234_ABCD));
+    assert!(!b.take_cpu_transaction_completion(slave));
+    b.finish_cpu_transaction(master);
+    // A non-NMI exception must not silently discard a stack store.
+    assert_eq!(
+        b.replay_cpu(master).exception_write32(TARGET, 42),
+        Err(BusError::Pending)
+    );
+    b.advance_clocks(32).unwrap();
+    assert_eq!(b.read32(TARGET), Ok(0));
+    assert!(b.transactions.active.is_none());
+    assert!(!b.take_cpu_transaction_completion(master));
+    assert!(!b.take_cpu_transaction_completion(slave));
+    b.onchip[0].write32(BSC + 12, 0xA55A_0048).unwrap();
+    b.advance_clocks(3).unwrap();
+    assert!(b.transactions.active.is_none());
+    b.advance_clocks(32).unwrap();
+    assert_eq!(b.read32(TARGET), Ok(42));
+    assert!(b.take_cpu_transaction_completion(master));
+    assert!(b.take_cpu_transaction_completion(slave));
+}

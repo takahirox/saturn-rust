@@ -528,10 +528,16 @@ impl Bsc {
     pub fn can_request_interrupt(&self) -> bool {
         self.registers[4] & 0x40 != 0 && self.registers[4] & 0x38 != 0
     }
+    pub fn in_self_refresh(&self) -> bool {
+        self.registers[3] & 12 == 12
+    }
+    pub fn sdram_asleep(&self, address: u32) -> bool {
+        self.in_self_refresh() && self.interface(address) == Interface::Sdram
+    }
     pub fn inhibits_external_bus(&self) -> bool {
         // H §7.5.7: self-refresh holds the bus even against slave requests;
         // exiting it prohibits commands for the recovery interval.
-        self.registers[3] & 12 == 12 || self.refresh_remaining.get() != 0
+        self.in_self_refresh() || self.refresh_remaining.get() != 0
     }
     pub fn clocks_to_event(&self) -> u32 {
         let recovery = match self.refresh_remaining.get() {
