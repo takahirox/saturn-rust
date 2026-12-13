@@ -1203,14 +1203,12 @@ impl Sound {
             if self.scsp_tick >= end_tick {
                 break;
             }
-            for tick in self.scsp_tick + 1..=end_tick {
-                let step = ((tick - 1) & 127) as usize;
-                if step == 0 {
-                    self.scsp.external = cd.as_mut().map_or([0; 2], |cd| cd.audio_sample());
-                }
-                self.scsp.sample_cycle(step, &mut self.ram)?;
-                self.scsp.memory_owner = None;
+            let start = (self.scsp_tick & 127) as usize;
+            let end = start + (end_tick - self.scsp_tick) as usize;
+            if start == 0 {
+                self.scsp.external = cd.as_mut().map_or([0; 2], |cd| cd.audio_sample());
             }
+            self.scsp.relaxed_cycles(start, end, &mut self.ram)?;
             self.scsp_tick = end_tick;
             self.sample_interrupt_input();
         }
