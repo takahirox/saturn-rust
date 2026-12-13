@@ -272,3 +272,52 @@ fn texel_row_spans_match_one_clock_execution_on_wide_one_to_one_rows() {
         }
     }
 }
+
+#[test]
+fn bank_rows_keep_latched_words_across_host_cuts_and_vram_wrap() {
+    for mode in [0x80, 0xA0] {
+        for source in [0x100, 0xFFFE] {
+            let build = |runs| {
+                let mut v = scene(mode, 0, runs);
+                command(&mut v, 0, &[(20, 511)]);
+                command(&mut v, 32, &[(6, 0x5E30), (8, source), (10, 0x2004)]);
+                v.vram[VRAM_SIZE - 16..].fill(0x7C);
+                v
+            };
+            let (mut candidate, mut reference) = (build(true), build(false));
+            let mut changed = false;
+            for (cut, clocks) in [15, 19, 36, 13, 12, 17, 64, 33, 128, 5]
+                .into_iter()
+                .cycle()
+                .take(128)
+                .enumerate()
+            {
+                // The already latched word must survive a write to its source
+                // between advances. Subsequent reads use the current VRAM.
+                if let Some((address, word)) = candidate.drawing.as_ref().and_then(|d| d.texture) {
+                    let value = !word;
+                    for v in [&mut candidate, &mut reference] {
+                        command(v, address, &[(0, value)]);
+                    }
+                    changed = true;
+                }
+                let busy = cut % 11 == 8;
+                let actual = candidate.advance_with_bus(clocks, busy, false).unwrap();
+                let mut expected = false;
+                for _ in 0..clocks {
+                    expected |= reference.advance_with_bus(1, busy, false).unwrap();
+                }
+                assert_eq!(actual, expected);
+                assert_same(
+                    &candidate,
+                    &mut reference,
+                    &format!("{mode} {source} {cut}"),
+                );
+                if !candidate.busy() {
+                    break;
+                }
+            }
+            assert!(changed && !candidate.busy());
+        }
+    }
+}
