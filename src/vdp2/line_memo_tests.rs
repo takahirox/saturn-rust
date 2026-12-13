@@ -112,3 +112,41 @@ fn relaxed_line_rendering_clears_resolved_characters_between_render_calls() {
         assert!(memo.scanning == direct.scanning, "seed {seed}");
     }
 }
+
+#[test]
+fn four_bit_mosaic_uses_the_current_scroll_and_absolute_dot_after_a_line_split() {
+    let sprites = Vdp1::default();
+    for layer in 0..4 {
+        for display in [0x8000, 0x80C0] {
+            let (mut prepared, mut direct) = (scene(9), scene(9));
+            direct.disable_cell_memo = true;
+            for v in [&mut prepared, &mut direct] {
+                v.write16(VDP2, display).unwrap();
+                v.write16(VDP2 + 0x20, 0x101 << layer).unwrap();
+                v.write16(VDP2 + 0x28, 0).unwrap();
+                v.write16(VDP2 + 0x2A, 0).unwrap();
+                v.write16(VDP2 + 0x9A, 0).unwrap();
+                v.write16(VDP2 + 0x22, 0x2400 | 1 << layer).unwrap();
+                let scroll = [0x70, 0x80, 0x90, 0x94][layer];
+                for line in 0..7 {
+                    v.write16(VDP2 + scroll, 0x7fd).unwrap();
+                    v.scan_to(&sprites, line, 157);
+                    v.write16(VDP2 + scroll, 0x123).unwrap();
+                    v.scan_to(&sprites, line, 320);
+                }
+                assert_eq!(v.scan_error, None);
+                assert!(
+                    v.scanning
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .any(|p| p[..3] != [0; 3])
+                );
+            }
+            assert!(
+                prepared.scanning == direct.scanning,
+                "layer {layer}, mode {display:x}"
+            );
+        }
+    }
+}
