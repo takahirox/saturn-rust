@@ -400,3 +400,34 @@ fn illegal_memory_steps_and_reserved_ports_fail_without_faking_effects() {
         );
     }
 }
+
+#[test]
+fn relaxed_zero_runs_drain_both_read_stages_and_restart_after_live_steps() {
+    use crate::sound::wire::Wire;
+
+    for start in [0, 1, 54, 55, 60, 61] {
+        let mut scsp = Scsp::default();
+        // A live word on either side of the mask boundary. Clear ACC,
+        // then have a later word publish the preceding zero word's result.
+        scsp.dsp.write(0x800 + 62 * 8 + 4, 2).unwrap();
+        scsp.dsp.write(0x800 + 67 * 8 + 4, 0x1000).unwrap();
+        scsp.dsp.temp[0] = 0x123400;
+        scsp.dsp.nonzero_temp = 1;
+        scsp.dsp.accumulator = -45;
+        scsp.dsp.reads = [Some(2), Some(7)];
+        let mut ram = vec![0; SOUND_RAM_SIZE];
+        let mut reference = scsp.clone();
+        for end in start + 1..=124 {
+            reference.sample_cycle(end - 1, &mut ram).unwrap();
+            reference.memory_owner = None;
+            let mut fast = scsp.clone();
+            fast.relaxed_cycles(start, end, &mut ram).unwrap();
+            let (mut actual, mut expected) = (Vec::new(), Vec::new());
+            fast.put(&mut actual);
+            reference.put(&mut expected);
+            assert!(actual == expected, "range {start}..{end}");
+        }
+        assert_eq!(reference.dsp.memory, if start % 2 == 0 { 2 } else { 7 });
+        assert_eq!(reference.dsp.effects[0], 0x1234);
+    }
+}

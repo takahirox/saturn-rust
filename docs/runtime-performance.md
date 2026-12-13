@@ -7724,3 +7724,25 @@ In three paired runs the median mean native replay time in that window
 fell from 4.65 to 2.72 ms per field. A separate Wasm replay measured
 5.76 and 3.91 ms. These timings exclude emulation on the producer,
 audio and presentation.
+
+## Consecutive zero instructions in relaxed Sound
+
+In the story scene the SCSP averaged 69 zero program words in the first
+124 cycles of each sample. About 59 of these followed another zero word.
+A zero word still writes the accumulator and consumes a pending memory
+read. The accumulator result depends on TEMP, DEC and the fraction.
+None of these changes between successive zero words within one sample.
+Two steps cover both delayed read stages.
+
+Within an uncontested range, retire the first two zero words in sequence.
+Keep every PCM grant and completion. Resume DSP execution on the next
+live instruction and restart the count at each range boundary. PCM updates
+the slot mixer but cannot wake a quiescent DSP in this interval. A sample
+boundary or an opportunity to write registers ends the interval. Refresh,
+DMA, reset and potential faults retain the ordinary arbitration path.
+
+Across three paired runs, median mean Sound time per story field fell from
+2.16 to 1.98 ms in standalone Wasm. A native comparison measured 2.01 to
+1.62 ms. A repeat using the same build directory for both versions measured
+2.02 to 1.93 ms. The native savings varied considerably. Main still took
+about 6.2 ms per field in standalone Wasm during picture decompression.

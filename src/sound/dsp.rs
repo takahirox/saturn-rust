@@ -189,6 +189,17 @@ impl Dsp {
             26,
         )
     }
+    #[inline(always)]
+    pub(super) fn zero_step(&self, step: usize) -> bool {
+        self.live_steps[step / 64] & (1 << (step & 63)) == 0
+    }
+    #[inline(always)]
+    pub(super) fn execute_zero(&mut self, step: usize) {
+        self.accumulator = self.zero_accumulator();
+        if let Some(value) = self.reads[(step + 1) & 1].take() {
+            self.memory = value;
+        }
+    }
     /// Zero MPRO still updates ACC and delayed memory input. Only an already
     /// fixed ACC with empty input stages permits omitting intervening zero
     /// words; the next nonzero word must keep its individual deadline.
@@ -274,10 +285,7 @@ impl Dsp {
         }
         let [a, b, c, d] = self.program[step];
         if FAST_ZERO && [a, b, c, d] == [0; 4] {
-            self.accumulator = self.zero_accumulator();
-            if let Some(value) = self.reads[(step + 1) & 1].take() {
-                self.memory = value;
-            }
+            self.execute_zero(step);
             return Ok(());
         }
         // MPRO63, MPRO44 and MPRO8:7 are reserved on SCSP. The decoder does

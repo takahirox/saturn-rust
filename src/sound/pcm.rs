@@ -414,8 +414,11 @@ impl Scsp {
             && (step & 1 != 0 || self.pcm_word.is_none())
             && self.dsp.program_cannot_fault()
         {
-            // No register writes can change the arbitration conditions
-            // here. Keep the individual DSP and PCM memory deadlines.
+            // No register writes or sample boundary here. PCM updates the
+            // slot mixer but cannot wake a quiescent DSP in this range.
+            let active = !self.dsp.quiescent();
+            let config = self.ram_config();
+            let mut zeros = 0;
             while step < end.min(124) {
                 if step & 1 != 0 {
                     self.complete_pcm(ram);
@@ -428,7 +431,19 @@ impl Scsp {
                     }
                     self.grant_pcm(step);
                 }
-                self.dsp_step(step, ram, None)?;
+                if active {
+                    if !self.dsp.zero_step(step) {
+                        self.dsp
+                            .step(step, ram, config, self.common[1], self.external)?;
+                        zeros = 0;
+                    } else if zeros < 2 {
+                        // The first zero fixes ACC from TEMP and the fraction.
+                        // Two successive zeros drain both delayed read stages.
+                        // Only a live instruction can change those inputs now.
+                        self.dsp.execute_zero(step);
+                        zeros += 1;
+                    }
+                }
                 step += 1;
             }
             self.memory_owner = None;
