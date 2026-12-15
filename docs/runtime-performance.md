@@ -7803,3 +7803,115 @@ Wasm fell from 3.187 to 3.145 ms per field. Native time was essentially flat
 at 2.580 and 2.579 ms. At throttle 2.7 the logo still had 25, 14 and 20
 presentation gaps above 20 ms in three independent Chrome launches.
 This change does not adjust input sampling, audio or presentation timing.
+
+## SH-2 region compilation in relaxed Wasm playback
+
+Related to #288 and #17. In the web build the master SH-2 can run
+dynamically compiled Wasm during a relaxed slice. The exact scheduler,
+native builds, the slave CPU and short or interrupt-sensitive runs keep
+their existing execution paths. Input sampling, audio settlement,
+presentation and queue limits are unchanged.
+
+The compiler needs repeated work to recover its startup cost. At a
+completed field boundary the board compares retired instructions with
+direct instruction fetches and reads that missed or bypassed the cache.
+It admits a run after 32 consecutive fields with at least 131,072 retired
+instructions and fewer than one such external access per 64 instructions.
+A sound yield leaves the sample open. An isolated burst followed by a
+change of workload previously caused a series of expensive compilations
+as execution moved into cold code.
+
+A worker receives copies of instruction lines, issue metadata and layout
+constants. It emits code for scalar operations, branches, delay slots,
+multiplication and memory accesses. A private table links at most 4,095
+nonzero slots. When full it still accepts replacements and resolves warm
+addresses after dispatch-map collisions. Every linked entry checks the instruction cache tag and
+contents before issue, even if a different machine supplied the code.
+A worker failure or missing Wasm tail calls leave the interpreter available.
+No compiled code or guest words are persisted.
+
+Generated code runs synchronously against one borrowed CPU and bus. It
+checks the remaining slice time, accounts for load interlocks and multiplier
+latency, and preserves the retained instruction halfword. Stores need a
+real bus reservation before generated code can extend a sequence of
+native-width writes in the same 1 KiB window. A cache miss or other
+external access revokes that permission. The bus sees posted writes and
+occupancy before callbacks or return. A device or on-chip access returns
+to the ordinary path before issue. For a short backward branch the idle
+test compares PC, the general registers, SR, PR, GBR, MACH, MACL and the
+write count. Reusing an iteration across slices still requires the existing
+full CPU comparison and bus checks in the scheduler.
+
+After building the web package, run `node --test scripts/sh2-regions.test.mjs`.
+The original reset programs exercise linked entries, a guest modifying
+its own instructions, interrupted loops, conditional delay slots, cache
+misses and a multiply immediately followed by a result read. The tests
+compare registers, clocks, memory and audio with compilation disabled and
+require generated instructions, direct stores and a failed code guard.
+Other cases exercise a full link table and the compatible package without
+tail calls. Native tests cover address decoding, instruction dependencies
+and the bus protocol for a sequence of generated writes.
+
+### Measurements against ea85682
+
+Each build ran three 9,450-field trials using the same controller input.
+The median of the per-run mean board times was 3.388 to 3.045 ms for
+standalone Wasm and 2.583 to 2.612 ms for native. The Wasm ranges were
+3.263–3.591 and 2.991–3.090 ms. The native ranges overlapped at
+2.551–2.648 and 2.499–2.857 ms. Only Wasm runs the compiler.
+
+The paced comparison used Chrome 159, the normal player with an
+AudioWorklet and three independent launches per build and window at
+`--throttle 2.7`. The benchmark server also models compiler Worker
+occupancy by adding a proportional delay after each job. A module can
+reach the player before that delay, so the first response latency is
+unscaled. The page and emulation Workers remain throttled. Generated code
+executes inside the measured playback export. Local observation recorded
+presentation intervals, Worklet rates and board durations. Each cell
+shows the control followed by the candidate. Times are medians of the
+mean board cost per field. Gap counts are per-launch medians.
+
+| Window | Board ms | Fields/s | Gaps >20 ms |
+| --- | ---: | ---: | ---: |
+| BIOS logo | 12.300 → 12.186 | 59.853 → 59.846 | 19 → 22 |
+| Chunsoft | 12.458 → 12.545 | 59.806 → 59.804 | 1 → 0 |
+| Title | 10.833 → 9.646 | 59.849 → 59.815 | 1 → 0 |
+| Movie | 11.132 → 9.772 | 59.859 → 59.783 | 0 → 0 |
+| Selection | 8.262 → 8.042 | 59.815 → 59.814 | 0 → 0 |
+| Story | 8.463 → 8.611 | 59.831 → 59.832 | 1 → 0 |
+| Chaos Seed | 7.900 → 7.913 | 59.815 → 59.814 | 2 → 1 |
+
+In these 42 windows the minimum observed stretch rate was 1.00 and no
+presentation gap exceeded 33.0 ms. Both builds met the tighter pacing
+target in 18 of 21 launches. All six logo runs missed the 1% limit for
+gaps over 20 ms. Across the same 300 logo fields in all 18 independent
+Machi launches per build, including warmups, there were 348 and 336 such
+gaps. At 3.5× the first three logo trials gave 58.36 and 57.65 fields/s
+with 26 and 34 gaps.
+
+Six further paired logo trials at each throttle extended the samples to
+nine per build. Median gap counts were 23 and 22 at 2.7× and 47 and 34
+at 3.5×. At 3.5× the median rates were 56.84 and 57.65 fields/s. Results
+varied substantially. In the final two extra pairs at 2.7× both builds
+fell below 48 fields/s. Including all nine runs, the counts above 33 ms
+at 2.7× were 100 and 46 respectively. These results include the slow
+runs and do not establish a consistent logo improvement.
+
+The compiler retired about 117,000 instructions per title field and
+152,000 per movie field. It stayed inactive during the measured logo
+and story windows. The picture transition at fields 9,237–9,269 took
+15.536 and 15.597 ms per field, with no gaps over 20 ms in the median
+run. Over the complete 9,450-field playback, including warmup, board
+time fell from 9.187 to 8.893 ms. The median count of gaps over 20 ms
+rose from 63 to 69 and the count over 33 ms stayed at 13. The result
+establishes faster compilation-friendly workloads. Stable logo pacing
+and the physical phone target remain open.
+
+The native control and the compiled Wasm player each matched the
+reference for 12,000 story, 4,500 intro and 11,000 Chaos Seed fields
+using CPU instruction counts, sampled video signatures and PCM hashes.
+All three routes executed generated code in Wasm. Additional Wasm replay
+checks matched the current relaxed RGB hashes for 26,805 frames across
+five routes. Native fast and exact comparisons retained the existing
+36 selection differences, zero fade flashes and one dark field at 9,392.
+Shining Force III and Code R reached their gameplay windows in both modes.

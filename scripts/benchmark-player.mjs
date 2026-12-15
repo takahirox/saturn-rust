@@ -88,6 +88,24 @@ for (const file of ["saturn_rust.js", "saturn_rust_bg.wasm", "saturn_rust_compat
   }\n`;
   for (const file of ["/playback-worker.js", "/video-worker.js", "/sound-worker.js"])
     if (assets.has(file)) assets.set(file, Buffer.concat([Buffer.from(prelude), assets.get(file)]));
+  // The nested compiler runs JavaScript and constructs modules synchronously.
+  // Charge the complete job once. Calls into generated code already occur
+  // inside an outer playback export. Only the benchmark server adds this.
+  const glue = "/pkg/saturn_rust.js";
+  const compiler = `
+if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScope &&
+    self.name === "saturn-sh2-compiler" && typeof self.onmessage === "function") {
+    const receive = self.onmessage;
+    self.onmessage = function (event) {
+      const start = performance.now();
+      try { return receive.call(this, event); } finally {
+        const until = performance.now() + (performance.now() - start) * ${throttle - 1};
+        while (performance.now() < until) {}
+      }
+    };
+  }
+`;
+  if (throttle > 1) assets.set(glue, Buffer.concat([assets.get(glue), Buffer.from(compiler)]));
 }
 const server = createServer((req, res) => {
   const name = new URL(req.url, "http://localhost").pathname;
@@ -223,7 +241,7 @@ try {
     return { elapsed,fields:s.fields()-before.fields,draws:s.draws-before.draws,ticks:s.ticks-before.ticks,
       p95:p95(gaps),p99:gaps[Math.ceil(gaps.length*.99)-1],max:gaps.at(-1),
       // Presentation gaps a player sees as hitches: one or more missed vsyncs.
-      over20:gaps.filter(gap=>gap>20).length,over33:gaps.filter(gap=>gap>33.4).length,
+      strictOver33:gaps.filter(gap=>gap>33).length,over20:gaps.filter(gap=>gap>20).length,over33:gaps.filter(gap=>gap>33.4).length,
       submissionP95:p95(submissions),
       gpuDraws:s.gpuDraws-before.gpuDraws, uploads:s.uploads-before.uploads, uploadBytes:s.uploadBytes-before.uploadBytes,
       allocations:s.allocations-before.allocations, workerFrameBytes:s.frameBytes-before.frameBytes,

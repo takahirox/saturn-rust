@@ -1138,3 +1138,17 @@ impl Emulator {
         self.machine.acknowledge_sound_rendezvous()
     }
 }
+
+#[cfg(all(target_arch = "wasm32", feature = "sound-worker"))]
+#[wasm_bindgen]
+impl Emulator {
+    /// Force the existing relaxed interpreter for differential checks.
+    pub fn region_interpret(&mut self, force: bool) {
+        self.machine.set_interpreted(force);
+    }
+    /// Saturating diagnostic counters. Indices 0, 1, 2 and 9 count link
+    /// resolutions, entries, retired instructions and direct stores.
+    pub fn region_stats(&self) -> Vec<u32> {
+        self.machine.region_probe().to_vec()
+    }
+}

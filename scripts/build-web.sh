@@ -65,4 +65,6 @@ else
 fi
 optimize_package "$tail_package" --enable-tail-call
 python3 scripts/select-web-wasm.py web/pkg "$tail_package"
+# Keep the dynamic module factory private to the Wasm glue.
+cat scripts/sh2-regions.mjs >> web/pkg/saturn_rust.js
 python3 scripts/build-service-worker.py

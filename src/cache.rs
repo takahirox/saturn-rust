@@ -768,3 +768,25 @@ mod tests {
         );
     }
 }
+
+#[cfg(all(target_arch = "wasm32", feature = "sound-worker"))]
+impl Cache {
+    pub(crate) fn graph_layout(&self) -> Option<[u32; 3]> {
+        if self.control & 9 != 1 || self.loop_touches.is_some() {
+            return None;
+        }
+        Some([
+            std::mem::size_of::<CacheSet>() as u32,
+            std::mem::offset_of!(CacheSet, tags) as u32,
+            std::mem::offset_of!(CacheSet, data) as u32,
+        ])
+    }
+
+    // Export disjoint fields together, after the last Rust cache access.
+    // These addresses are valid only up to the next access callback or exit.
+    pub(crate) fn bind_region(&mut self, w: &mut [u32; 36]) {
+        w[19] = self.sets.as_mut_ptr() as usize as u32;
+        w[20] = self.lru.as_mut_ptr() as usize as u32;
+        w[30] = self.code_revision.get_mut() as *mut u32 as usize as u32;
+    }
+}

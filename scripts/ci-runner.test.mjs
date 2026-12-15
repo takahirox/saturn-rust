@@ -353,6 +353,7 @@ test("web build optimizes custom-target output by default and rejects tool or op
     await mkdir(oldTarget, { recursive: true });
     await writeFile(join(oldTarget, "saturn_rust.wasm"), "stale-wasm\n");
     await writeFile(join(directory, "scripts/build-web.sh"), await readFile("scripts/build-web.sh"));
+    await writeFile(join(directory, "scripts/sh2-regions.mjs"), "// SH-2 compiler\n");
     const tool = (name, body) => writeFile(join(directory, "bin", name), `#!/bin/sh\nset -eu\n${body}\n`, { mode: 0o755 });
     // Only tool plumbing is faked in this disposable directory. The full CI
     // paths separately build real fixtures, compile real Wasm and run Chromium.
@@ -375,6 +376,7 @@ test("web build optimizes custom-target output by default and rejects tool or op
       env: { ...process.env, PATH: toolPath, CARGO_TARGET_DIR: customTarget } });
     const built = run();
     assert.equal(built.status, 0, built.stderr);
+    assert.match(await readFile(join(directory, "web/pkg/saturn_rust.js"), "utf8"), /SH-2 compiler/);
     assert.equal(await readFile(join(directory, "selected.txt"), "utf8"), join(customTarget, "wasm32-unknown-unknown/release/saturn_rust.wasm"));
     assert.equal(await readFile(join(directory, "web/pkg/saturn_rust_bg.wasm"), "utf8"), "optimized-wasm");
     assert.match(await readFile(join(directory, "optimizer-args.txt"), "utf8"), /^web\/pkg\/saturn_rust_bg\.wasm\n-O4\n/);

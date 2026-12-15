@@ -198,3 +198,15 @@ impl Multiplier {
         access.stall
     }
 }
+
+#[cfg(all(target_arch = "wasm32", feature = "sound-worker"))]
+impl Multiplier {
+    pub(super) fn graph_ready(&self) -> u32 {
+        self.ready.saturating_sub(self.clock) as u32
+    }
+    pub(super) fn graph_done(&mut self, r: u32) {
+        if r != 0 {
+            self.ready = self.clock + r as u64;
+        }
+    }
+}

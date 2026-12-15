@@ -43,6 +43,10 @@ pub enum FieldProgress {
 #[derive(Default)]
 pub(crate) struct Fast {
     pub(crate) enabled: bool,
+    #[cfg(all(target_arch = "wasm32", feature = "sound-worker"))]
+    regions: Box<graph::Graph>,
+    #[cfg(all(target_arch = "wasm32", feature = "sound-worker"))]
+    use_regions: bool,
     /// Main clock at which each CPU issues its next instruction.
     time: [u64; 2],
     idle: [Option<LoopHead>; 2],
@@ -138,6 +142,11 @@ struct IdleSkip {
 
 impl Fast {
     pub(crate) fn reset(&mut self) {
+        #[cfg(all(target_arch = "wasm32", feature = "sound-worker"))]
+        {
+            self.use_regions = false;
+            self.regions.clear_history();
+        }
         self.idle = [None; 2];
         self.idle_skip = [const { None }; 2];
         self.unrepeatable = [None; 2];
@@ -205,6 +214,15 @@ impl Machine {
             // CPU's issue time, which may trail the board.
             self.fast.resume = Some((self.bus.main_clocks, self.fast.time));
             return Ok(progress);
+        }
+        #[cfg(all(target_arch = "wasm32", feature = "sound-worker"))]
+        {
+            // A remote sound yield is not a field boundary. Observe only
+            // complete windows and never alter the device or CPU deadline.
+            self.fast.use_regions = self.fast.regions.observe(
+                self.cpu.state().instructions,
+                self.bus.cpu_external_accesses[0].get(),
+            );
         }
         self.end_fast_run();
         result
@@ -376,8 +394,22 @@ impl Machine {
             } else {
                 None
             };
+            #[cfg(all(target_arch = "wasm32", feature = "sound-worker"))]
+            let compiled = self.fast.use_regions
+                && first
+                && !slave
+                && !deferred
+                && probe.is_none()
+                && end - self.fast.time[i] >= 60;
             first = false;
+            #[cfg(not(all(target_arch = "wasm32", feature = "sound-worker")))]
             let outcome = self.fast_relaxed_run(processor, end, deferred);
+            #[cfg(all(target_arch = "wasm32", feature = "sound-worker"))]
+            let outcome = if compiled && self.bus.relaxed_tier_allowed(processor) {
+                self.graph_slice(end)
+            } else {
+                self.fast_relaxed_run(processor, end, deferred)
+            };
             if let (Relaxed::Idle, Some(probe)) = (&outcome, probe) {
                 self.learn_idle(processor, probe);
             }
@@ -726,6 +758,46 @@ impl Machine {
                         .map_err(transport)?;
                 }
             }
+        }
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "sound-worker"))]
+#[path = "graph.rs"]
+mod graph;
+#[cfg(all(target_arch = "wasm32", feature = "sound-worker"))]
+impl Machine {
+    pub(crate) fn region_probe(&self) -> [u32; 12] {
+        self.fast.regions.stats
+    }
+
+    pub(crate) fn set_interpreted(&mut self, force: bool) {
+        self.fast.regions.interpret_only = force;
+        if force {
+            self.fast.use_regions = false;
+        }
+    }
+
+    #[inline(never)]
+    fn graph_slice(&mut self, end: u64) -> Relaxed {
+        let processor = Processor::Master;
+        let mut bus = self.bus.for_cpu(processor);
+        let time = &mut self.fast.time[0];
+        let n = self
+            .fast
+            .regions
+            .enter(&mut self.cpu, &mut bus, time, end, &mut self.fast.idle[0]);
+        if n >> 31 != 0 {
+            self.fast.idle_device = false;
+            *time = end;
+            return Relaxed::Idle;
+        }
+        if *time >= end {
+            return Relaxed::Retired;
+        }
+        match self.fast_relaxed_run(processor, end, false) {
+            Relaxed::Declined if n != 0 => Relaxed::Retired,
+            result => result,
         }
     }
 }

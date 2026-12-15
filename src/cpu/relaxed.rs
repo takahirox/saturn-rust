@@ -39,7 +39,7 @@ enum Operation {
 
 /// Ordinary MOV stores: address, width and source value, before execution.
 #[inline(always)]
-fn store(opcode: u16, s: &super::CpuState) -> Option<(u32, u32, u32)> {
+pub(super) fn store(opcode: u16, s: &super::CpuState) -> Option<(u32, u32, u32)> {
     let n = usize::from(opcode >> 8 & 15);
     let m = usize::from(opcode >> 4 & 15);
     let width = 1 << (opcode & 3);
