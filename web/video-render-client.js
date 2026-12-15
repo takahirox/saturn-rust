@@ -44,6 +44,7 @@ export class VideoRenderClient {
           throw new Error("Incomplete video field");
         }
         this.acknowledgedBytes = data.bytes;
+        this.lastReceiptAt = performance.now();
         this.replayMs = data.replayMs;
         this.pending.delete(data.sequence);
         item.resolve(data);

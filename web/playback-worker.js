@@ -100,9 +100,23 @@ async function drain() {
 function replayAtYield(deadline) {
   if (!Number.isFinite(deadline) || !video.replayMs) return;
   const start = deadline - video.replayMs - 1;
-  let sent = false;
+  // An outstanding presentation already overlaps this field. Keep the
+  // usual deadline in that case, including when audio holds the receipt.
+  const available = pending.size === 0 && video.lastReceiptAt !== undefined;
+  const idle = available && performance.now() - video.lastReceiptAt >= 1.5;
+  let sent = false, yields = 0;
   return () => {
-    if (!sent && performance.now() >= start) {
+    if (sent) return;
+    const now = performance.now();
+    // Eleven regular Sound yields cover about three quarters of an NTSC
+    // field at the default interval. Holds can also yield, so this is only
+    // a hint that enough lines are ready to make a transfer worthwhile.
+    // Restart an idle renderer after 14 ms, or give replays longer than
+    // 5 ms up to 3 ms of extra overlap with the end of the field.
+    const overlap = available && ++yields >= 11 && (
+      (idle && now - video.lastReceiptAt >= 14) || (video.replayMs > 5 && now >= start - 3)
+    );
+    if (now >= start || overlap) {
       machine.flush_video_output();
       sent = true;
     }

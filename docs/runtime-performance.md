@@ -7961,3 +7961,65 @@ each. The extra 26,805 Wasm RGB hashes and all ten native fast and exact
 runs matched their controls. New tests compare every supported direct
 multiply encoding at seven ready times and verify cache replacement
 order and miss fallback on both CPUs.
+
+### Earlier replay with an empty presentation queue
+
+During the BIOS logo, alternating fields can leave the renderer idle
+even as the board approaches its deadline. A later section spends
+about 7 ms replaying video after a shorter board update. If the last
+presentation has already drained when advancement starts, use the
+previous renderer receipt to decide whether to send the one allowed
+prefix earlier. After at least eleven Sound yields, a renderer idle for
+at least 1.5 ms at the start can resume 14 ms after its last receipt.
+A previous replay over 5 ms can instead start the next replay up to
+3 ms earlier. The original deadline always applies, even before those
+yields. Input sampling, presentation, pacing, queue limits and the
+ordered field marker are unchanged.
+
+Three independent launches per build and window compared this policy
+with `e4a3445` at 2.7× in Chrome 159. The table gives medians for the
+specified field ranges, aligned by field number from the start of each
+run. Four launches started the benchmark counter one field late. Using
+the counter directly gave the same gap counts and pass decisions.
+
+| Window | Mean board ms | Fields/s | Gaps >20 ms |
+| --- | ---: | ---: | ---: |
+| BIOS logo | 11.365 → 11.292 | 59.854 → 59.848 | 20 → 9 |
+| Chunsoft | 12.161 → 12.163 | 59.802 → 59.805 | 0 → 0 |
+| Title | 9.619 → 9.629 | 59.849 → 59.815 | 0 → 0 |
+| Movie | 9.298 → 9.235 | 59.858 → 59.785 | 0 → 0 |
+| Selection | 7.758 → 7.792 | 59.847 → 59.849 | 0 → 0 |
+| Story | 8.192 → 8.119 | 59.816 → 59.814 | 0 → 0 |
+| Chaos Seed | 7.749 → 7.720 | 59.852 → 59.815 | 1 → 0 |
+
+Each build passed 18 of 21 launches. The three logo runs went from
+22, 20 and 16 gaps over 20 ms to 9, 7 and 9, still above the limit
+of three. Across all scored windows the total fell from 62 to 27.
+No gap exceeded 33.0 ms, the maximum fell from 29.2 to 29.1 ms and
+Worklet stretch stayed at 1.00. Across all 18 Machi launches per
+build, including warmup, the logo had 353 and 168 gaps over 20 ms.
+The median mean time from applying input to completing the draw in
+those fields fell from 14.716 to 14.200 ms. This measures software
+timing only.
+
+In the continuous 9,450-field route, median board time changed from
+8.441 to 8.422 ms and mean time from input application to drawing from
+30.667 to 30.660 ms. Median gaps over 20 ms fell from 71 to 53. Gaps
+over 33.0 ms rose from 12 to 13, all in the first 1,500 fields.
+The story picture transition took 15.206 and 15.158 ms per field
+with no gaps above 20 ms.
+
+At 3.5× the first three logo launches per build had 12 and 14 gaps
+over 20 ms by the median run. With six more launches each the medians
+were 10 and 13, totals 97 and 112 and maximum gaps 24.8 and 23.8 ms.
+Field-aligned median rates were 59.724 and 59.732 fields/s. In a
+separate diagnostic the earlier transfer triggered in only two of 900
+logo fields at 3.5× and 137 of 300 at 2.7×. This leaves the cause of
+the higher stress count uncertain. Stable pacing and physical Pixel 7a
+performance remain open.
+
+Both Wasm binaries and the generated bindings matched the control
+byte for byte. Native and JIT-enabled Wasm matched all 27,500 reference
+fields each. Forcing a flush at the eleventh yield in 27,158 fields
+with the same Wasm preserved all records with no early completion.
+The extra 26,805 RGB hashes and ten native compatibility runs matched.

@@ -80,9 +80,9 @@ test("renderer overlap publishes only one early prefix of a paced field", () => 
   const end = source.indexOf("\nasync function produce(", start);
   assert(start >= 0 && end > start);
   let now = 11, flushes = 0;
-  const video = { replayMs: 0 };
+  const video = { replayMs: 0 }, pending = new Map();
   const replay = runInNewContext(`(${source.slice(start, end)})`, {
-    video, performance: { now: () => now },
+    video, pending, performance: { now: () => now },
     machine: { flush_video_output: () => { flushes++; } },
   });
   assert.equal(replay(20), undefined, "no estimate before a receipt");
@@ -97,4 +97,45 @@ test("renderer overlap publishes only one early prefix of a paced field", () => 
   assert.equal(flushes, 1);
   replay(20)();
   assert.equal(flushes, 2, "a new field gets its own prefix");
+
+  video.replayMs = 2;
+  video.lastReceiptAt = 16;
+  now = 18;
+  const idle = replay(36);
+  now = 30;
+  for (let j = 0; j < 10; j++) idle();
+  assert.equal(flushes, 2, "a short prefix stays local");
+  idle();
+  assert.equal(flushes, 3, "an idle renderer starts before the original deadline");
+  now = 35;
+  idle();
+  assert.equal(flushes, 3, "an idle renderer receives one substantial prefix");
+
+  pending.set(1, {});
+  const queued = replay(40);
+  for (let j = 0; j < 12; j++) queued();
+  assert.equal(flushes, 3, "a pending field invalidates the idle estimate");
+  now = 37;
+  queued();
+  assert.equal(flushes, 4, "the original deadline still applies");
+  pending.clear();
+  now = 40;
+  video.lastReceiptAt = now;
+  video.replayMs = 6;
+  const expensive = replay(51);
+  for (let j = 0; j < 11; j++) expensive();
+  assert.equal(flushes, 4);
+  now = 41;
+  expensive();
+  assert.equal(flushes, 5, "expensive replay overlaps three extra milliseconds");
+
+  pending.set(2, {});
+  const draining = replay(60);
+  pending.clear();
+  now = 50;
+  for (let j = 0; j < 12; j++) draining();
+  assert.equal(flushes, 5, "a mid-field receipt cannot enable the extra overlap");
+  now = 53;
+  draining();
+  assert.equal(flushes, 6);
 });
