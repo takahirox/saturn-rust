@@ -7815,11 +7815,13 @@ presentation and queue limits are unchanged.
 The compiler needs repeated work to recover its startup cost. At a
 completed field boundary the board compares retired instructions with
 direct instruction fetches and reads that missed or bypassed the cache.
-It admits a run after 32 consecutive fields with at least 131,072 retired
+It admits a run after 64 consecutive fields with at least 131,072 retired
 instructions and fewer than one such external access per 64 instructions.
 A sound yield leaves the sample open. An isolated burst followed by a
 change of workload previously caused a series of expensive compilations
-as execution moved into cold code.
+as execution moved into cold code. A 32-field trial still admitted two
+short bursts during startup. Raising the threshold avoided those bursts
+and preserved compilation through the much longer video workload.
 
 A worker receives copies of instruction lines, issue metadata and layout
 constants. It emits code for scalar operations, branches, delay slots,
@@ -7854,64 +7856,55 @@ and the bus protocol for a sequence of generated writes.
 
 ### Measurements against ea85682
 
-Each build ran three 9,450-field trials using the same controller input.
-The median of the per-run mean board times was 3.388 to 3.045 ms for
-standalone Wasm and 2.583 to 2.612 ms for native. The Wasm ranges were
-3.263–3.591 and 2.991–3.090 ms. The native ranges overlapped at
-2.551–2.648 and 2.499–2.857 ms. Only Wasm runs the compiler.
+Three 9,450-field runs per build used the same controller input. The
+median of the mean board times fell from 3.075 to 2.944 ms per field in
+standalone Wasm and from 2.530 to 2.463 ms in native. Only the web build
+runs generated code. The native result includes the shared operand
+decoder change.
 
 The paced comparison used Chrome 159, the normal player with an
 AudioWorklet and three independent launches per build and window at
-`--throttle 2.7`. The benchmark server also models compiler Worker
-occupancy by adding a proportional delay after each job. A module can
-reach the player before that delay, so the first response latency is
-unscaled. The page and emulation Workers remain throttled. Generated code
-executes inside the measured playback export. Local observation recorded
-presentation intervals, Worklet rates and board durations. Each cell
-shows the control followed by the candidate. Times are medians of the
-mean board cost per field. Gap counts are per-launch medians.
+`--throttle 2.7`. The benchmark server models compiler Worker occupancy
+by adding a proportional delay after each job. A module can reach the
+player before that delay, so the first response latency is unscaled.
+Generated code executes inside the measured playback export. Local
+observation recorded presentation intervals, Worklet rates and board
+durations. Each cell gives control and candidate medians.
 
-| Window | Board ms | Fields/s | Gaps >20 ms |
+| Window | Mean board ms | Fields/s | Gaps >20 ms |
 | --- | ---: | ---: | ---: |
-| BIOS logo | 12.300 → 12.186 | 59.853 → 59.846 | 19 → 22 |
-| Chunsoft | 12.458 → 12.545 | 59.806 → 59.804 | 1 → 0 |
-| Title | 10.833 → 9.646 | 59.849 → 59.815 | 1 → 0 |
-| Movie | 11.132 → 9.772 | 59.859 → 59.783 | 0 → 0 |
-| Selection | 8.262 → 8.042 | 59.815 → 59.814 | 0 → 0 |
-| Story | 8.463 → 8.611 | 59.831 → 59.832 | 1 → 0 |
-| Chaos Seed | 7.900 → 7.913 | 59.815 → 59.814 | 2 → 1 |
+| BIOS logo | 11.957 → 11.948 | 59.859 → 59.858 | 24 → 21 |
+| Chunsoft | 12.199 → 12.317 | 59.805 → 59.803 | 1 → 0 |
+| Title | 10.723 → 9.818 | 59.814 → 59.818 | 0 → 0 |
+| Movie | 11.220 → 9.447 | 59.829 → 59.862 | 0 → 0 |
+| Selection | 7.818 → 7.899 | 59.815 → 59.815 | 0 → 0 |
+| Story | 8.353 → 8.608 | 59.814 → 59.815 | 0 → 0 |
+| Chaos Seed | 7.796 → 7.809 | 59.816 → 59.815 | 0 → 1 |
 
-In these 42 windows the minimum observed stretch rate was 1.00 and no
-presentation gap exceeded 33.0 ms. Both builds met the tighter pacing
-target in 18 of 21 launches. All six logo runs missed the 1% limit for
-gaps over 20 ms. Across the same 300 logo fields in all 18 independent
-Machi launches per build, including warmups, there were 348 and 336 such
-gaps. At 3.5× the first three logo trials gave 58.36 and 57.65 fields/s
-with 26 and 34 gaps.
+Both builds had 71 gaps above 20 ms across their 21 windows, zero above
+33.0 ms and a minimum Worklet rate of 1.00. The maximum gap rose from
+24.3 to 29.2 ms. Both met the tighter pacing target in 18 of 21 launches.
+All logo runs missed the 1% limit. Logo counts were 18, 25, 24 and
+23, 21, 20 respectively. Across the same 300 fields in all 18 Machi
+launches per build, including warmups, the median was 21 on both. At
+3.5× the three logo trials gave median rates of 58.89 and 58.90 fields/s
+and 24 and 22 gaps. Stable logo pacing and the phone target remain open.
 
-Six further paired logo trials at each throttle extended the samples to
-nine per build. Median gap counts were 23 and 22 at 2.7× and 47 and 34
-at 3.5×. At 3.5× the median rates were 56.84 and 57.65 fields/s. Results
-varied substantially. In the final two extra pairs at 2.7× both builds
-fell below 48 fields/s. Including all nine runs, the counts above 33 ms
-at 2.7× were 100 and 46 respectively. These results include the slow
-runs and do not establish a consistent logo improvement.
-
-The compiler retired about 117,000 instructions per title field and
+The compiler retired about 98,000 instructions per title field and
 152,000 per movie field. It stayed inactive during the measured logo
 and story windows. The picture transition at fields 9,237–9,269 took
-15.536 and 15.597 ms per field, with no gaps over 20 ms in the median
-run. Over the complete 9,450-field playback, including warmup, board
-time fell from 9.187 to 8.893 ms. The median count of gaps over 20 ms
-rose from 63 to 69 and the count over 33 ms stayed at 13. The result
-establishes faster compilation-friendly workloads. Stable logo pacing
-and the physical phone target remain open.
+15.636 and 15.391 ms per field, with zero gaps above 20 ms in the
+median run. Across all 9,450 fields including warmup, mean board time
+fell from 9.269 to 8.711 ms per field. Completed presentations had
+72, 76 and 100 gaps over 20 ms on the control and 73, 86 and 83 on the
+candidate. Median counts over 33 ms were 12 and 13. The measured gain is
+in execution time. Presentation intervals still vary.
 
-The native control and the compiled Wasm player each matched the
-reference for 12,000 story, 4,500 intro and 11,000 Chaos Seed fields
-using CPU instruction counts, sampled video signatures and PCM hashes.
-All three routes executed generated code in Wasm. Additional Wasm replay
-checks matched the current relaxed RGB hashes for 26,805 frames across
-five routes. Native fast and exact comparisons retained the existing
-36 selection differences, zero fade flashes and one dark field at 9,392.
-Shining Force III and Code R reached their gameplay windows in both modes.
+The native and compiled Wasm runs each matched the relaxed reference
+for 12,000 story, 4,500 intro and 11,000 Chaos Seed fields using CPU
+instruction counts, sampled video signatures and PCM hashes. All three
+Wasm routes executed generated code. Further Wasm replay checks matched
+the current relaxed RGB hashes for 26,805 frames across five routes.
+Native fast and exact comparisons retained the existing 36 selection
+differences, zero fade flashes and one dark field at 9,392. Shining
+Force III and Code R reached their gameplay windows in both modes.

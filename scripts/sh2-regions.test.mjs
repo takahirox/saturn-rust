@@ -99,7 +99,7 @@ test("linked SH-2 code matches the interpreter across deadlines and a new progra
       }
       const before = candidate.region_stats();
       let completed = 0;
-      for (; completed < 120; completed++) {
+      for (; completed < 180; completed++) {
         for (const machine of [control, candidate]) machine.advance_frame();
         for (const name of [
           "registers",
@@ -115,11 +115,11 @@ test("linked SH-2 code matches the interpreter across deadlines and a new progra
         }
         assert.deepEqual(candidate.audio_samples(8192), control.audio_samples(8192));
         const stats = candidate.region_stats();
-        if (completed < 32) assert.equal(stats[2], before[2]);
+        if (completed < 64) assert.equal(stats[2], before[2]);
         if (bytes === writable && stats[4] === before[4]) continue;
         if (stats[2] - before[2] > 300000 && stats[9] > before[9]) break;
       }
-      assert.ok(completed < 120, "no linked execution or no generated store");
+      assert.ok(completed < 180, "no linked execution or no generated store");
       assert.equal(control.region_stats()[2], 0);
       if (bytes === writable) {
         assert.ok(control.registers()[9] > 0, "no guest code writes");
@@ -147,7 +147,7 @@ test("a browser without Wasm tail calls stays on the interpreter", async () => {
     };
     machine.reset_bios(program(1));
     machine.set_fast_mode(true);
-    for (let field = 0; field < 48; field++) machine.advance_frame();
+    for (let field = 0; field < 80; field++) machine.advance_frame();
     assert.equal(attempts, 1);
     assert.equal(machine.region_stats()[2], 0);
     assert.notEqual(machine.read_long(ram), 0);
@@ -171,7 +171,7 @@ test("a full link table keeps warm code after a colliding address is declined", 
     function run(image) {
       machine.reset_bios(image);
       machine.set_fast_mode(true);
-      for (let j = 0; j < 64; j++) machine.advance_frame();
+      for (let j = 0; j < 96; j++) machine.advance_frame();
       assert.equal(api.slots(), 7);
       return machine.region_stats()[2];
     }

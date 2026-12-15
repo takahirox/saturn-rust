@@ -128,7 +128,7 @@ impl Graph {
         } else {
             0
         };
-        !self.interpret_only && !self.unavailable && self.resident >= 32
+        !self.interpret_only && !self.unavailable && self.resident >= 64
     }
 
     #[cold]
