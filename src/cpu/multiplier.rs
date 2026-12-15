@@ -57,6 +57,25 @@ impl Multiplier {
         self.ready = current.ready;
     }
 
+    /// Only for the register multiplies, MAC, STS MACH/MACL and CLRMAC
+    /// accepted by the direct tier. The transfers wait for the previous
+    /// operation without scheduling a new result.
+    #[inline(always)]
+    pub(super) fn issue_relaxed(&mut self, op: u16, end: u64) -> u32 {
+        // With no bus clock, there is no fetch split or MA stretch.
+        // The operation ends one clock after the base execution states.
+        let stall = self.ready.saturating_sub(end) as u32;
+        if op != 0x0028 && !matches!(op & 0xF0FF, 0x000A | 0x001A) {
+            let tail = if matches!(op & 0xF00F, 0x200E | 0x200F | 0x400F) {
+                2
+            } else {
+                4
+            };
+            self.ready = end + u64::from(stall) + tail;
+        }
+        stall
+    }
+
     pub fn access(&self, op: u16, successor: u32, now: u64, fetch: bool) -> Option<(Access, u32)> {
         let word = matches!(op & 0xF00F, 0x200E | 0x200F);
         let long = matches!(op & 0xF00F, 0x0007 | 0x3005 | 0x300D);
@@ -207,6 +226,36 @@ impl Multiplier {
     pub(super) fn graph_done(&mut self, r: u32) {
         if r != 0 {
             self.ready = self.clock + r as u64;
+        }
+    }
+}
+
+#[test]
+fn direct_multiplier_matches_unscheduled_timing() {
+    use super::timing::{LoadPipeline, execution_states};
+
+    // The direct tier only accepts the register transfers below, CLRMAC,
+    // and the multiply and MAC families. Cover every register encoding.
+    for op in 0..=u16::MAX {
+        if op != 0x0028
+            && !matches!(op & 0xf0ff, 0x000a | 0x001a)
+            && !matches!(
+                op & 0xf00f,
+                0x0007 | 0x000f | 0x200e | 0x200f | 0x3005 | 0x300d | 0x400f
+            )
+        {
+            continue;
+        }
+        for ready in [0, 10, 11, 12, 13, 14, 18] {
+            let mut regular = Multiplier { ready, clock: 10 };
+            let mut direct = regular.clone();
+            let mut pipeline = LoadPipeline::default();
+            let (access, split) = regular.access(op, 2, 10, false).unwrap();
+            let stall = regular.finish_at(access, None, &mut pipeline);
+            let end = 10 + u64::from(execution_states(op, false)) + 1;
+            assert_eq!(direct.issue_relaxed(op, end), split + stall, "{op:04x}");
+            assert_eq!(direct, regular, "{op:04x}");
+            assert_eq!(pipeline, LoadPipeline::default(), "{op:04x}");
         }
     }
 }
