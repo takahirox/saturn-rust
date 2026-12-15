@@ -7908,3 +7908,56 @@ the current relaxed RGB hashes for 26,805 frames across five routes.
 Native fast and exact comparisons retained the existing 36 selection
 differences, zero fade flashes and one dark field at 9,392. Shining
 Force III and Code R reached their gameplay windows in both modes.
+
+### Direct multiply and paired MAC.L reads
+
+The BIOS logo alternates between fields with different amounts of
+multiply and accumulate work. The region compiler stays off here. In
+the direct tier, the end of a multiplier operation is one clock after
+its base execution states and load interlock. There is no scheduled
+fetch split or memory stretch. STS and CLRMAC still wait for the prior
+operation without issuing a new result. MAC.L can look up both operands
+under one cache borrow. Both must hit before publishing either
+replacement update. A miss takes the ordered bus path for both reads.
+
+Compared with `094dc0d`, the median per-run mean over 9,450 fields fell
+from 2.958 to 2.934 ms in standalone Wasm and 2.482 to 2.446 ms on native
+across three runs per build. Logo times fell from 4.260 to 4.067 ms in
+Wasm and 3.453 to 3.371 ms on native. The paced Chrome 159 comparison
+used the same windows and 2.7× slowdown as above.
+
+| Window | Mean board ms | Fields/s | Gaps >20 ms |
+| --- | ---: | ---: | ---: |
+| BIOS logo | 11.997 → 11.452 | 59.853 → 59.859 | 17 → 20 |
+| Chunsoft | 12.614 → 12.461 | 59.804 → 59.804 | 1 → 1 |
+| Title | 9.859 → 9.954 | 59.814 → 59.814 | 1 → 0 |
+| Movie | 9.779 → 9.505 | 59.861 → 59.785 | 0 → 0 |
+| Selection | 7.982 → 8.267 | 59.816 → 59.814 | 0 → 1 |
+| Story | 8.424 → 8.315 | 59.815 → 59.815 | 0 → 0 |
+| Chaos Seed | 8.170 → 8.263 | 59.815 → 59.814 | 2 → 0 |
+
+Both builds passed 18 of 21 launches, all except the logo. Worklet
+stretch stayed at 1.00. Across the scored windows, gaps over 20 ms
+rose from 63 to 68, none exceeded 33.0 ms and the maximum changed
+from 29.1 to 29.2 ms. Including warmup in all 18 Machi launches per
+build, the same 300 logo fields had 339 and 324 gaps over 20 ms.
+The 9,450-field continuous route took 8.695 and 8.708 ms per field
+in paced Chrome with 68 gaps over 20 ms in both median runs. The
+picture transition took 15.885 and 15.552 ms per field.
+
+Three more paired logo runs at each throttle gave six dedicated launches
+per build. At 2.7× the median gap count over 20 ms rose from 17 to 22.
+Across all 21 logo samples including warmups the median stayed at 19,
+with 404 and 402 total gaps and none above 33.0 ms. Median board time
+fell from 12.099 to 11.592 ms. At 3.5× the six-run median rate rose
+from 58.31 to 59.19 fields/s and gaps over 20 ms fell from 35 to 19.5.
+The control had one gap above 33.0 ms and the candidate had two under
+this heavier load. Neither met the pacing target. These measurements
+show lower logo execution cost. They do not establish smoother playback
+or physical Pixel 7a performance.
+
+Native and JIT-enabled Wasm matched the same 27,500 reference fields
+each. The extra 26,805 Wasm RGB hashes and all ten native fast and exact
+runs matched their controls. New tests compare every supported direct
+multiply encoding at seven ready times and verify cache replacement
+order and miss fallback on both CPUs.

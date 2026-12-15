@@ -183,15 +183,11 @@ impl Cpu {
         };
         let (ex, interlock) = self.issue_relaxed(bus, fetch, instruction);
         // Multiplier unit without a bus clock: the stall before its result.
-        let multiplier = matches!(operation, Operation::Multiply | Operation::Mac(..))
-            .then(|| {
-                let successor = self.state.delay_target.unwrap_or(pc.wrapping_add(2));
-                let now = ex + u64::from(interlock);
-                let (access, split) = self.multiplier.access(opcode, successor, now, false)?;
-                self.last_clocks += split;
-                Some(access)
-            })
-            .flatten();
+        if matches!(operation, Operation::Multiply | Operation::Mac(..)) {
+            self.last_clocks += self
+                .multiplier
+                .issue_relaxed(opcode, ex + u64::from(self.last_clocks) + 1);
+        }
         let s = &mut self.state;
         let mut inhibit = false;
         let mut memory = false;
@@ -306,9 +302,14 @@ impl Cpu {
                         i64::from(value as i32)
                     }
                 };
-                let a = read(bus, first);
-                let b = read(bus, second);
-                commit_mac(s, opcode, width, [a, b]);
+                let values = if width == 4
+                    && let Some(pair) = bus.relaxed_mac_pair(first, second)
+                {
+                    pair
+                } else {
+                    [read(bus, first), read(bus, second)]
+                };
+                commit_mac(s, opcode, width, values);
             }
         }
         if memory {
@@ -317,11 +318,6 @@ impl Cpu {
             self.load_pipeline.retain_ex(ex + u64::from(interlock) + 1);
         }
         self.retire_relaxed(bus, opcode, None, inhibit);
-        if let Some(access) = multiplier {
-            self.last_clocks += self
-                .multiplier
-                .finish_at(access, None, &mut self.load_pipeline);
-        }
         self.multiplier.clock += u64::from(self.last_clocks);
         if device {
             // As the ordinary step after retirement: a device read of the

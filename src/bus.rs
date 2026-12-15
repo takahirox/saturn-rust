@@ -213,6 +213,11 @@ pub trait Memory {
     fn relaxed_hold(&self, _address: u32, _width: u32, _write: bool) -> bool {
         false
     }
+    /// Two aligned MAC.L reads already checked by `relaxed_memory`. A miss leaves
+    /// both replacement updates to the normal, ordered bus accesses.
+    fn relaxed_mac_pair(&self, _a: u32, _b: u32) -> Option<[i64; 2]> {
+        None
+    }
     /// A `relaxed_memory` operand read, zero-extended, with no armed break
     /// comparison to observe it.
     fn relaxed_read(&self, address: u32, width: u32) -> Result<u32, BusError> {
@@ -3302,6 +3307,21 @@ impl Memory for CpuBus<'_> {
         direct_operand(address, write)
     }
     #[inline(always)]
+    fn relaxed_mac_pair(&self, a: u32, b: u32) -> Option<[i64; 2]> {
+        if !self.cached || (a | b) >= 0x2000_0000 {
+            return None;
+        }
+        let mut cache = self.bus.cache[self.processor as usize].borrow_mut();
+        let (first, left) = cache.peek_cached_touch::<4>(a)?;
+        let (second, right) = cache.peek_cached_touch::<4>(b)?;
+        cache.publish_touch(left);
+        cache.publish_touch(right);
+        Some([
+            i64::from(i32::from_be_bytes(first)),
+            i64::from(i32::from_be_bytes(second)),
+        ])
+    }
+    #[inline(always)]
     fn relaxed_read(&self, address: u32, width: u32) -> Result<u32, BusError> {
         #[inline(always)]
         fn hit<const N: usize>(bus: &CpuBus, address: u32) -> Result<u32, BusError> {
@@ -4222,6 +4242,45 @@ mod bsc_memory_tests {
         );
         assert_eq!(direct.direct_wram_reads.get(), read_count);
         assert_eq!(direct.direct_wram_writes, write_count);
+    }
+
+    #[test]
+    fn cached_mac_hits_preserve_operand_order_and_decline_before_a_miss() {
+        let a = HIGH_WRAM;
+        // Same set, different ways. Touching both in the wrong order
+        // changes which line is selected on a subsequent miss.
+        let b = a + 0x400;
+        for processor in [Processor::Master, Processor::Slave] {
+            let mut bus = Bus::default();
+            bus.set_fast_running(true);
+            let mut view = bus.for_cpu(processor);
+            view.write32(a, 0xffff_fffd).unwrap();
+            view.write32(b, 5).unwrap();
+            view.write8(CCR, 0x11).unwrap();
+            for address in [a, b, a + 0x800, a + 0xc00] {
+                view.read32(address).unwrap();
+            }
+            let initial = bus.idle_probe(processor);
+            for (x, y) in [(a, a + 0x1000), (a + 0x1000, b), (a, b | 0x2000_0000)] {
+                assert_eq!(bus.for_cpu(processor).relaxed_mac_pair(x, y), None);
+                assert_eq!(bus.idle_probe(processor), initial);
+            }
+            for (x, y) in [(a, b), (b, a), (a, a)] {
+                let view = bus.for_cpu(processor);
+                let pair = view.relaxed_mac_pair(x, y).unwrap();
+                let paired = bus.idle_probe(processor);
+                bus.cache[processor as usize]
+                    .get_mut()
+                    .commit_replacement_state(initial.1);
+                let view = bus.for_cpu(processor);
+                let ordinary = [x, y].map(|at| i64::from(view.relaxed_read(at, 4).unwrap() as i32));
+                assert_eq!(pair, ordinary);
+                assert_eq!(paired, bus.idle_probe(processor));
+                bus.cache[processor as usize]
+                    .get_mut()
+                    .commit_replacement_state(initial.1);
+            }
+        }
     }
 
     #[test]
