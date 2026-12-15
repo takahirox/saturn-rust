@@ -3203,6 +3203,37 @@ impl CpuBus<'_> {
         Ok(())
     }
 }
+// One decoder for direct operands and the Wasm compiler's guards.
+// Ignore the cache-through bit and the mirrors decoded by Bus::physical.
+// Retain all other partition bits so device and on-chip accesses decline.
+const HIGH_MASK: u32 = 0xde00_0000;
+const LOW_MASK: u32 = 0xdfe0_0000;
+const BIOS_MASK: u32 = 0xdff0_0000;
+
+#[inline(always)]
+fn direct_operand(address: u32, write: bool) -> bool {
+    (address & HIGH_MASK == HIGH_WRAM)
+        | (address & LOW_MASK == LOW_WRAM)
+        | (!write && address & BIOS_MASK == 0)
+}
+
+#[test]
+fn region_operand_guards_match_the_physical_decoder() {
+    for page in 0..4096u32 {
+        for offset in [0, 0x7ffff, 0x80000, 0xfffff] {
+            let address = (page << 20) | offset;
+            let physical = Bus::physical(address);
+            for write in [true, false] {
+                let expected = address < 0x4000_0000
+                    && ((!write && physical < BIOS_SIZE as u32)
+                        || (LOW_WRAM..LOW_WRAM + WRAM_SIZE as u32).contains(&physical)
+                        || (HIGH_WRAM..HIGH_WRAM + WRAM_SIZE as u32).contains(&physical));
+                assert_eq!(direct_operand(address, write), expected, "{address:08x}");
+            }
+        }
+    }
+}
+
 impl Memory for CpuBus<'_> {
     #[inline(always)]
     fn relaxed_peek_fetch(&self, pc: u32) -> Option<(u16, RelaxedFetch)> {
@@ -3268,13 +3299,7 @@ impl Memory for CpuBus<'_> {
     }
     #[inline(always)]
     fn relaxed_memory(&self, address: u32, write: bool) -> bool {
-        if address >= 0x4000_0000 {
-            return false;
-        }
-        let physical = Bus::physical(address);
-        (!write && physical < BIOS_SIZE as u32)
-            || (LOW_WRAM..LOW_WRAM + WRAM_SIZE as u32).contains(&physical)
-            || (HIGH_WRAM..HIGH_WRAM + WRAM_SIZE as u32).contains(&physical)
+        direct_operand(address, write)
     }
     #[inline(always)]
     fn relaxed_read(&self, address: u32, width: u32) -> Result<u32, BusError> {
@@ -4565,5 +4590,106 @@ impl crate::Machine {
     }
     pub fn cached_hirq_window_counts(&self) -> Vec<u64> {
         self.bus.cached_hirq_window_counts.to_vec()
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "sound-worker"))]
+impl CpuBus<'_> {
+    pub(crate) fn graph_line(&self, base: u32) -> Option<[u8; 16]> {
+        if !self.cached || !self.relaxed_memory(base, false) {
+            return None;
+        }
+        self.bus.cache[self.processor as usize]
+            .borrow()
+            .peek_cached(base)
+    }
+    #[inline(always)]
+    pub(crate) fn graph_begin(&mut self, w: &mut [u32; 36]) -> bool {
+        let i = self.processor as usize;
+        if !self.cached
+            || self.bus.cpu_bus_clocks[i].get() != 0
+            || self.bus.onchip[i].pending_wait_clocks() != 0
+        {
+            return false;
+        }
+        if self.graph_layout().is_none() {
+            return false;
+        }
+        if !self.scheduled
+            && self.bus.fast_running
+            && self.bus.direct_wram_access_enabled()
+            && !self.bus.onchip[1 - i].monitors_external_bus()
+        {
+            w[34] = self.bus.onchip[i].row_clocks(HIGH_WRAM);
+        }
+        if let Some((a, v)) = self.bus.instruction_word[i].get()
+            && a == w[1]
+        {
+            w[16] = v as u32 + 1;
+        }
+        self.bind_region(w);
+        true
+    }
+    pub(crate) fn graph_layout(&self) -> Option<[u32; 8]> {
+        let [stride, tags, data] = self.bus.cache[self.processor as usize]
+            .borrow()
+            .graph_layout()?;
+        Some([
+            stride, tags, data, HIGH_WRAM, HIGH_MASK, LOW_WRAM, LOW_MASK, BIOS_MASK,
+        ])
+    }
+    pub(crate) fn bind_region(&mut self, w: &mut [u32; 36]) {
+        if w[31] != 0 {
+            w[29] = self.bus.high.as_mut_ptr() as usize as u32;
+        }
+        self.bus.cache[self.processor as usize]
+            .get_mut()
+            .bind_region(w);
+    }
+    pub(crate) fn graph_publish(&self, w: &[u32; 36]) {
+        self.bus.instruction_word[self.processor as usize].set(if w[16] == 0 {
+            None
+        } else {
+            Some((w[1], (w[16] - 1) as u16))
+        });
+        self.bus
+            .count_cached_instructions(self.processor, (w[10] - w[22]) as u64);
+    }
+    pub(crate) fn graph_count(&self, n: u32) {
+        self.bus.count_cached_instructions(self.processor, n as u64);
+    }
+}
+
+#[cfg(all(target_arch = "wasm32", feature = "sound-worker"))]
+impl CpuBus<'_> {
+    #[inline(always)]
+    pub(crate) fn row_after_store(&mut self, a: u32, start: u64, w: &mut [u32; 36]) {
+        let i = self.processor as usize;
+        let b = &mut *self.bus;
+        let phys = a & 0x1fffffff;
+        if w[34] == 0 || !(0x06000000..0x08000000).contains(&phys) {
+            return;
+        }
+        let Some(until) = b.fast_posted_until[i]
+            .get()
+            .checked_sub(start)
+            .filter(|n| *n < 512)
+        else {
+            return;
+        };
+        w[31] = phys & !1023;
+        w[32] = until as u32;
+    }
+    #[inline(always)]
+    pub(crate) fn discharge(&self, start: u64, w: &mut [u32; 36]) {
+        if w[28] != 0 {
+            let i = self.processor as usize;
+            self.bus.fast_posted_until[i].set(start + w[32] as u64);
+            self.bus
+                .fast_writes
+                .set(self.bus.fast_writes.get().wrapping_add(w[28] as u64));
+            self.bus.onchip[i].extend_row(w[28] * w[34]);
+            w[28] = 0;
+        }
     }
 }

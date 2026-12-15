@@ -2145,3 +2145,82 @@ pub(crate) mod resumable;
 
 #[cfg(any(test, feature = "kernel-experiment"))]
 pub(crate) mod owned;
+
+#[cfg(all(target_arch = "wasm32", feature = "sound-worker"))]
+pub(crate) fn graph_word(w: u16) -> [u32; 3] {
+    let t = timing::instruction(w);
+    let a = t.graph_bits();
+    let s = CpuState::default();
+    let kind = if t.prepared_scalar().is_some() {
+        1
+    } else if t.prepared_load(w, &s).is_some() {
+        2
+    } else if relaxed::store(w, &s).is_some() {
+        3
+    } else if Branch::recognized(w) {
+        4
+    } else if w == 0x28
+        || matches!(w & 0xf0ff, 0xa | 0x1a)
+        || matches!(
+            w & 0xf00f,
+            0xf | 0x400f | 0x7 | 0x200e | 0x200f | 0x3005 | 0x300d
+        )
+    {
+        5
+    } else if w & 0xf0ff == 0x4026 {
+        6
+    } else {
+        0
+    };
+    [w as u32 | (kind << 16), a as u32, (a >> 32) as u32]
+}
+#[cfg(all(target_arch = "wasm32", feature = "sound-worker"))]
+impl Cpu {
+    #[inline(always)]
+    pub(crate) fn graph_begin(&mut self, w: &mut [u32; 36]) -> bool {
+        let s = &mut self.state;
+        if s.status != CpuStatus::Running
+            || s.address_error_pending
+            || s.pc & 1 != 0
+            || s.delay_target.is_some_and(|v| v & 1 != 0)
+        {
+            return false;
+        }
+        w[0] = s.r.as_mut_ptr() as usize as u32;
+        w[1] = s.pc;
+        w[2] = s.sr;
+        w[3] = s.pr;
+        w[4] = s.gbr;
+        w[5] = s.mach;
+        w[6] = s.macl;
+        w[7] = s.delay_target.unwrap_or(1);
+        w[12] = self.load_pipeline.graph_mask();
+        w[13] = self.load_pipeline.graph_overlap(self.multiplier.clock);
+        w[14] = self.multiplier.graph_ready();
+        true
+    }
+    #[inline(always)]
+    pub(crate) fn graph_done(&mut self, w: &[u32; 36]) {
+        let s = &mut self.state;
+        s.pc = w[1];
+        s.sr = w[2];
+        s.pr = w[3];
+        s.mach = w[5];
+        s.macl = w[6];
+        s.instructions += w[10] as u64;
+        s.delay_target = (w[7] != 1).then_some(w[7]);
+        self.multiplier.graph_done(w[14]);
+        self.multiplier.clock += w[11] as u64;
+        let flags = w[15];
+        self.last_clocks = flags & 255;
+        self.interrupt_inhibited = flags & 256 != 0;
+        self.address_error_inhibited = flags & 512 != 0;
+        let overlap = (flags >> 10) & 1;
+        let ex = (flags & 2048 != 0).then(|| self.multiplier.clock - overlap as u64);
+        self.load_pipeline.graph_result(w[12], ex, overlap);
+        if w[17] != 0 {
+            self.fetch.clear();
+        }
+        self.execution_clock = None;
+    }
+}

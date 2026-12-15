@@ -1365,3 +1365,17 @@ impl OnChip {
         self.bsc.restore_kernel_bus_clock(clock);
     }
 }
+
+#[cfg(all(target_arch = "wasm32", feature = "sound-worker"))]
+impl OnChip {
+    pub(crate) fn row_clocks(&self, a: u32) -> u32 {
+        if self.dma.cycle_steal_penalty(self.serial_dma_requests()) == 0 {
+            self.bsc.row_clocks(a)
+        } else {
+            0
+        }
+    }
+    pub(crate) fn extend_row(&self, count: u32) {
+        self.bsc.extend_access(count);
+    }
+}

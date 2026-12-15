@@ -930,6 +930,49 @@ mod memory_tests {
     }
 
     #[test]
+    fn generated_cs3_store_suffix_preserves_protocol_and_occupancy() {
+        let mut qualified = 0;
+        for mode in [0, 1, 2, 3, 5] {
+            for amx in [0, 0x10, 0x20, 0x30, 0x200, 0x210, 0x220, 0x230] {
+                for timing in [0, 0x40, 0x2040, 0x4040, 0x8040, 0xe040] {
+                    for wcr in [0, 0x5555, 0xaaaa, 0xaaff] {
+                        if matches!(mode, 2 | 3) && wcr >> 6 & 3 == 3 {
+                            continue;
+                        }
+                        // SDRAM AMX 1 and 2 require a longword interface.
+                        if matches!(mode, 1 | 5) && timing == 0 && matches!(amx & 0x30, 0x10 | 0x20)
+                        {
+                            continue;
+                        }
+                        let mut b = configured(mode, amx | timing, wcr);
+                        b.write(BSC + 4, 0xa55a00fc).unwrap();
+                        let base = 0x06201000;
+                        let clocks = b.row_clocks(base);
+                        if clocks == 0 {
+                            continue;
+                        }
+                        qualified += 1;
+                        for previous in [0x06000000, 0x06201400, base] {
+                            cycle(&b, previous, false, true, true);
+                            b.refresh_remaining.set(13);
+                            cycle(&b, base, true, true, true);
+                            let replica = b.clone();
+                            for (n, offset) in [4, 8, 1020, 0, 16].into_iter().enumerate() {
+                                let (first, wait) =
+                                    b.access_timing(base + offset, 1 << (n % 3), true, true, true);
+                                assert_eq!(first + wait, clocks);
+                                replica.extend_access(clocks);
+                                assert_eq!(b, replica);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(qualified > 100);
+    }
+
+    #[test]
     fn each_documented_memory_selection_uses_mcr_width_only_in_its_selected_areas() {
         // H §§7.2.1/7.2.2/7.2.4. BCR2 selects ordinary 8-bit buses;
         // MCR SZ overrides it for SDRAM/DRAM/pseudo-SRAM, on either CPU.
@@ -1249,6 +1292,28 @@ mod cached_refill_tests {
             let expected = bus.clone();
             assert_eq!(bus.cached_refill(HIGH_WRAM), None);
             assert_eq!(bus, expected);
+        }
+    }
+}
+
+#[cfg(any(test, all(target_arch = "wasm32", feature = "sound-worker")))]
+impl Bsc {
+    // Immediately following a CS3 write, further writes in the same
+    // 1 KiB address window have the same row and bank. If auto-precharge
+    // is on, each subsequent write begins and ends with the row closed.
+    // A preceding write has already covered the remaining refresh clocks.
+    pub(super) fn row_clocks(&self, a: u32) -> u32 {
+        if self.bus_width(a) != 4 {
+            return 0;
+        }
+        let mcr = self.registers[3];
+        match self.interface(a) {
+            Interface::Ordinary => 2 + self.software_waits(a),
+            Interface::Sdram if mcr & 0x200 != 0 => 1,
+            Interface::Sdram => {
+                4 + u32::from((mcr >> 13) & 1) + u32::from((mcr >> 14) & 1) + u32::from(mcr >> 15)
+            }
+            _ => 0,
         }
     }
 }

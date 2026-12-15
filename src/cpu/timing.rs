@@ -642,6 +642,47 @@ mod instruction_table_tests {
     use super::*;
 
     #[test]
+    fn region_encoding_preserves_issue_masks_and_forwarding() {
+        for opcode in 0..=u16::MAX {
+            let inst = instruction(opcode);
+            let bits = inst.graph_bits();
+            let dest = (bits >> 34) & 31;
+            let pending = if dest >= 17 {
+                0
+            } else {
+                (1u32 << dest) | (((bits >> 39) as u32 & 1) << 31)
+            };
+            for t in [false, true] {
+                assert_eq!(
+                    ((bits >> (40 + 4 * u32::from(t))) & 15) as u32,
+                    inst.states(t)
+                );
+            }
+            for dependency in 0..=34 {
+                let mut p = LoadPipeline {
+                    dependency,
+                    ..Default::default()
+                };
+                let mask = p.graph_mask();
+                let uses = bits >> (17 * (mask >> 31));
+                assert_eq!(
+                    u32::from(mask & uses as u32 & 0x1ffff != 0),
+                    p.issue_instruction(inst)
+                );
+                assert_eq!(p.graph_mask(), pending);
+                let mut reconstructed = LoadPipeline::default();
+                reconstructed.graph_result(pending, None, 0);
+                assert_eq!(p, reconstructed);
+                p.load_split(true);
+                assert_eq!(p.graph_mask(), 0);
+                p.retain_ex(28);
+                assert_eq!(p.graph_overlap(29), 1);
+                assert_eq!(p.graph_overlap(30), 0);
+            }
+        }
+    }
+
+    #[test]
     fn every_instruction_matches_literal_timing_and_all_load_dependency_states() {
         for opcode in 0..=u16::MAX {
             let instruction = instruction(opcode);
@@ -694,5 +735,42 @@ mod instruction_table_tests {
                 }
             }
         }
+    }
+}
+
+#[cfg(any(test, all(target_arch = "wasm32", feature = "sound-worker")))]
+impl LoadPipeline {
+    pub(super) fn graph_mask(&self) -> u32 {
+        match self.dependency {
+            0 => 0,
+            _ if self.fetch_split => 0,
+            d @ 1..=17 => 1 << (d - 1),
+            d => (1 << (d - 18)) | (1 << 31),
+        }
+    }
+    pub(super) fn graph_overlap(&self, c: u64) -> u32 {
+        u32::from(self.next_ex.is_some_and(|x| x + 1 == c))
+    }
+    pub(super) fn graph_result(&mut self, m: u32, ex: Option<u64>, o: u32) {
+        self.dependency = if m == 0 {
+            0
+        } else {
+            m.trailing_zeros() as u8 + if m >> 31 == 0 { 1 } else { 18 }
+        };
+        self.issue_overlap = o;
+        self.fetch_split = false;
+        self.next_ex = ex;
+    }
+}
+#[cfg(any(test, all(target_arch = "wasm32", feature = "sound-worker")))]
+impl Instruction {
+    pub(super) fn graph_bits(&self) -> u64 {
+        let dst = self.0 >> 35 & 63;
+        let reg = match dst {
+            0 => 31,
+            1..=17 => dst - 1,
+            _ => dst - 18 + 32,
+        };
+        ((self.0 >> 1) & ((1 << 34) - 1)) | (reg << 34) | (((self.0 >> 41) & 255) << 40)
     }
 }
