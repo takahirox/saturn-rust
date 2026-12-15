@@ -515,6 +515,10 @@ pub struct Bus {
     #[cfg(test)]
     dmac_terminal_blocks: u64,
     #[cfg(test)]
+    dmac_word_read: bool,
+    #[cfg(test)]
+    dmac_direct_word_reads: u64,
+    #[cfg(test)]
     dmac_terminal_words: u64,
     #[cfg(test)]
     skip_blocked_local_dma_write: bool,
@@ -749,6 +753,10 @@ impl Default for Bus {
             dmac_queued_reads_reused: 0,
             #[cfg(test)]
             dmac_terminal_blocks: 0,
+            #[cfg(test)]
+            dmac_word_read: true,
+            #[cfg(test)]
+            dmac_direct_word_reads: 0,
             #[cfg(test)]
             dmac_terminal_words: 0,
             #[cfg(test)]

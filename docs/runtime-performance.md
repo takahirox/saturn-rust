@@ -8023,3 +8023,60 @@ byte for byte. Native and JIT-enabled Wasm matched all 27,500 reference
 fields each. Forcing a flush at the eleventh yield in 27,158 fields
 with the same Wasm preserved all records with no early completion.
 The extra 26,805 RGB hashes and ten native compatibility runs matched.
+
+### Retain completed Work RAM words for VDP2 DMA
+
+During startup, a single field can issue nearly 40,000 SH-2 DMA word
+reads from Work RAM followed by buffered VDP2 VRAM writes. After the
+physical beat completes, relaxed playback can retain its sampled word
+and request the write directly. The channel, endpoints, access width
+and outstanding journal must still describe that same read. The logical
+read reaches the issuing processor's bus monitor once. The scheduled
+write still determines byte order, acceptance, interrupt and drain
+timing. Each unit goes through arbitration. Exact playback keeps the
+ordinary read path.
+
+Against `2b0291a`, the mean board cost of fields 1,107–1,113 fell
+from 13.834 to 11.834 ms on native and 18.679 to 15.138 ms in
+standalone Wasm, taking the median of three runs per build. In 15
+paced Chrome 159 launches per build at 2.7× that include this part of
+startup, the median mean fell from 45.214 to 37.043 ms. The median
+maximum gap there fell from 48.2 to 41.1 ms. All seven gaps still
+exceeded 33.0 ms in every launch. Across fields 1,107–1,150 the
+median number of fields reporting Worklet stretch below 1.00 fell
+from 20 to 17. Startup still interrupts playback.
+
+The primary comparison used three independent launches per build
+per scored window. Medians use the requested field numbers. Using
+the player counters gave the same gap counts and pass decisions.
+
+| Window | Mean board ms | Fields/s | Gaps >20 ms |
+| --- | ---: | ---: | ---: |
+| BIOS logo | 11.511 → 11.415 | 59.827 → 59.847 | 14 → 11 |
+| Chunsoft | 12.197 → 12.258 | 59.804 → 59.859 | 0 → 1 |
+| Title | 9.645 → 9.691 | 59.815 → 59.815 | 0 → 0 |
+| Movie | 9.327 → 9.292 | 59.860 → 59.858 | 0 → 0 |
+| Selection | 7.801 → 7.803 | 59.815 → 59.814 | 0 → 1 |
+| Story | 8.168 → 8.199 | 59.831 → 59.832 | 0 → 0 |
+| Chaos Seed | 7.894 → 8.283 | 59.816 → 59.816 | 1 → 2 |
+
+Both builds passed 18 of 21 launches. Only the logo exceeded its
+limit. Total gaps over 20 ms fell from 50 to 43. None exceeded 33.0 ms,
+the maximum changed from 28.8 to 29.1 ms and Worklet stretch stayed
+at 1.00. At 3.5× the median logo rate changed from 59.715 to 59.673
+fields/s with 14 and 12 gaps over 20 ms respectively.
+
+Three further paired launches of Chaos Seed and story all passed.
+Over six launches each, Chaos Seed measured 7.880 and 7.865 ms with
+7 and 11 total gaps over 20 ms. Story measured 8.197 and 8.242 ms.
+For the continuous 9,450 fields the medians were 8.508 and 8.533 ms,
+59 and 62.5 gaps above 20 ms, 14 and 12.5 above 33.0 ms and 47.55 and
+44.75 ms maximum gap. The picture transition measured 15.264 ms in
+both builds. The gain is concentrated in the upload. Stable 60 fps
+on a physical Pixel 7a remains unverified.
+
+Native and JIT-enabled Wasm matched 27,500 reference fields each.
+The 26,805 additional Wasm RGB hashes and ten native compatibility
+runs matched their controls. Per-clock tests on both processors compare
+burst and cycle-steal transfers, including bus monitoring, interrupts,
+controller disable and source changes between read and write.
