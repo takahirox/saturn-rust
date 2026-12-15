@@ -101,10 +101,6 @@ pub(super) struct Instruction(u64);
 impl Instruction {
     const fn new(op: u16) -> Self {
         let load = load_destination(op);
-        let destination = match load {
-            Some(register) => register,
-            None => 17,
-        };
         let mut uses = ex_register_uses(op, false);
         let mut forwarded = ex_register_uses(op, true);
         if matches!(op & 0xF00F, 0x000F | 0x400F) {
@@ -114,15 +110,20 @@ impl Instruction {
             uses &= !(1 << register);
             forwarded &= !(1 << register);
         }
-        let forward = load.is_some() && !matches!(op & 0xF0FF, 0x000A | 0x001A | 0x4026);
+        // Bit zero denotes no dependency. Bits 1..=17 select the GPRs
+        // and PR. Bits 18..=34 apply store-data forwarding for MOV loads.
+        let destination = match load {
+            None => 0,
+            Some(r) if matches!(op & 0xF0FF, 0x000A | 0x001A | 0x4026) => r + 1,
+            Some(r) => r + 18,
+        };
         Self(
-            uses as u64
-                | (forwarded as u64) << 17
-                | (destination as u64) << 34
-                | (forward as u64) << 39
-                | (execution_states(op, false) as u64) << 40
-                | (execution_states(op, true) as u64) << 44
-                | (control_flags(op) as u64) << 48
+            (uses as u64) << 1
+                | (forwarded as u64) << 18
+                | (destination as u64) << 35
+                | (execution_states(op, false) as u64) << 41
+                | (execution_states(op, true) as u64) << 45
+                | (control_flags(op) as u64) << 49
                 | (prepared_class(op) as u64) << 56,
         )
     }
@@ -177,12 +178,12 @@ impl Instruction {
 
     #[inline(always)]
     pub fn control_flags(self) -> u8 {
-        (self.0 >> 48) as u8
+        (self.0 >> 49 & 0x7F) as u8
     }
 
     #[inline(always)]
     pub fn states(self, t: bool) -> u32 {
-        (self.0 >> (40 + u32::from(t) * 4) & 15) as u32
+        (self.0 >> (41 + u32::from(t) * 4) & 15) as u32
     }
 }
 
@@ -259,10 +260,8 @@ pub(super) fn instruction(opcode: u16) -> Instruction {
 /// the documented MA forwarding path. The state belongs to each CPU.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(super) struct LoadPipeline {
-    destination: Option<u8>,
-    /// Only memory loads use the store-data forwarding rule; multiplier/system
-    /// register writeback retains its separate, established interlocks.
-    forward_store_data: bool,
+    /// Bit index in the next instruction's EX register-use masks.
+    dependency: u8,
     /// The previous MOV's real IF already split its MA/EX slot.
     fetch_split: bool,
     /// Shared by MOV loads/stores and multiplier memory phases. A waited successor fetch
@@ -274,19 +273,17 @@ impl LoadPipeline {
     /// A split IF has already consumed the preceding load's WB interlock.
     /// A retained MA/EX clock still needs the ordinary issue path.
     pub fn scalar_ready(&self) -> bool {
-        self.next_ex.is_none() && (self.destination.is_none() || self.fetch_split)
+        self.next_ex.is_none() && (self.dependency == 0 || self.fetch_split)
     }
 
     pub fn same_shifted(&self, prior: &Self, elapsed: u64) -> bool {
         let Self {
-            destination,
-            forward_store_data,
+            dependency,
             fetch_split,
             next_ex,
             issue_overlap,
         } = self;
-        *destination == prior.destination
-            && *forward_store_data == prior.forward_store_data
+        *dependency == prior.dependency
             && *fetch_split == prior.fetch_split
             && *issue_overlap == prior.issue_overlap
             && *next_ex == prior.next_ex.map(|at| at + elapsed)
@@ -319,30 +316,26 @@ impl LoadPipeline {
 
     #[inline(always)]
     pub fn issue_instruction(&mut self, instruction: Instruction) -> u32 {
-        let uses = (instruction.0 >> (u32::from(self.forward_store_data) * 17)) as u32 & 0x1FFFF;
-        let hazard = !self.fetch_split
-            && self
-                .destination
-                .is_some_and(|register| uses & (1 << register) != 0);
-        let destination = (instruction.0 >> 34 & 31) as u8;
+        // The preceding load already selected the right use bit. A split
+        // fetch consumes that interlock even when the bit is set.
+        let hazard = (instruction.0 >> self.dependency) as u32 & u32::from(!self.fetch_split);
         self.fetch_split = false;
-        self.destination = (destination < 17).then_some(destination);
-        self.forward_store_data = instruction.0 & (1 << 39) != 0;
-        u32::from(hazard)
+        self.dependency = (instruction.0 >> 35 & 63) as u8;
+        hazard
     }
 
     pub fn issue(&mut self, opcode: u16) -> u32 {
         let load = load_destination(opcode);
-        let hazard = !self.fetch_split
-            && self.destination.is_some_and(|register| {
-                load != Some(register)
-                    && !matches!(opcode & 0xF00F, 0x000F | 0x400F)
-                    && ex_register_uses(opcode, self.forward_store_data) & (1 << register) != 0
-            });
+        let forward = self.dependency > 17;
+        let hazard = !self.fetch_split && self.dependency != 0 && {
+            let register = self.dependency - if forward { 18 } else { 1 };
+            load != Some(register)
+                && !matches!(opcode & 0xF00F, 0x000F | 0x400F)
+                && ex_register_uses(opcode, forward) & (1 << register) != 0
+        };
         self.fetch_split = false;
-        self.destination = load;
-        self.forward_store_data =
-            load.is_some() && !matches!(opcode & 0xF0FF, 0x000A | 0x001A | 0x4026);
+        let forward = !matches!(opcode & 0xF0FF, 0x000A | 0x001A | 0x4026);
+        self.dependency = load.map_or(0, |r| r + 1 + 17 * u8::from(forward));
         u32::from(hazard)
     }
 }
@@ -682,24 +675,22 @@ mod instruction_table_tests {
                     "{opcode:04X}/{t}"
                 );
             }
-            for previous in 0..=17 {
+            // Exercise the empty slot and both sets of 17 dependency bits.
+            for dependency in 0..=34 {
                 for split in [false, true] {
-                    for forward in [false, true] {
-                        let mut literal = LoadPipeline {
-                            destination: (previous < 17).then_some(previous),
-                            fetch_split: split,
-                            forward_store_data: forward,
-                            next_ex: Some(123),
-                            issue_overlap: 1,
-                        };
-                        let mut table = literal.clone();
-                        assert_eq!(
-                            table.issue_instruction(instruction),
-                            literal.issue(opcode),
-                            "{opcode:04X}/{previous}/{split}/{forward}"
-                        );
-                        assert_eq!(table, literal, "{opcode:04X}/{previous}/{split}/{forward}");
-                    }
+                    let mut literal = LoadPipeline {
+                        dependency,
+                        fetch_split: split,
+                        next_ex: Some(123),
+                        issue_overlap: 1,
+                    };
+                    let mut table = literal.clone();
+                    assert_eq!(
+                        table.issue_instruction(instruction),
+                        literal.issue(opcode),
+                        "{opcode:04X}/{dependency}/{split}"
+                    );
+                    assert_eq!(table, literal, "{opcode:04X}/{dependency}/{split}");
                 }
             }
         }

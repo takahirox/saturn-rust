@@ -7781,3 +7781,25 @@ were 19.5, 18.0 and 18.0 ms. This measures the transition in Chrome.
 The phone was disconnected before the change could be tested on it.
 The earlier word transfers to VDP2 and the BIOS logo still miss the
 pacing target.
+
+## SH-2 load dependencies at instruction issue
+
+Related to #288 and #17. In a playback Worker profile, the direct CPU
+loop accounted for about 68% of active time during the BIOS logo and
+62% during the opening movie. Both include fetch and operand accesses.
+The instruction table already held two register-use masks for EX. Only
+ordinary MOV loads can forward store data. STS from MACH or MACL and
+LDS.L to PR must select the other mask.
+
+The preceding instruction now supplies a single bit index into the two
+masks. Index zero always reads zero. A split fetch still consumes the
+interlock. The exhaustive table check covers all 65,536 opcodes, both
+fetch states and all 35 indices against the literal issue rules.
+
+For 20.48 million dependency checks on synthetic instruction words, the
+median of nine Chrome 159 trials fell from 22.7 to 11.3 ms. Across three
+paired 9,450-field runs, the median of the per-run means in standalone
+Wasm fell from 3.187 to 3.145 ms per field. Native time was essentially flat
+at 2.580 and 2.579 ms. At throttle 2.7 the logo still had 25, 14 and 20
+presentation gaps above 20 ms in three independent Chrome launches.
+This change does not adjust input sampling, audio or presentation timing.
