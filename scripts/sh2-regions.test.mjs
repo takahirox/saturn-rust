@@ -183,3 +183,76 @@ test("a full link table keeps warm code after a colliding address is declined", 
     machine.free();
   }
 });
+
+function callProgram(redirect) {
+  const image = new Uint8Array(512 * 1024);
+  const view = new DataView(image.buffer);
+  const put = (pc, words) => words.forEach((word, j) => view.setUint16(pc + j * 2, word));
+  view.setUint32(0, 0x200);
+  view.setUint32(4, 0x060ff000);
+  view.setUint32(0x280, 0xfffffe92);
+  view.setUint32(0x284, 0x304);
+  // Enable the cache and load a callee in the middle of a line into R2.
+  put(0x200, [0xd11f, 0xe001, 0x2100, 0xd21f, 0xe340, 0xe000, 0xe700, 0xe600]);
+  // Four JSR sites. TST and BF/S select an alternate callee every 256 calls.
+  for (let j = 0; j < 4; j++) {
+    put(0x210 + 16 * j, [0x7701, 0x420b, 0x7501, 0x7001, 0xc8ff, 0x8f01, 0x7401, 0x223a]);
+  }
+  put(0x250, [0xafde, 0x7901]);
+  // Both RTS instructions increment R8 in their slots. The second callee
+  // restores the usual target and counts its own executions in R10.
+  if (redirect) {
+    // MOV.L / LDS.L overwrite PR before RTS, even at a predicted call.
+    view.setUint32(0x3c8, 0x380);
+    view.setUint32(0x380, 0x216);
+    put(0x304, [0xdb30, 0x4b26, 0x7601, 0x000b, 0x7801]);
+  } else {
+    put(0x304, [0x7601, 0x7601, 0x7601, 0x000b, 0x7801]);
+  }
+  put(0x344, [0x223a, 0x7a01, 0x000b, 0x7801]);
+  return image;
+}
+
+async function checkCalls(redirect) {
+  const glue = readFileSync(new URL("../web/pkg/saturn_rust.js", import.meta.url), "utf8");
+  // Observe the actual installation of the predicted group without
+  // exposing its state or any target through the production API.
+  const source = glue + `
+    // Distinct module for each fixture, including its private worker.
+    // Redirect: ${redirect}
+    export function installed() {
+      return profile && !profile.awaiting && profile.last?.prediction === 0x304;
+    }
+  `;
+  const api = await import("data:text/javascript;base64," + Buffer.from(source).toString("base64"));
+  api.initSync({ module: readFileSync(new URL("../web/pkg/saturn_rust_bg.wasm", import.meta.url)) });
+  const control = new api.Emulator(),
+    candidate = new api.Emulator();
+  try {
+    for (const machine of [control, candidate]) {
+      machine.reset_bios(callProgram(redirect));
+      machine.set_fast_mode(true);
+      machine.region_interpret(machine === control);
+    }
+    let installed = null;
+    for (let field = 0; field < 230; field++) {
+      for (const machine of [control, candidate]) machine.advance_frame();
+      for (const key of ["registers", "special_registers", "instruction_count", "peripheral_clocks", "delay_target"]) {
+        assert.deepEqual(candidate[key](), control[key](), key);
+      }
+      assert.deepEqual(candidate.audio_samples(8192), control.audio_samples(8192));
+      if (installed === null && api.installed()) installed = candidate.registers()[10];
+      if (installed !== null && candidate.registers()[10] > installed + 1000) break;
+    }
+    assert.ok(installed !== null, "no second-tier installation");
+    assert.ok(candidate.registers()[10] > installed + 1000);
+    assert.ok(candidate.region_stats()[2] > 0);
+    assert.equal(control.region_stats()[2], 0);
+  } finally {
+    candidate.free();
+    control.free();
+  }
+}
+
+test("regrouped SH-2 calls check changing targets and delayed conditional exits", () => checkCalls(false));
+test("regrouped SH-2 returns check PR after the callee overwrites it", () => checkCalls(true));
