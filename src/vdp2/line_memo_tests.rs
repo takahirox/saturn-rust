@@ -150,3 +150,54 @@ fn four_bit_mosaic_uses_the_current_scroll_and_absolute_dot_after_a_line_split()
         }
     }
 }
+
+#[test]
+fn retained_rows_restore_pixels_and_gradation_history_only_for_full_live_lines() {
+    let sprites = Vdp1::default();
+    let mut restored_color = false;
+    for seed in 0..16 {
+        let (mut video, mut direct) = (scene(seed), scene(seed));
+        if seed % 2 == 0 {
+            for v in [&mut video, &mut direct] {
+                v.write16(VDP2 + 0xEC, 0xA000).unwrap(); // NBG0 gradation
+            }
+        }
+        let mut memo = RetainedRows::default();
+        memo.warm();
+        for pass in 0..5 {
+            for line in 0..8 {
+                let before = memo.hits;
+                for v in [&mut video, &mut direct] {
+                    v.begin_scanline(line);
+                    if pass == 3 {
+                        v.scan_to(&sprites, line, 157);
+                    }
+                }
+                if pass == 2 {
+                    // Expose an accidental reliance on the scan buffer still
+                    // containing last field's output.
+                    video.scanning[line * 1280..(line + 1) * 1280].fill(0x55);
+                }
+                video.scanline_retained(&sprites, line, &mut memo);
+                direct.scanline(&sprites, line);
+                assert_eq!(video.scan_error, None);
+                assert_eq!(video.scan_history, direct.scan_history);
+                if memo.hits != before && video.scan_history != [[0; 3]; 2] {
+                    restored_color = true;
+                }
+                assert_eq!(video.scan_x, direct.scan_x);
+                assert!(video.scanning == direct.scanning);
+                if pass == 3 {
+                    assert_eq!(memo.hits, before);
+                }
+            }
+        }
+        assert!(memo.hits >= 8);
+        video.set_clocked(true);
+        video.begin_scanline(1);
+        let before = memo.hits;
+        video.scanline_retained(&sprites, 1, &mut memo);
+        assert_eq!(before, memo.hits);
+    }
+    assert!(restored_color);
+}

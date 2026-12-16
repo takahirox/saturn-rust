@@ -57,6 +57,7 @@ pub enum Command {
 }
 
 pub struct Renderer {
+    rows: crate::vdp2::RetainedRows,
     raster: Raster,
     line_rendering: bool,
     video: Vdp2,
@@ -65,6 +66,7 @@ pub struct Renderer {
 impl Default for Renderer {
     fn default() -> Self {
         Self {
+            rows: Default::default(),
             raster: Raster::default(),
             line_rendering: false,
             video: Vdp2::clocked(),
@@ -158,13 +160,17 @@ impl Renderer {
                         Vec::new()
                     };
                     if self.raster.line < self.raster.display_lines() {
-                        self.video
-                            .scanline(&self.sprites, usize::from(self.raster.line));
+                        self.video.scanline_retained(
+                            &self.sprites,
+                            usize::from(self.raster.line),
+                            &mut self.rows,
+                        );
                     }
                     self.video.hblank = true;
                     self.patch(erase);
                 }
                 Some(RasterEvent::VBlankIn) => {
+                    self.rows.finish_field();
                     self.video.finish_field();
                     self.video.hblank = false;
                     self.video.vblank = true;
@@ -211,12 +217,16 @@ impl Renderer {
                 endpoint,
             } => self.advance(clocks, before, endpoint),
             Command::Vram { offset, bytes } => {
+                // A write must still flush already scanned dots, even if
+                // the bytes match. Only changed data invalidates later rows.
                 self.flush();
-                self.video.vram[offset..offset + bytes.len()].copy_from_slice(&bytes);
+                self.rows
+                    .update(&mut self.video.vram[offset..offset + bytes.len()], &bytes);
             }
             Command::Cram { offset, bytes } => {
                 self.flush();
-                self.video.cram[offset..offset + bytes.len()].copy_from_slice(&bytes);
+                self.rows
+                    .update(&mut self.video.cram[offset..offset + bytes.len()], &bytes);
             }
             Command::Register { address, value } => {
                 self.flush();
@@ -240,6 +250,7 @@ impl Renderer {
             Command::Clock(fast) => {
                 self.raster.select_clock(fast);
                 self.raster.configure(0);
+                self.rows.reset();
                 self.video = Vdp2::clocked();
                 self.video.set_clocked(!self.line_rendering);
                 self.video.pal = self.raster.pal;
@@ -247,6 +258,7 @@ impl Renderer {
             }
             Command::LineRendering(enabled) => {
                 self.flush();
+                self.rows.reset();
                 self.line_rendering = enabled;
                 self.video.set_clocked(!enabled);
             }
@@ -282,6 +294,7 @@ pub(super) struct Domain {
 impl Domain {
     pub(super) fn new(video: &Vdp2, raster: &Raster, sprites: &Vdp1) -> Option<Self> {
         let mut renderer = Renderer {
+            rows: Default::default(),
             raster: raster.clone(),
             line_rendering: false,
             video: video.renderer_seed()?,

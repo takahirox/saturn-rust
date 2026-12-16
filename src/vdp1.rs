@@ -488,6 +488,17 @@ impl Vdp1 {
             _ => (512, 256, 2),
         }
     }
+    /// For ordinary 16-bit, non-rotated scanout the complete front input
+    /// for one output line fits in a single 512-dot framebuffer row.
+    #[cfg(any(test, feature = "video-worker"))]
+    pub(crate) fn normal_display_row(&self, y: usize) -> Option<&[u8]> {
+        if self.tvmr & 7 != 0 || y >= 256 {
+            return None;
+        }
+        let offset = y * 1024;
+        Some(&self.buffers[self.draw ^ 1][offset..offset + 1024])
+    }
+
     pub fn display_pixel(&self, x: usize, y: usize) -> u16 {
         let (width, height, bytes) = self.geometry();
         if x >= width || y >= height {

@@ -19,6 +19,7 @@ struct LinearTile {
 }
 
 type Words = [Cell<Option<(usize, u16)>>; 2];
+pub(super) type HeldWords = [[Words; 3]; 5];
 
 #[derive(Clone, Copy)]
 struct PendingRequest {
@@ -35,7 +36,7 @@ struct PendingRequest {
 // borrow guard is needed for each word or dot.
 #[derive(Default)]
 pub(crate) struct DisplayFetch {
-    words: [[Words; 3]; 5],
+    pub(super) words: HeldWords,
     #[cfg(test)]
     pub trace: RefCell<Vec<DisplayRead>>,
     pub pixel: Cell<usize>,
@@ -228,8 +229,11 @@ impl Vdp2 {
     /// character lookup depends only on registers, VRAM and the retained
     /// pattern-name words, none of which change during one render call.
     pub(super) fn line_rendering_lookup(&self) -> bool {
+        self.beam_rendering && self.uses_live_memory()
+    }
+    pub(super) fn uses_live_memory(&self) -> bool {
         let fetch = &self.display_fetch;
-        self.beam_rendering && !self.clocked && !fetch.scheduled && !fetch.planning
+        !self.clocked && !fetch.scheduled && !fetch.planning
     }
     // Identify the source group before address wrapping or character-number
     // lookup. Repeated characters in later groups must issue fresh transfers;
@@ -983,6 +987,40 @@ mod tests {
     fn pixel(v: &Vdp2, x: usize, y: usize) -> [u8; 4] {
         let at = (y * 320 + x) * 4;
         v.scanning[at..at + 4].try_into().unwrap()
+    }
+
+    #[test]
+    fn retained_rows_preserve_fetched_words_across_same_line_width_change() {
+        let sprites = Vdp1::default();
+        let (mut direct, mut video) = (setup(1), setup(1));
+        let mut rows = crate::vdp2::RetainedRows::default();
+        rows.warm();
+        for v in [&mut direct, &mut video] {
+            v.write16(VDP2 + 0x78, 0).unwrap();
+            v.vram[0] = 1;
+        }
+        for _ in 0..4 {
+            direct.begin_scanline(0);
+            video.begin_scanline(0);
+            direct.scanline(&sprites, 0);
+            video.scanline_retained(&sprites, 0, &mut rows);
+        }
+        assert_eq!(rows.hits, 1);
+        let held = pixel(&direct, 0, 0);
+        assert!(held[0] > held[1]);
+        // A width change restarts scanout, but the display port still
+        // holds the old word until the next line starts.
+        rows.clear();
+        for v in [&mut direct, &mut video] {
+            v.vram[0] = 2;
+            v.write16(VDP2, 0x8001).unwrap();
+            v.scanline(&sprites, 0);
+            assert_eq!(pixel(v, 0, 0), held);
+            v.begin_scanline(0);
+            v.scanline(&sprites, 0);
+            assert_ne!(pixel(v, 0, 0), held);
+        }
+        assert!(direct.scanning == video.scanning);
     }
 
     fn blocked_tile() -> Vdp2 {

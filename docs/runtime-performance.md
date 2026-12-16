@@ -8182,3 +8182,135 @@ All three Wasm routes ran generated code. Another 26,805 full RGB hashes
 matched. In ten native fast and exact runs, Shining Force III and Code R
 reached gameplay. The selection comparison retained its 36 differences,
 the fade had no flashes and Chaos Seed retained the dark field at 9,392.
+
+## Reuse unchanged VDP2 scanlines in relaxed video replay
+
+Related to #288 and #17. At HBlank the video worker can reuse a complete
+progressive line if the renderer has yet to draw any of its dots. It
+compares the registers, TV region, line-start table latches and all
+1,024 bytes of the corresponding 16-bit VDP1 front row. A changed VRAM
+or CRAM byte invalidates every row. An identical write still flushes
+the beam. Before reuse is enabled, writes copy their data directly.
+
+The first observation records inputs. The next identical observation
+records the rendered pixels, horizontal gradation history and held
+display words. Further matches restore all three. A width change can
+restart scanout on the same line after a VRAM write. In a regression
+test, restoring only pixels and gradation history changed a held red
+dot to green. The next line sees the updated dot in both cases.
+
+Clock resets and line-rendering switches discard eligibility. Clocked
+reads, partial lines, size transitions, interlace, rotation screens and
+existing display-port words take the regular path. Each renderer holds
+at most 256 rows. It still consumes the journal in order. CPU and device
+clocks, audio settlement, input sampling, queue capacities and presentation
+deadlines are unchanged.
+
+Reusing the second appearance of a two-field animation made rendering
+cost alternate sharply. A third appearance avoids that pattern.
+Short startup intervals still led to uneven presentation in trials with
+a 64-field threshold. The renderer now enables reuse after 256 consecutive
+fields with display enabled and no partially scanned visible line. It
+disables reuse after 256 consecutive fields with a blank or partly
+scanned line. Enabling or disabling clears all valid bits. The threshold
+only controls when to try reuse. The checks on each line still apply.
+
+### Replay cost
+
+Compared with 4c6eac2, mean video replay time over fields 61–9,450
+fell from 2.296 to 1.092 ms in standalone Wasm and from 1.735 to
+0.812 ms on native, taking the median of three runs per build. Board
+time changed from 2.982 to 2.987 ms in Wasm and from 2.520 to 2.533 ms
+on native. The harness runs these stages serially. The browser runs
+them on separate workers.
+
+### Paced desktop trials
+
+Paced desktop Chrome 159 at 2.7×, with three independent launches
+per build and scene. Each entry shows the median for 4c6eac2 and
+the median with reuse. The video column is the fraction of time the
+video worker was busy. Maximum gaps are in milliseconds.
+
+| Scene | Video busy (%) | Fields/s | Gaps >20 ms | Gaps >33.0 ms | Max gap |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| BIOS logo | 21.5 → 20.6 | 59.842 → 59.831 | 7 → 9 | 0 → 0 | 22.0 → 22.4 |
+| Chunsoft | 20.3 → 20.4 | 59.807 → 59.858 | 1 → 0 | 0 → 0 | 20.4 → 19.7 |
+| Title | 31.0 → 11.9 | 59.851 → 59.815 | 0 → 0 | 0 → 0 | 19.1 → 18.1 |
+| Movie | 32.9 → 11.7 | 59.860 → 59.783 | 0 → 0 | 0 → 0 | 19.1 → 18.8 |
+| Selection | 28.4 → 18.5 | 59.815 → 59.815 | 0 → 1 | 0 → 0 | 19.7 → 23.0 |
+| Story | 32.8 → 9.8 | 59.815 → 59.814 | 0 → 0 | 0 → 0 | 19.2 → 17.9 |
+| Chaos Seed | 51.4 → 12.9 | 59.815 → 59.813 | 1 → 1 | 0 → 0 | 23.1 → 23.2 |
+
+Both builds passed 18 of 21 scored launches. The logo missed the
+20 ms limit in every run. There were 33 → 34 gaps over 20 ms in all,
+none over 33.0 ms and worst gaps of 29.2 → 27.1 ms. Worklet stretch
+held at 1.00 in every scored window. At 3.5× the logo still missed
+the target, with median counts of 15 → 16 gaps over 20 ms. Across
+all 18 launches of this title at 2.7×, including the warmup portions,
+the logo had 201 → 180 gaps over 20 ms and none over 33.0 ms.
+
+In three continuous runs of 9,450 fields the median counts were
+64 → 59 over 20 ms and 13 → 16 over 33.0 ms. All of the latter
+occurred during startup. Across all 15 launches reaching field 1,860,
+the first 1,860 fields had 200 → 198 gaps over 33.0 ms in total, with
+a median of 13 each. Mean software time from input sampling to
+presentation measured 30.626 → 30.648 ms by the median continuous
+run, with the same 35.1 ms 95th percentile.
+
+These measurements use one complete rerun. A previous set was stopped
+when host load rose mid-run. The unchanged control dropped to 34.1
+fields/s in the logo. No results from the interrupted set are pooled
+with the new set.
+
+### Compatibility
+
+Native and JIT-enabled Wasm each matched 27,500 reference fields by
+SH-2 instruction counts, sampled picture signatures and PCM hashes.
+All three Wasm routes executed generated code. Another 26,805 RGB
+hashes matched. Ten native fast and exact runs confirmed gameplay in
+Shining Force III and Code R, the same 36 selection differences, no
+fade flashes and one inherited dark field at 9,392 in Chaos Seed.
+
+### Instrumented Pixel 7a trials
+
+Six pairs used the same Chrome player on one USB-connected Pixel 7a.
+Temporary workers ran the release Wasm and compiler factory with timing
+hooks. Each launch used the same inputs and display, with the AudioWorklet
+running at zero output volume and save writes disabled. The order varied.
+Five sets also included a third build from before #336. The sixth set
+completed both builds below before the unrelated control was interrupted.
+
+Each entry shows the median for 4c6eac2 and the median with reuse. Counts
+use strict gap thresholds and can have half units with six runs. The
+continuous sample covers fields 61–9,630. These trials did not cover
+Chaos Seed on the phone.
+
+| Scene | Fields/s | Gaps >20 ms | Gaps >33.0 ms |
+| --- | ---: | ---: | ---: |
+| BIOS logo | 39.70 → 38.91 | 220 → 219 | 28 → 30 |
+| Chunsoft | 34.32 → 34.01 | 255 → 255 | 144.5 → 140 |
+| Title | 31.09 → 34.44 | 522 → 470 | 287 → 221 |
+| Movie | 33.57 → 40.34 | 509 → 387 | 194.5 → 44 |
+| Selection | 38.83 → 43.97 | 432 → 341.5 | 60.5 → 54.5 |
+| Story | 37.18 → 48.99 | 1,081.5 → 368.5 | 181 → 135.5 |
+| Picture transition | 22.62 → 25.68 | 33 → 33 | 33 → 29.5 |
+| Continuous | 37.70 → 43.96 | 7,576 → 4,704.5 | 1,733.5 → 1,113.5 |
+
+Every pair improved continuous throughput, by 3.53 to 7.00 fields/s.
+The median maximum gap was 111.3 → 109.6 ms. Rates varied considerably
+even with a normal thermal status at the start. Neither build sustained
+60 fps and both reached a minimum stretch rate of 0.25.
+
+Startup remains a concern. Over fields 61–1,860 the median rate changed
+from 40.94 to 40.71 fields/s. Median audio underflow counts over the
+whole run rose from 8,768 to 9,408 samples. Three pairs improved and
+three worsened. The median of the paired changes was −384 samples.
+All six runs with reuse reported zero additional underflow after field
+1,860. Neither build reported audio drops. These results leave startup
+audio quality unresolved.
+
+In a separate instrumented native run with matching instruction counts,
+reuse became eligible at field 2,740. The first hit was at field 2,743
+and there were 1,254,873 hits through field 9,450. The startup samples
+precede that first hit. This does not exclude costs from checking
+eligibility or differences in compilation before reuse starts.
