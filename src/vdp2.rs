@@ -11,6 +11,10 @@ mod fetch;
 mod line_memo_tests;
 #[cfg(test)]
 mod mosaic_tests;
+#[cfg(any(test, feature = "video-worker"))]
+mod retained;
+#[cfg(any(test, feature = "video-worker"))]
+pub(crate) use retained::RetainedRows;
 mod rotation;
 #[cfg(test)]
 mod rotation_fetch_tests;

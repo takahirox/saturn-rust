@@ -903,3 +903,74 @@ fn deferred_front_changes_reach_the_renderer_at_every_raster_event_and_bus_write
         "{deferred} {events} {writes}"
     );
 }
+
+#[test]
+fn retained_rows_recheck_latches_registers_and_both_video_memories() {
+    fn scan(renderer: &mut Renderer, hit: bool) {
+        let before = renderer.rows.hits;
+        renderer.video.begin_scanline(1);
+        renderer
+            .video
+            .scanline_retained(&renderer.sprites, 1, &mut renderer.rows);
+        assert_eq!(renderer.rows.hits, before + usize::from(hit));
+    }
+    let mut r = Renderer::default();
+    r.apply(Command::LineRendering(true)).unwrap();
+    r.rows.warm();
+    r.apply(Command::Register {
+        address: VDP2,
+        value: 0x8000,
+    })
+    .unwrap();
+    scan(&mut r, false);
+    scan(&mut r, false);
+    scan(&mut r, true);
+    // Equal bytes preserve the snapshot. A later write outside the
+    // currently visible data still invalidates every retained row.
+    for (vram, offset) in [(true, 0x70000), (false, 0x40)] {
+        for v in [0, 0x7f, 0x7f] {
+            let hit = if vram {
+                r.video.vram[offset] == v
+            } else {
+                r.video.cram[offset] == v
+            };
+            let bytes = vec![v];
+            r.apply(if vram {
+                Command::Vram { offset, bytes }
+            } else {
+                Command::Cram { offset, bytes }
+            })
+            .unwrap();
+            scan(&mut r, hit);
+            if !hit {
+                scan(&mut r, false);
+            }
+        }
+    }
+    r.apply(Command::Register {
+        address: VDP2 + 0xf8,
+        value: 1,
+    })
+    .unwrap();
+    scan(&mut r, false);
+    r.sprites.patch_display_surface(1024, &[1, 2]);
+    scan(&mut r, false);
+    scan(&mut r, false);
+    r.sprites.patch_display_surface(2048, &[3, 4]);
+    scan(&mut r, true);
+    r.apply(Command::FrontMode(1)).unwrap();
+    scan(&mut r, false);
+    r.apply(Command::FrontMode(0)).unwrap();
+    scan(&mut r, true);
+    r.apply(Command::Pal(true)).unwrap();
+    scan(&mut r, false);
+    r.apply(Command::LineRendering(false)).unwrap();
+    scan(&mut r, false);
+    r.apply(Command::LineRendering(true)).unwrap();
+    r.rows.warm();
+    scan(&mut r, false);
+    scan(&mut r, false);
+    scan(&mut r, true);
+    r.apply(Command::Clock(true)).unwrap();
+    scan(&mut r, false);
+}
