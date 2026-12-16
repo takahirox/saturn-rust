@@ -8080,3 +8080,105 @@ The 26,805 additional Wasm RGB hashes and ten native compatibility
 runs matched their controls. Per-clock tests on both processors compare
 burst and cycle-steal transfers, including bus monitoring, interrupts,
 controller disable and source changes between read and write.
+
+## Regroup hot SH-2 calls in the Wasm recompiler
+
+Related to #288 and #17. A hot call can leave the current module
+even when the next line is already compiled. This tier groups up to
+14 frequently entered instruction lines in a new module. Returns and
+indirect branches can reach another member by a direct branch after
+checking the actual destination. The receiving code still checks the
+cache tag and all instruction bytes.
+
+Sampling starts after 61,440 entries. The dispatcher records 4,096
+entries per 65,536 calls, with a minimum of 48 hits per line. The
+worker accepts one regrouping job at a time. A mutable Wasm global
+holds a guest JSR address as a hint. A constant-space vote picks one
+candidate. The hint cannot select a host function or address guest RAM.
+The generator may start an additional trace partway through a line at
+that predicted callee.
+
+Before issuing a predicted JSR or RTS, the trace checks the live
+register or PR. A mismatch exits before committing any effect of
+the instruction, including cache replacement state. A taken delayed
+conditional exits at the slot with its target and interrupt inhibition
+preserved. Existing deadlines and single-instruction exits still apply.
+
+The compiler checks the copied instructions against its current lines.
+The dispatcher checks them again before replacing existing link slots.
+The same set of addresses does not trigger another compilation on its
+own. If a line is later replaced or the most frequent callee changes,
+this can miss an optimization until the set changes. It avoids repeated
+rebuilds when inlined calls stop contributing samples.
+
+Two original fixtures exercise four call sites, a changing callee,
+delayed conditional exits and a callee that writes PR before RTS.
+Both compare registers, instruction counts, pending branches, clocks
+and PCM with the interpreter after each field. Locally removing the
+JSR guard caused both fixtures to diverge. Removing only the RTS
+guard caused the PR overwrite case to diverge.
+
+The release Wasm binary is byte-identical to 60d9730. The change is
+in the JavaScript generator and the Wasm it emits at run time. Native
+playback stays on the same execution path. No changes were made to
+field deadlines, input sampling, buffering or audio.
+
+Three independent launches per build measured standalone board time
+against 60d9730. Values are medians of per-run means in ms per field.
+The largest measured gain was in the movie.
+Native differences indicate run-to-run variation.
+
+| Window | Native | Wasm |
+| --- | ---: | ---: |
+| Logo | 3.374 → 3.395 | 4.086 → 4.055 |
+| Title | 3.148 → 3.167 | 3.559 → 3.443 |
+| Movie | 3.111 → 3.134 | 3.303 → 3.088 |
+| Picture transition, fields 9,237–9,269 | 4.867 → 4.846 | 5.805 → 5.773 |
+| Fields 61–9,450 | 2.442 → 2.452 | 2.927 → 2.881 |
+
+Over fields 3,001–4,500, Wasm board time fell from 3.782 to 3.438 ms.
+The three runs measured 3.782, 3.848 and 3.750 ms before and 3.420,
+3.511 and 3.438 ms after. In the differential run, the JIT executed
+about 99,800 instructions per field in the title and 151,100 in the
+movie across both compilation tiers. It did not execute during the
+logo or the picture transition.
+
+Paced Chrome 159 at 2.7×, three independent launches per build per
+scene. Values are medians for 60d9730 and the new generator. The gap
+thresholds in the last two columns are in milliseconds.
+
+| Scene | Board ms | Fields/s | Gaps >20 | Gaps >33.0 |
+| --- | ---: | ---: | ---: | ---: |
+| BIOS logo | 11.218 → 11.300 | 59.833 → 59.842 | 6 → 11 | 0 → 0 |
+| Chunsoft | 12.191 → 12.108 | 59.804 → 59.862 | 0 → 0 | 0 → 0 |
+| Title | 9.647 → 9.426 | 59.815 → 59.883 | 0 → 0 | 0 → 0 |
+| Movie | 9.264 → 8.851 | 59.823 → 59.858 | 0 → 0 | 0 → 0 |
+| Selection | 7.766 → 7.729 | 59.815 → 59.815 | 0 → 0 | 0 → 0 |
+| Story | 8.189 → 8.176 | 59.832 → 59.814 | 0 → 0 | 0 → 0 |
+| Chaos Seed | 7.760 → 7.740 | 59.815 → 59.815 | 1 → 1 | 0 → 0 |
+
+Both builds passed 18 of 21 launches. Total gaps over 20 ms rose from
+27 to 30. The largest gap rose from 23.6 to 24.9 ms. Worklet stretch
+stayed at 1.00 in every scored window. The logo missed the gap limit
+on every launch. Across all 18 Machi launches per build, including
+warmups, the logo had a median of eight gaps over 20 ms on both builds,
+145 and 155 total and none over 33.0 ms. At 3.5× the three dedicated
+logo trials measured 59.658 and 59.731 fields/s with median gap counts
+of 11 and 10. Six more paired logo launches at 2.7× brought the
+dedicated sample to nine per build. The median gap counts over 20 ms
+were 9 and 10, with 79 and 83 total. None exceeded 33.0 ms.
+
+Over three continuous 9,450-field runs per build, median board time
+fell from 8.474 to 8.375 ms, gaps above 20 ms from 77 to 55 and gaps
+above 33.0 ms from 14 to 12. The median maximum gap fell from 49.7
+to 45.2 ms. Mean software time from input sampling to presentation
+measured 30.652 and 30.646 ms by the median run. The picture transition
+still required 15.152 and 15.245 ms of board time per field. The final
+build has no physical phone measurement. Stable 60 fps remains open.
+
+Native and JIT-enabled Wasm each matched all 27,500 reference fields
+by SH-2 instruction counts, sampled image signatures and PCM hashes.
+All three Wasm routes ran generated code. Another 26,805 full RGB hashes
+matched. In ten native fast and exact runs, Shining Force III and Code R
+reached gameplay. The selection comparison retained its 36 differences,
+the fade had no flashes and Chaos Seed retained the dark field at 9,392.

@@ -330,6 +330,8 @@ function step(pc, packed, lower, upper, word2, touch) {
     }
     check.push(...V(23, cond ? choose(cond, jump, i(1)) : jump));
     if (!cond) check.push(...stop(M(G(23), 1)));
+    // Remember the most recent JSR address for the next sample.
+    if ((w & 0xf0ff) === 0x400b) run.push(...G(23), 36, 0); // global.set 0
   } else if (kind === 2 || kind === 3 || kind === 6) {
     const [addr, width, d, post, pre] = address(w, pc, kind);
     if (width > 4) return [15];
@@ -845,11 +847,12 @@ function kernel(base, ops, touch) {
 // Form a hot path from each code line, following statically known branches.
 // A checkpoint describes the next architectural boundary. Only publish it
 // for a side exit, callbacks needing an issue time, or a transfer to the dispatcher.
-function plan(start) {
+function plan(start, hot) {
   const ops = [],
     seen = new Set();
   let pc = start,
-    pending = null;
+    pending = null,
+    resume = null;
   while (!seen.has(pc)) {
     const base = pc & -16,
       line = compiledLines.get(base);
@@ -888,6 +891,24 @@ function plan(start) {
       if (w >>> 12 === 10 || w >>> 12 === 11) {
         pending = pc + 4 + ((w << 20) >> 20) * 2;
         d.delay = pending;
+        if (hot && w >>> 12 === 11) resume = pc + 4;
+      } else if (hot && [141, 143].includes(w >>> 8)) {
+        // Follow a not-taken BT/S or BF/S. A taken branch exits at
+        // the slot with the target saved and interrupts inhibited.
+        d.delayedCondition = true;
+        d.cond = eq(M(W(2), 1), i(w & 512 ? 0 : 1));
+        d.target = pc + 4 + ((w << 24) >> 24) * 2;
+        d.predict = false;
+      } else if (hot?.prediction && (w & 0xf0ff) === 0x400b && compiledLines.has(hot.prediction & -16)) {
+        d.external = R((w >> 8) & 15);
+        d.delay = pending = hot.prediction;
+        resume = pc + 4;
+      } else if (w === 11 && resume !== null) {
+        // Predict one local return only. Nested calls and writes to PR
+        // can always fall back to a checked single step.
+        d.external = W(3);
+        d.delay = pending = resume;
+        resume = null;
       } else if ([137, 139].includes(w >>> 8)) {
         d.cond = eq(M(W(2), 1), i(w & 512 ? 0 : 1));
         d.target = pc + 4 + ((w << 24) >> 24) * 2;
@@ -907,8 +928,8 @@ function plan(start) {
   }
   return ops;
 }
-function regionCode(start, initialTouch) {
-  const trace = plan(start);
+function regionCode(start, initialTouch, hot) {
+  const trace = plan(start, hot);
   if (trace.length < 5) return [];
   const [stride, tags, data] = parts;
   const code = [2, 64, ...ne(W(1), i(start)), 13, 0, ...slot, 13, 0, ...W(16), 13, 0];
@@ -927,7 +948,7 @@ function regionCode(start, initialTouch) {
     ...P(1, next),
     ...P(16, retained),
     ...P(12, i(d.mask)),
-    ...P(7, i(d.delay ?? 1)),
+    ...P(7, d.delayedCondition ? pcLocal : i(d.delay ?? 1)),
     ...P(15, bo(A(issue, i(extra)), or, lo(W(13), 10))),
     ...(d.mem ? [] : P(13, i(0))),
   ];
@@ -961,8 +982,10 @@ function regionCode(start, initialTouch) {
           not(uses === forward ? M(W(12), uses) : choose(hi(W(12), 31), M(W(12), forward), M(W(12), uses))),
         );
     const states = st === other ? i(st) : choose(M(W(2), 1), i(other), i(st));
-    let flags = d.delay === undefined ? 0 : 512,
+    let flags = d.delayedCondition ? 768 : d.delay === undefined ? 0 : 512,
       alias = null;
+    // Check the live target before any instruction effects, even LRU.
+    if (d.external) append(exit(ne(d.external, i(d.delay))));
     const retain = d.slot !== null || d.delay !== undefined ? i(0) : i(d.keep);
     const next = d.slot ?? pc + 2;
     if (d.mem) {
@@ -978,8 +1001,9 @@ function regionCode(start, initialTouch) {
     append(V(8, hazard), V(7, A(states, G(8))));
     if (k === 1) append(scalar(w));
     if (k === 4) {
-      if (w >>> 12 === 11) append(P(3, i(pc + 4)));
-      if (d.cond) append(V(23, choose(d.cond, i(d.target), i(next))), If(d.cond, P(17, i(1))));
+      if (w >>> 12 === 11 || (w & 0xf0ff) === 0x400b) append(P(3, i(pc + 4)));
+      if (d.cond)
+        append(V(23, choose(d.cond, i(d.target), i(d.delayedCondition ? 1 : next))), If(d.cond, P(17, i(1))));
       else append(P(17, i(1)));
     }
     if (d.mul) {
@@ -1017,7 +1041,7 @@ function regionCode(start, initialTouch) {
       }
       touched = false;
     }
-    const nxt = d.cond ? pcLocal : i(next);
+    const nxt = d.cond && !d.delayedCondition ? pcLocal : i(next);
     append(
       P(27, W(8)),
       inc(10),
@@ -1025,7 +1049,7 @@ function regionCode(start, initialTouch) {
       checkpoint(d, nxt, d.cond ? choose(d.cond, i(0), retain) : retain, flags),
     );
     if (d.slot !== null && next < pc && pc - next <= 64) append(idle);
-    if (d.cond && d.target < pc && pc - d.target <= 64) append(If(d.cond, idle));
+    if (!d.delayedCondition && d.cond && d.target < pc && pc - d.target <= 64) append(If(d.cond, idle));
     const realDelay = d.mem
       ? [...G(31), 4, I, ...(d.slot === null ? W(25) : call(1, issue)), 5, ...issue, 11]
       : issue;
@@ -1038,7 +1062,7 @@ function regionCode(start, initialTouch) {
   return code;
 }
 
-function makeLine(base, ops, layout, labels) {
+function makeLine(base, ops, layout, labels, hot) {
   const [stride, tags, data] = layout;
   parts = layout;
   const setID = (base >>> 4) & 63,
@@ -1060,9 +1084,13 @@ function makeLine(base, ops, layout, labels) {
   const diff = (j) => bo(L32(G(12), data + 4 * j), xor, i(view.getInt32(4 * j, true)));
   code.push(...If(bo(bo(diff(0), or, diff(1)), or, bo(diff(2), or, diff(3))), [...P(26, i(1)), 15]));
   code.push(...kernel(base, ops, touch));
-  const region = regionCode(base, touch);
   code.push(2, 64);
-  if (region.length) code.push(...V(113, W(10)), ...region, ...ne(W(10), G(113)), 13, 0);
+  const callee = hot?.prediction;
+  const entries = callee && (callee & -16) === base && callee !== base ? [callee, base] : [base];
+  for (const pc of entries) {
+    const region = regionCode(pc, touch, hot);
+    if (region.length) code.push(...V(113, W(10)), ...region, ...ne(W(10), G(113)), 13, 0);
+  }
 
   for (let j = 0; j < 9; j++) code.push(2, 64);
   code.push(...hi(M(W(1), 14), 1), 14, 8, 0, 1, 2, 3, 4, 5, 6, 7, 8);
@@ -1077,6 +1105,10 @@ function makeLine(base, ops, layout, labels) {
     if ([137, 139, 141, 143].includes(w >>> 8))
       successors.add((base + 2 * k + 4 + ((w << 24) >> 24) * 2) & -16);
     if ([10, 11].includes(w >>> 12)) successors.add((base + 2 * k + 4 + ((w << 20) >> 20) * 2) & -16);
+  }
+  // A return or indirect call can reach any member of this small group.
+  if (hot) {
+    for (const addr of labels.keys()) successors.add(addr);
   }
   // Direct branches remain guarded by the target's own code and cache tests.
   const block = labels.get(base);
@@ -1095,15 +1127,17 @@ let batch = 0;
 // it are direct. Others read a checked (base, slot) pair and tail-call
 // the private link table. The code has i32 locals 0..79, one i64
 // accumulator at 80, and scratch registers 81..116.
-function build(rows, layout) {
-  for (const [addr, data] of rows) compiledLines.set(addr, data);
+function build(rows, layout, hot) {
+  if (!hot) {
+    for (const [addr, data] of rows) compiledLines.set(addr, data);
+  }
   batch = rows.length;
   rows.sort((a, b) => a[0] - b[0]);
   const labels = new Map(rows.map(([x], n) => [x, n]));
   const code = [3, 78, I, 1, Q, 36, I, ...V(5, G(1)), ...V(1, W(0)), ...load(loc), 2, 64, 2, 64, 3, 64];
   for (let j = 0; j < batch; j++) code.push(2, 64);
   code.push(...G(5), 14, batch, ...rows.map((_, j) => j), batch + 1);
-  for (const [base, words] of rows) code.push(11, ...makeLine(base, words, layout, labels));
+  for (const [base, words] of rows) code.push(11, ...makeLine(base, words, layout, labels, hot));
   code.push(
     11,
     11,
@@ -1129,7 +1163,14 @@ function build(rows, layout) {
     ...sec(1, [4, 96, 1, I, 0, 96, 5, I, I, I, I, I, 1, I, 96, 2, I, I, 1, I, 96, 2, I, I, 0]),
     ...sec(
       2,
-      [4, 1, 97, 1, 109, 2, 0, 0, 1, 97, 1, 116, 1, 112, 0, 0, 1, 97, 1, 114, 0, 1, 1, 97, 1, 104, 0, 2],
+      [
+        5,
+        1, 97, 1, 109, 2, 0, 0, // memory
+        1, 97, 1, 116, 1, 112, 0, 0, // links
+        1, 97, 1, 114, 0, 1, // access
+        1, 97, 1, 104, 0, 2, // inspect
+        1, 97, 1, 99, 3, I, 1, // mutable call target hint
+      ],
     ),
     ...sec(3, [batch + 1, 3, ...rows.map(() => 0)]),
     ...sec(7, [batch, ...rows.flatMap((_, k) => [1, 65 + k, 0, ...U(3 + k)])]),
@@ -1139,6 +1180,14 @@ function build(rows, layout) {
   return new WebAssembly.Module(binary);
 }
 function deliver(job, send) {
+  if (job.hot) {
+    // A newer version may have reached this worker while the old one
+    // was still installed. Never roll back the compiler's line map.
+    const stale = job.rows.some(([pc, ops]) => !compiledLines.get(pc)?.every((v, j) => v === ops[j]));
+    if (stale) send({ hot: true, rows: [] });
+    else send({ hot: true, rows: job.rows, module: build(job.rows, job.layout, job) });
+    return;
+  }
   // Recompile preceding leaders when the missing continuation arrives.
   const previous = new Map();
   for (const [addr] of job.rows)
@@ -1164,8 +1213,51 @@ function deliver(job, send) {
 const linkLimit = 4096; // slot zero is the interpreter exit
 let links = null,
   targets = [];
+// Recompile a bounded set of frequently linked lines together. Sample
+// one in sixteen windows. Sparse addresses never reach the second tier.
+let profile, callTarget;
+function regroup(p) {
+  const hot = Array.from(done)
+    .filter(([pc, x]) => p.hits[x.id] >= 48 && !busy.has(pc))
+    .sort((a, b) => p.hits[b[1].id] - p.hits[a[1].id])
+    .slice(0, 14);
+  p.hits.fill(0);
+  const prediction = p.votes > 32 && done.has(p.likely & -16) ? p.likely : 0;
+  p.votes = 0;
+  if (hot.length < 2 || p.awaiting) return;
+  const rows = hot.map(([pc, x]) => [pc, x.ops]).sort((a, b) => a[0] - b[0]);
+  const key = rows.map(([pc]) => pc).join(",");
+  // A successful inlined call stops writing most of the hints. Do not
+  // rebuild a stable group just because a later sample saw fewer calls.
+  if (p.last?.key === key) return;
+  p.last = { key, prediction };
+  p.awaiting = true;
+  compiler.postMessage({ hot: true, rows, layout: p.layout, prediction });
+}
 function runRegion(id, ptr) {
-  if (!failed) targets[id]?.(ptr);
+  if (failed) return;
+  targets[id]?.(ptr);
+  if (!profile) return;
+  try {
+    const phase = profile.calls++ & 65535;
+    if (phase < 4096) {
+      profile.hits[id]++;
+      // No references to the CPU or linear memory escape a call. The
+      // private global is only a hint, never a host dispatch address.
+      const pc = callTarget.value >>> 0;
+      callTarget.value = 0;
+      // Majority vote with constant storage. Even a stale or minority
+      // candidate must pass the same register and instruction checks.
+      if (pc) {
+        if (!profile.votes) profile.likely = pc;
+        profile.votes += profile.likely === pc ? 1 : -1;
+      }
+      if (phase === 4095) regroup(profile);
+    }
+    if (profile.awaiting && (phase & 127) === 0) receive?.();
+  } catch {
+    disable();
+  }
 }
 let pending = new Map(),
   done = new Map(),
@@ -1179,6 +1271,14 @@ function install(message, api) {
   const { mem, table, access, inspect } = api,
     { module, rows } = message;
   if (table !== owner) return;
+  if (message.hot) {
+    profile.awaiting = false;
+    const stale = ([pc, ops]) => busy.has(pc) || !done.get(pc)?.ops.every((v, j) => v === ops[j]);
+    if (!rows.length || rows.some(stale)) {
+      profile.last = null;
+      return;
+    }
+  }
   const n = rows.length;
   const missing = rows.filter(([k]) => !done.has(k)).length;
   if (links.length + missing > linkLimit) {
@@ -1186,7 +1286,7 @@ function install(message, api) {
     return;
   }
   const f = new WebAssembly.Instance(module, {
-    a: { m: mem, t: links, r: table.get(access), h: table.get(inspect) },
+    a: { m: mem, c: callTarget, t: links, r: table.get(access), h: table.get(inspect) },
   }).exports;
   let next = missing ? links.grow(missing) : 0;
   for (let j = 0; j < n; j++) {
@@ -1206,6 +1306,8 @@ function disable() {
   busy.clear();
   done.clear();
   targets = [];
+  profile = null;
+  callTarget = null;
   links = null;
 }
 function attach(api) {
@@ -1255,6 +1357,18 @@ function compileRegion(mem, table, base, ops, layout, access, inspect) {
     age = 0;
     targets = [];
     try {
+      callTarget = new WebAssembly.Global({ value: "i32", mutable: true }, 0);
+      profile = {
+        layout: layout.slice(),
+        hits: new Uint16Array(linkLimit),
+        // Start outside the sampling window. A short burst can pay
+        // for single lines but rarely amortizes a second compilation.
+        calls: 4096,
+        last: null,
+        awaiting: false,
+        votes: 0,
+        likely: 0,
+      };
       links = new WebAssembly.Table({ initial: 1, maximum: linkLimit, element: "anyfunc" });
       attach({ mem, table, access, inspect });
     } catch {
@@ -1322,7 +1436,7 @@ function rewrite(code) {
     } else if (op === 19 || (op >= 40 && op <= 62)) {
       advance();
       advance();
-    } else if ([12, 13, 16, 32, 33, 34, 65, 66].includes(op)) advance();
+    } else if ([12, 13, 16, 32, 33, 34, 36, 65, 66].includes(op)) advance();
     else if (op !== 5 && op !== 26 && op !== 27 && op < 69) throw Error("unexpected encoding " + op);
   }
   if (depth !== -1) throw Error("nesting " + depth);
