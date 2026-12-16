@@ -2295,7 +2295,7 @@ impl Bus {
             // clears the yield before draining the last halfword.
             self.transactions.dmac_yield = false;
         } else {
-            self.request_dmac_block_write(p, dst + 4 * writes as u32, values[writes]);
+            self.request_dmac_write::<4>(p, dst + 4 * writes as u32, values[writes]);
         }
         #[cfg(test)]
         {
@@ -3072,6 +3072,79 @@ impl Bus {
         }
         Ok(())
     }
+
+    /// In relaxed playback a complete Work RAM word can request its
+    /// buffered VDP2 write without replaying the DMAC adapter. The physical
+    /// read has already reached external observers. Retain the sampled
+    /// value even if the source changes before write acceptance.
+    fn complete_dmac_word_read(&mut self, processor: Processor, t: Transfer) -> Option<()> {
+        #[cfg(test)]
+        if !self.dmac_word_read {
+            return None;
+        }
+        let i = processor as usize;
+        if !self.fast_running
+            || t.width != 2
+            || !t.first
+            || !t.last
+            || t.write.is_some()
+            || t.locked
+            || t.bridge_read
+            || t.bridge_write.is_some()
+            || t.address >= 0x4000_0000
+            || t.unit_end != t.address + 2
+            || self.inline.is_some()
+            || self.transactions.lock == Some(processor)
+            || (i == 1 && !self.slave_enabled)
+            || self.onchip[i].reset_active()
+            || self.onchip[i].dma_stopped()
+            || !self.dmac_pending_write_runtime()
+            || self.transactions.dmac_write_wait[i].is_some()
+        {
+            return None;
+        }
+        let chip = &self.onchip[i];
+        let (source, destination) = chip.dma.pending_write_key()?.word_transfer()?;
+        let physical = Self::physical(source);
+        if source != t.address
+            || destination >= 0x4000_0000
+            || !(VRAM..VRAM + 0x80000).contains(&Self::physical(destination))
+            || Self::wram_port::<2>(physical).is_none()
+            || chip.external_bus_width(physical) < 2
+            || chip.external_little_endian(physical)
+        {
+            return None;
+        }
+        let journal = self.transactions.journals[i + 2].get_mut();
+        let read = Operation::Read(source, 2, false, false);
+        if journal.current_operation != Some(read)
+            || journal.cursor != 0
+            || !journal.operations.is_empty()
+            || journal.beat_cursor != 0
+            || journal.write_accepted
+            || journal.synchronous_stack
+            || journal.pending_write.is_some()
+        {
+            return None;
+        }
+        let &[(beat, Ok(value))] = journal.beats.as_slice() else {
+            return None;
+        };
+        if beat != t {
+            return None;
+        }
+        // As in CpuBus::read16, publish the logical operand once. The
+        // ordinary write path still owns byte order, acceptance and drain.
+        chip.observe_access(source, 2, value, false, false, false);
+        journal.retain_operation(read, Ok(value));
+        self.request_dmac_write::<2>(processor, destination, value);
+        #[cfg(test)]
+        {
+            self.dmac_direct_word_reads += 1;
+        }
+        Some(())
+    }
+
     fn queue_dmac_read_tail(&mut self, processor: Processor, high: Transfer) -> bool {
         let i = processor as usize;
         if high.width != 2
@@ -3232,7 +3305,7 @@ impl Bus {
         chip.observe_access(address, 4, value, false, false, false);
         journal.retain_operation(op, Ok(value));
         if let Some((destination, value)) = first_write {
-            self.request_dmac_block_write(processor, destination, value);
+            self.request_dmac_write::<4>(processor, destination, value);
             #[cfg(test)]
             {
                 self.dmac_terminal_reads += 1;
@@ -3280,7 +3353,10 @@ impl Bus {
             return None;
         }
         if width == 2 {
-            let source = proof.unit.word_write_source(address)?;
+            let (source, destination) = proof.unit.word_transfer()?;
+            if destination != address {
+                return None;
+            }
             // The retained value came from the physical read. The real
             // buffer has accepted the VDP2 write and still owns its drain.
             if journal.operations.as_slice()
@@ -3358,7 +3434,7 @@ impl Bus {
         // logical word from the real reads retained in this DMA unit.
         journal.write_accepted = false;
         journal.retain_operation(proof.operation, Ok(0));
-        self.request_dmac_block_write(processor, destination, value);
+        self.request_dmac_write::<4>(processor, destination, value);
         #[cfg(test)]
         {
             self.dmac_block_write_words += 1;
@@ -3382,10 +3458,15 @@ impl Bus {
         self.transactions.dmac_write_wait[i] = None;
     }
 
-    fn request_dmac_block_write(&mut self, processor: Processor, destination: u32, value: u32) {
+    fn request_dmac_write<const WIDTH: usize>(
+        &mut self,
+        processor: Processor,
+        destination: u32,
+        value: u32,
+    ) {
         let i = processor as usize;
         let journal = self.transactions.journals[i + 2].get_mut();
-        journal.current_operation = Some(Operation::Write(destination, 4, value));
+        journal.current_operation = Some(Operation::Write(destination, WIDTH, value));
         journal.beat_cursor = 0;
         let mut memory = CpuBus {
             bus: self,
@@ -3393,7 +3474,12 @@ impl Bus {
             cached: false,
             scheduled: true,
         };
-        assert_eq!(memory.write32(destination, value), Err(BusError::Pending));
+        let result = match WIDTH {
+            2 => memory.write16(destination, value as u16),
+            4 => memory.write32(destination, value),
+            _ => unreachable!(),
+        };
+        assert_eq!(result, Err(BusError::Pending));
         self.transactions.dmac_write_wait[i] = self.dmac_write_wait(processor);
     }
 
@@ -3696,7 +3782,8 @@ impl Bus {
                 #[cfg(not(test))]
                 let queue_tail = true;
                 if !queue_tail
-                    || !(self.queue_dmac_read_tail(processor, t)
+                    || !(self.complete_dmac_word_read(processor, t).is_some()
+                        || self.queue_dmac_read_tail(processor, t)
                         || self.advance_dmac_block_read(processor, t).is_some())
                 {
                     self.prepare_dmac(processor);
@@ -5407,6 +5494,118 @@ mod settled_dmac_grant_tests {
                 assert_eq!(candidate.dmac_terminal_words, 4);
                 for i in 0..4 {
                     assert_eq!(candidate.read16(destination + i * 2), Ok(0x1234 + i as u16));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn relaxed_dmac_word_read_keeps_the_sample_and_real_write_timing() {
+        for burst in [false, true] {
+            for (source, destination, little, disable, expected) in [
+                (HIGH_WRAM, VRAM, false, false, 3),
+                (LOW_WRAM, VRAM, true, false, 3),
+                (HIGH_WRAM | 0x2000_0000, VRAM | 0x2000_0000, false, false, 3),
+                (HIGH_WRAM, LOW_WRAM, false, false, 0),
+                (HIGH_WRAM, VRAM, false, true, 0),
+            ] {
+                for processor in [Processor::Master, Processor::Slave] {
+                    let i = processor as usize;
+                    let make = |direct| {
+                        let mut bus = Bus {
+                            // Keep the existing direct write acceptance on both sides.
+                            dmac_word_read: direct,
+                            slave_enabled: true,
+                            ..Bus::default()
+                        };
+                        bus.set_fast_running(true);
+                        bus.transactions.dmac_write_wait_enabled = true;
+                        if little {
+                            bus.onchip[i].write32(0xFFFF_FFE0, 0xA55A_13F0).unwrap();
+                        }
+                        for n in 0..3 {
+                            bus.write16(source + n * 2, 0x12ab + n as u16).unwrap();
+                        }
+                        // Channel A matches the first logical DMAC word read only.
+                        let chip = &mut bus.onchip[i];
+                        chip.write32(0xffff_ff40, source).unwrap();
+                        chip.write16(0xffff_ff48, 0xa6).unwrap();
+                        chip.write16(0xffff_ff78, 0x1000).unwrap();
+                        chip.read16(0xffff_ff78).unwrap();
+                        chip.write16(crate::onchip::IPRA, 0x600).unwrap();
+                        for (offset, value) in [
+                            (0, source),
+                            (4, destination),
+                            (8, 3),
+                            (12, if burst { 0x5615 } else { 0x5605 }),
+                            (0x20, 0x44),
+                            (0x30, 1),
+                        ] {
+                            bus.onchip[i].write32(DMAC + offset, value).unwrap();
+                        }
+                        assert!(!bus.grant_bus_transaction());
+                        assert!(bus.transactions.active.as_ref().is_some_and(|a| a.owner
+                            == Owner::Dmac(processor)
+                            && a.transfer.width == 2));
+                        if disable {
+                            bus.onchip[i].write32(DMAC + 0x30, 0).unwrap();
+                        }
+                        bus
+                    };
+                    let (mut direct, mut reference) = (make(true), make(false));
+                    let mut changed = false;
+                    for _ in 0..128 {
+                        assert_eq!(
+                            direct.advance_cpu_clocks(1),
+                            reference.advance_cpu_clocks(1)
+                        );
+                        assert!(direct.same_active_cpu_transfers(&reference));
+                        assert!(direct.same_cpu_journals(&reference));
+                        assert_eq!(direct.fast_writes(), reference.fast_writes());
+                        assert_eq!(
+                            direct.transactions.dmac_owner,
+                            reference.transactions.dmac_owner
+                        );
+                        assert_eq!(
+                            direct.transactions.dmac_yield,
+                            reference.transactions.dmac_yield
+                        );
+                        assert_eq!(
+                            direct.onchip[i].interrupt(),
+                            reference.onchip[i].interrupt()
+                        );
+                        for n in 0..3 {
+                            assert_eq!(
+                                direct.read16(destination + 2 * n),
+                                reference.read16(destination + 2 * n)
+                            );
+                        }
+                        for offset in [0, 4, 8, 12, 0x30] {
+                            assert_eq!(
+                                direct.onchip[i].read32(DMAC + offset),
+                                reference.onchip[i].read32(DMAC + offset)
+                            );
+                        }
+                        if !changed && direct.dmac_direct_word_reads != 0 {
+                            assert_eq!(direct.read16(destination), Ok(0));
+                            assert_eq!(direct.onchip[i].interrupt(), Some((15, 12)));
+                            for b in [&mut direct, &mut reference] {
+                                b.onchip[i].acknowledge_break();
+                                b.write16(source, 0xfedc).unwrap();
+                            }
+                            changed = true;
+                        }
+                    }
+                    assert_eq!(direct.dmac_direct_word_reads, expected);
+                    assert_eq!(reference.dmac_direct_word_reads, 0);
+                    if expected != 0 {
+                        assert!(changed);
+                        assert_eq!(direct.onchip[i].interrupt(), Some((6, 0x44)));
+                        assert_eq!(
+                            direct.read16(destination),
+                            Ok(if little { 0xab12 } else { 0x12ab })
+                        );
+                    }
                 }
             }
         }

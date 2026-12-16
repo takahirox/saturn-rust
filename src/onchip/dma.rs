@@ -69,14 +69,13 @@ pub(crate) struct PendingWriteKey {
 }
 
 impl PendingWriteKey {
-    pub(crate) fn word_write_source(self, destination: u32) -> Option<u32> {
+    pub(crate) fn word_transfer(self) -> Option<(u32, u32)> {
         (self.control >> 10 & 3 == 1
             && self.control >> 12 & 3 != 3
             && self.control >> 14 & 3 != 3
             && self.source.is_multiple_of(2)
-            && self.destination == destination
-            && destination.is_multiple_of(2))
-        .then_some(self.source)
+            && self.destination.is_multiple_of(2))
+        .then_some((self.source, self.destination))
     }
 
     fn matches_block_write(self, address: u32, slot: usize) -> bool {
