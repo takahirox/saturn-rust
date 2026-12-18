@@ -630,14 +630,16 @@ fn relaxed_dmac_beats_to_sound_ram_leave_remote_sound_with_its_owner() {
             .unwrap();
     }
     while !bus.remote_sound.remote {
-        bus.fast_advance(128).unwrap();
+        bus.fast_advance(crate::sound::remote::SLICE as u32)
+            .unwrap();
         bus.admit_remote_sound();
     }
     let destination = crate::sound::SOUND_RAM + 0x1000;
     start_block_to(&mut bus, 2, 4, destination);
     let start = bus.main_clocks;
     while bus.onchip[0].read32(crate::onchip::DMAC + 12).unwrap() & 2 == 0 {
-        bus.fast_advance(128).unwrap();
+        bus.fast_advance(crate::sound::remote::SLICE as u32)
+            .unwrap();
         assert!(bus.main_clocks - start < 10_000);
     }
     assert!(bus.remote_sound.remote);

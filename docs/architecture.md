@@ -58,7 +58,7 @@ internal-bus write acceptance; bursts retain ownership and TAS excludes DMA. Bou
 display, sound and peripheral-bus ownership/timing remain required. See the
 [CPU timing evidence](hardware-conformance.md#independent-sh-2-issue-deadlines-and-clocked-on-chip-dma).
 The browser player enables `Machine::set_fast_mode`: each SH-2 executes a
-128-reference-clock slice against functional memory before the devices catch
+256-reference-clock slice against functional memory before the devices catch
 up, Sound executes whole 68K instructions and SCSP slots in bulk, and VDP2
 renders whole lines at scanout. Guest-visible timing is approximate; see
 [relaxed-timing playback](runtime-performance.md#relaxed-timing-playback-2026-11-25).

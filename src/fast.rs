@@ -12,7 +12,7 @@ use crate::cpu::{Cpu, CpuError, CpuStatus};
 use crate::{Machine, MachineError, onchip};
 
 /// Fixed-domain clocks each CPU may run ahead of the devices.
-const SLICE: u32 = 128;
+const SLICE: u32 = 256;
 
 /// Longest single-instruction execution (DIVU/MAC interlocks are shorter).
 const MAX_STATES: u32 = 48;
