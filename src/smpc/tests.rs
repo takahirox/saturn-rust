@@ -642,6 +642,37 @@ fn intback_reports_cd_reset_independently_of_sound_reset_at_command_deadlines() 
 }
 
 #[test]
+fn vblank_in_ends_an_unanswered_status_continuation() {
+    // ST-169 §3.2, termination condition 2. A guest that masks interrupts
+    // and waits for SF before its handler answers the status report must
+    // not wait forever. Mednafen aborts this wait at VBlank; Ymir and
+    // Yabause clear SF with the status report.
+    let mut s = Smpc::default();
+    input(&mut s, &[1, 8, 0xF0]);
+    issue(&mut s, 0x10);
+    s.vblank_out();
+    assert_eq!(s.advance_clocks(Smpc::STATUS_CLOCKS), Some(0x10));
+    assert!(s.take_irq() && s.await_continue);
+    assert_eq!(s.read(SMPC + 0x63), Ok(1));
+    assert_eq!(s.read(SMPC + 0x61).unwrap() & 0x20, 0x20);
+    let measured = s.measured_collection;
+    s.vblank_in();
+    assert_eq!(s.read(SMPC + 0x63), Ok(0));
+    assert_eq!(s.read(SMPC + 0x61).unwrap() & 0x20, 0);
+    assert!(!s.busy() && !s.take_irq());
+    assert_eq!(s.measured_collection, measured);
+    // A late CONTINUE no longer starts a collection.
+    s.write(SMPC + 1, 0x81).unwrap();
+    s.vblank_out();
+    assert_eq!(s.advance_clocks(1_000_000), None);
+    assert!(!s.busy() && !s.take_irq());
+    // The next command is accepted and completes normally.
+    issue(&mut s, 0x1A);
+    assert_eq!(s.advance_clocks(Smpc::CPU_COMMAND_CLOCKS), Some(0x1A));
+    assert_eq!(s.read(SMPC + 0x63), Ok(0));
+}
+
+#[test]
 fn optimized_intback_uses_selected_display_interval_and_reset_cancels_it() {
     // ST-169 §3.2: measured first packet, subsequent packet one millisecond
     // before VBlank-in. The bus supplies the selected TV/PLL interval.

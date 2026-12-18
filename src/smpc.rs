@@ -451,6 +451,12 @@ impl Smpc {
             // collection next time after a timeout (§3.3).
             self.end_peripherals();
             self.measured_collection = false;
+        } else if self.await_continue && self.pending.is_none() {
+            // The same condition while the status report still waits for
+            // CONTINUE/BREAK: the remaining collection cannot complete by
+            // this VBlank-in, so INTBACK ends and SF clears. Nothing was
+            // collected, so the measured collection time stays valid.
+            self.end_peripherals();
         }
     }
     pub(crate) fn take_irq(&mut self) -> bool {
