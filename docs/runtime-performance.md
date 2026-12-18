@@ -7126,7 +7126,8 @@ board Worker and the Sound Worker run on different cores. No shared memory is
 needed: the two Workers exchange ordinary messages, so the site needs no
 cross-origin isolation headers or service worker.
 
-Relaxed playback advances Sound once per 128-clock board slice, and the main
+Relaxed playback advances Sound once per board slice (128 clocks when this
+was written, 256 since the longer slice below), and the main
 bus only writes to it between those advances. After a quiet interval without
 main reads (16,384 Sound clocks), Main sends the owner Sound's state, as the
 4 KiB RAM pages that changed since the last transfer, and stops advancing its
@@ -8314,3 +8315,89 @@ reuse became eligible at field 2,740. The first hit was at field 2,743
 and there were 1,254,873 hits through field 9,450. The startup samples
 precede that first hit. This does not exclude costs from checking
 eligibility or differences in compilation before reuse starts.
+
+## Longer relaxed slice (256 clocks)
+
+The relaxed scheduler ran each CPU for 128 reference clocks before the
+devices caught up: 3,510 slices per NTSC field. The slice is now 256 clocks,
+about 1,755 per field. The remote Sound owner follows the same length, so
+its result still equals Main's local recomputation.
+
+An earlier trial (see "Direct tier" above) saved under 5% and was dropped.
+Since then the CPU side has become cheaper, and the fixed work per slice is
+a larger share.
+
+### Why not event-driven stops instead
+
+A prototype let a CPU run on after a device access unless a recheck was
+needed (SCU DMA, CPU reset, standby, UBC tier, a DMAC holding the bus). It
+was bit-identical to main and cut CPU run entries by 50–69% per field.
+Main-thread time changed by −3% to +1%. Leaving and re-entering the CPU
+loop is cheap; the per-slice device advance is what costs.
+
+### Measurements
+
+Per-field main-thread time of the release Wasm (non-PGO, remote Sound
+excluded), Machi with the story route, minimum of four runs per field on an
+M4 Max under Node:
+
+| Scene | 128 clocks | 256 clocks | Change |
+| --- | ---: | ---: | ---: |
+| BIOS logo | 4.05 ms | 3.82 ms | −5.7% |
+| Chunsoft logo | 4.47 ms | 4.07 ms | −8.9% |
+| Book menu | 3.09 ms | 2.49 ms | −19.5% |
+| Guide text | 2.15 ms | 1.76 ms | −18.2% |
+| Story | 2.06 ms | 1.67 ms | −18.7% |
+| Picture transition | 5.57 ms | 5.09 ms | −8.5% |
+
+On a Pixel 7a (Chrome 159) both builds ran in one Worker and alternated
+field by field, so they shared the thermal state. One run, before the Sound
+owner's step was matched: −6.0%, −10.1%, −16.4%, −20.9%, −21.1% and −9.8%
+for the same scenes. Absolute times in that setup are not comparable with
+the player.
+
+In guide text and story both CPUs retire about 17% fewer instructions. Those
+are polling iterations: pictures sampled every 60 fields after field 4,500
+were identical at the same field.
+
+### Compatibility
+
+Timing changes, so results are not bit-identical to the 128-clock slice.
+Six local retail routes ran in relaxed mode with the remote Sound owner and
+were compared with main:
+
+| Route | Fields | Same picture at the same field | Within ±10 fields |
+| --- | ---: | ---: | ---: |
+| Machi story | 14,000 | 91.7% | 99.4% |
+| Machi text fades | 14,000 | 91.9% | 99.4% |
+| Code R | 7,500 | 78.9% | 98.7% |
+| Shining Force III | 9,300 | 72.1% | 75.9% |
+| Chaos Seed | 14,000 | 73.1% | 95.3% |
+| Virtua Fighter 2 | 9,000 | 20.0% | 23.0% |
+
+- Every route reached the same scenes as main in pictures sampled every 120
+  fields. Virtua Fighter 2 plays normal matches whose course differs, as
+  expected when timing shifts by a few fields.
+- Shining Force III's town scene differs in about 8% of pixels with the
+  camera at rest: a few textured polygons are shaded slightly lighter. Both
+  pictures are coherent and the cause was not traced. Agreement
+  with the exact scheduler's frames there fell (43% → 28% of fields within
+  ±3), so this route no longer matches exact as often as before.
+- Fade flashes and dark fields: the same counts as main on every route,
+  and none on the Machi fade and Chaos Seed routes.
+- Audio: equal sample counts (±7 frames), the same number of silent runs
+  and comparable click counts. It was not judged by ear.
+- Machi's relaxed-versus-exact agreement is unchanged (95.7% of fields
+  within ±3 on the fade route).
+
+Coarser interleaving is inherent: interrupts are sampled at slice starts, so
+their worst-case latency doubles to about 256 clocks. With TVMD bit 2 set
+(31 kHz modes) HBlank lasts 144 or 212 main clocks and can now fall wholly
+inside one slice, so a guest polling TVSTAT for HBlank there can miss
+lines. Ordinary modes keep HBlank longer than a slice.
+
+Chaos Seed first hung during boot with the longer slice. The cause was the
+SMPC model, not the slice: an unanswered INTBACK status continuation kept
+SF set forever (#338). With that fixed the route runs as on main.
+
+The browser suite was not run locally for this change.

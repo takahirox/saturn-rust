@@ -12,7 +12,7 @@ use wire::Wire;
 
 /// Main's relaxed scheduler advances Sound by exactly this many reference
 /// clocks per board slice; the owner repeats the same advances.
-pub(crate) const SLICE: u64 = 128;
+pub(crate) const SLICE: u64 = 256;
 
 pub(crate) const HANDOFF: u8 = 1;
 pub(crate) const WRITE: u8 = 2;

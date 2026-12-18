@@ -789,7 +789,7 @@ function kernel(base, ops, touch) {
     const fits = not(gt(A(W(8), i(ticks)), W(9)));
     const idle = 2 * (n - 1) <= 64;
     // A nonzero constant induction delta cannot wrap around to its
-    // starting value within the 128-cycle slice. No intermediate branch
+    // starting value within a relaxed slice (256 clocks). No intermediate branch
     // head could match. Publish the initial and final heads only.
     const injective = delta.some((x) => Number.isFinite(x) && x !== 0);
     const observe = [...commit, ...flush([1, 2, 3, 5, 6]), ...If(call(1, i(0)), [...P(8, W(27)), 15])];
