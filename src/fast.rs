@@ -13,6 +13,9 @@ use crate::{Machine, MachineError, onchip};
 
 /// Fixed-domain clocks each CPU may run ahead of the devices.
 const SLICE: u32 = 256;
+// The remote Sound owner must repeat Main's advances exactly.
+#[cfg(any(test, feature = "sound-worker"))]
+const _: () = assert!(SLICE as u64 == crate::sound::remote::SLICE);
 
 /// Longest single-instruction execution (DIVU/MAC interlocks are shorter).
 const MAX_STATES: u32 = 48;

@@ -8390,6 +8390,12 @@ were compared with main:
 - Machi's relaxed-versus-exact agreement is unchanged (95.7% of fields
   within ±3 on the fade route).
 
+Coarser interleaving is inherent: interrupts are sampled at slice starts, so
+their worst-case latency doubles to about 256 clocks. With TVMD bit 2 set
+(31 kHz modes) HBlank lasts 144 or 212 main clocks and can now fall wholly
+inside one slice, so a guest polling TVSTAT for HBlank there can miss
+lines. Ordinary modes keep HBlank longer than a slice.
+
 Chaos Seed first hung during boot with the longer slice. The cause was the
 SMPC model, not the slice: an unanswered INTBACK status continuation kept
 SF set forever (#338). With that fixed the route runs as on main.
