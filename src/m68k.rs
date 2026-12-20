@@ -67,34 +67,54 @@ pub struct M68k {
 /// The 68000 retains at most its instruction word and one lookahead word.
 /// Keep both inline: instruction/bus replay clones this queue very frequently.
 #[derive(Clone, Copy, Default)]
-#[cfg_attr(any(test, feature = "kernel-experiment"), derive(Debug))]
-struct Prefetch([Option<(u32, u16)>; 2]);
+struct Prefetch {
+    len: u8,
+    words: [(u32, u16); 2],
+}
 impl Prefetch {
     fn len(&self) -> usize {
-        usize::from(self.0[0].is_some()) + usize::from(self.0[1].is_some())
+        usize::from(self.len)
     }
     #[cfg(test)]
     fn is_empty(&self) -> bool {
-        self.0[0].is_none()
+        self.len == 0
     }
     fn front(&self) -> Option<&(u32, u16)> {
-        self.0[0].as_ref()
+        (self.len != 0).then_some(&self.words[0])
     }
     fn back(&self) -> Option<&(u32, u16)> {
-        self.0[1].as_ref().or(self.0[0].as_ref())
+        match self.len {
+            0 => None,
+            n => Some(&self.words[usize::from(n) - 1]),
+        }
     }
     fn clear(&mut self) {
-        self.0 = [None; 2];
+        self.len = 0;
     }
     fn push_back(&mut self, word: (u32, u16)) {
-        assert!(self.0[1].is_none(), "68000 prefetch exceeds two words");
-        let at = usize::from(self.0[0].is_some());
-        self.0[at] = Some(word);
+        assert!(self.len < 2, "68000 prefetch exceeds two words");
+        self.words[usize::from(self.len)] = word;
+        self.len += 1;
     }
     fn pop_front(&mut self) -> Option<(u32, u16)> {
-        let word = self.0[0].take();
-        self.0[0] = self.0[1].take();
-        word
+        if self.len == 0 {
+            return None;
+        }
+        let word = self.words[0];
+        self.words[0] = self.words[1];
+        self.len -= 1;
+        Some(word)
+    }
+    #[cfg(any(test, feature = "sound-worker", feature = "kernel-experiment"))]
+    fn slots(&self) -> [Option<(u32, u16)>; 2] {
+        std::array::from_fn(|i| (i < self.len()).then_some(self.words[i]))
+    }
+}
+/// Only the queued words are state; a vacated slot keeps stale bytes.
+#[cfg(any(test, feature = "kernel-experiment"))]
+impl std::fmt::Debug for Prefetch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("Prefetch").field(&self.slots()).finish()
     }
 }
 #[derive(Clone, Copy)]
@@ -1731,10 +1751,19 @@ mod sound_wire {
     use crate::sound::wire::{Error, Input, Wire};
     impl Wire for Prefetch {
         fn put(&self, out: &mut Vec<u8>) {
-            self.0.put(out);
+            self.slots().put(out);
         }
         fn get(input: &mut Input<'_>) -> ::core::result::Result<Self, Error> {
-            Ok(Self(<[Option<(u32, u16)>; 2]>::get(input)?))
+            let slots = <[Option<(u32, u16)>; 2]>::get(input)?;
+            if slots[0].is_none() && slots[1].is_some() {
+                return Err("68000 prefetch order");
+            }
+            let mut queue = Self::default();
+            slots
+                .into_iter()
+                .flatten()
+                .for_each(|word| queue.push_back(word));
+            Ok(queue)
         }
     }
 }

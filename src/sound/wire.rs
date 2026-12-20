@@ -224,9 +224,19 @@ pub(crate) fn get_bytes(input: &mut Input<'_>) -> Result<Vec<u8>, Error> {
     input.allocate(n)?;
     Ok(input.take(n)?.to_vec())
 }
+/// Same-build transfer check, eight bytes per multiply. Each step is a
+/// bijection of the running value, so any change confined to one word
+/// changes the result.
 pub(crate) fn checksum(bytes: &[u8]) -> u64 {
-    bytes.iter().fold(0xCBF29CE484222325, |h, &b| {
-        (h ^ u64::from(b)).wrapping_mul(0x100000001B3)
+    const PRIME: u64 = 0x100000001B3;
+    let (words, tail) = bytes.as_chunks::<8>();
+    let hash = words.iter().fold(0xCBF29CE484222325, |h, word| {
+        (h ^ u64::from_le_bytes(*word))
+            .wrapping_mul(PRIME)
+            .rotate_left(29)
+    });
+    tail.iter().fold(hash ^ bytes.len() as u64, |h, &b| {
+        (h ^ u64::from(b)).wrapping_mul(PRIME)
     })
 }
 
@@ -431,6 +441,23 @@ pub(crate) mod tests {
             sound
                 .advance((target - sound.time).min(u64::from(chunk)) as u32)
                 .unwrap();
+        }
+    }
+    #[test]
+    fn checksum_sees_every_bit_and_the_length() {
+        let bytes: Vec<u8> = (0..37u8).map(|i| i.wrapping_mul(29)).collect();
+        let sum = checksum(&bytes);
+        for bit in 0..bytes.len() * 8 {
+            let mut changed = bytes.clone();
+            changed[bit / 8] ^= 1 << (bit % 8);
+            assert_ne!(checksum(&changed), sum, "bit {bit}");
+        }
+        for length in 0..40 {
+            assert_ne!(
+                checksum(&vec![0; length]),
+                checksum(&vec![0; length + 1]),
+                "length {length}"
+            );
         }
     }
     #[test]

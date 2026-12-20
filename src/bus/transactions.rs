@@ -2272,10 +2272,10 @@ impl Bus {
             }
             #[cfg(any(test, feature = "video-worker"))]
             if !to_vdp1 && self.video_domain.is_some() {
-                self.record_video_command(super::video_queue::Command::Vram {
-                    offset,
-                    bytes: self.vdp2.vram[offset..offset + 4 * writes].to_vec(),
-                });
+                let mut run = [0; 16];
+                let run = &mut run[..4 * writes];
+                run.copy_from_slice(&self.vdp2.vram[offset..offset + 4 * writes]);
+                self.record_video_vram(offset, run);
             }
         }
         self.main_clocks = now.wrapping_add(u64::from(elapsed));
