@@ -8401,3 +8401,53 @@ SMPC model, not the slice: an unanswered INTBACK status continuation kept
 SF set forever (#338). With that fixed the route runs as on main.
 
 The browser suite was not run locally for this change.
+
+## Three per-field costs outside the SH-2 (#341)
+
+A line-level profile of the Machi logo scenes against a faster reference
+emulator showed several small costs that are not SH-2 execution. Three of
+them were removed without changing any result.
+
+- **Sound transfer check.** The delta and snapshot packets between Main and
+  the remote Sound owner end in a checksum that was computed one byte per
+  multiply, on both sides. It now takes eight bytes per multiply. The
+  packets are same-build transfers; no stored format carries the value.
+- **68000 prefetch queue.** The two-word queue stored two optional entries
+  that every fetch shifted; it is now a length and two words. The queue's
+  behaviour, including a stale prefetched opcode after a write, and its
+  transfer form are unchanged.
+- **Sound RAM words.** A word access to Sound RAM decodes the DRAM address
+  once instead of once per byte.
+
+A fourth candidate, joining adjacent VDP2 VRAM writes into one video
+journal command, was dropped: every recorded write is preceded by a flush
+command, so two writes are never adjacent in the journal.
+
+### Measurements
+
+Machi story route, relaxed mode with the remote Sound owner, M4 Max.
+Native: Main + Sound + renderer thread time per field, minimum of three
+runs. Wasm (Node): Main + Sound owner time per field, minimum of three runs
+per field; the renderer is not included.
+
+| Scene | Native before | Native after | Change | Wasm before | Wasm after | Change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| BIOS logo | 5.89 ms | 5.50 ms | −7% | 5.28 ms | 5.02 ms | −5% |
+| Chunsoft logo | 5.60 ms | 5.18 ms | −7% | 5.05 ms | 4.82 ms | −5% |
+| Book menu | 5.73 ms | 5.17 ms | −10% | 4.40 ms | 4.07 ms | −8% |
+| Guide text | 3.49 ms | 3.16 ms | −9% | 3.65 ms | 3.31 ms | −9% |
+| Story | 3.23 ms | 2.93 ms | −9% | 3.51 ms | 3.19 ms | −9% |
+| Picture transition | 6.61 ms | 5.93 ms | −10% | 7.07 ms | 6.73 ms | −5% |
+
+In Wasm most of the gain is on the Sound owner (−13% to −21% of its time);
+Main's own time fell 0.5% to 4%. The three changes were measured together,
+not one at a time. The Wasm figures were taken while the dropped journal
+candidate was still compiled in; its joining branch never ran. No phone
+measurement was taken.
+
+### Compatibility
+
+Six local retail routes (five titles, 7,500 to 14,000 fields, relaxed mode,
+remote Sound owner) produce the same picture digest on every field and the
+same audio bytes as main. With the journal candidate compiled in, the Wasm build's per-field picture and audio
+digests over 9,272 fields of the Machi story route equal main's.

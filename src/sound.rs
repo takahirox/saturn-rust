@@ -47,6 +47,12 @@ impl RamConfig {
         self.offset(address).map_or(255, |index| ram[index])
     }
     fn read16(self, ram: &[u8], address: usize) -> u16 {
+        // An even address and its odd neighbour decode to the same chip.
+        if address & 1 == 0 {
+            return self.offset(address).map_or(0xFFFF, |index| {
+                u16::from_be_bytes([ram[index], ram[index + 1]])
+            });
+        }
         u16::from_be_bytes([self.read8(ram, address), self.read8(ram, address + 1)])
     }
     fn write8(self, ram: &mut [u8], address: usize, value: u8) {
@@ -56,6 +62,13 @@ impl RamConfig {
     }
     fn write16(self, ram: &mut [u8], address: usize, value: u16) {
         let [high, low] = value.to_be_bytes();
+        if address & 1 == 0 {
+            if let Some(index) = self.offset(address) {
+                ram[index] = high;
+                ram[index + 1] = low;
+            }
+            return;
+        }
         self.write8(ram, address, high);
         self.write8(ram, address + 1, low);
     }
@@ -698,6 +711,12 @@ impl Memory for SoundBus<'_> {
     fn write16(&mut self, address: u32, value: u16) -> Result<(), BusError> {
         if address & 1 != 0 {
             return Err(BusError::Unaligned { address, width: 2 });
+        }
+        if address < SOUND_RAM_SIZE as u32 {
+            self.scsp
+                .ram_config()
+                .write16(self.ram, address as usize, value);
+            return Ok(());
         }
         if (0x100000..0x101000).contains(&address) {
             return self.scsp.write16(address - 0x100000, value);

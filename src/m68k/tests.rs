@@ -1298,3 +1298,27 @@ fn five_word_move_fault_keeps_internal_pc_at_final_extension_boundary() {
     assert_eq!(m.ram.read16(sp + 12), Ok(0x10A));
     assert_eq!(m.ram.read16(0x2000), Ok(0x1234));
 }
+
+#[test]
+fn prefetch_queue_keeps_order_and_exposes_only_queued_words() {
+    let mut queue = Prefetch::default();
+    assert!(queue.is_empty() && queue.front().is_none() && queue.back().is_none());
+    queue.push_back((0x100, 0x1111));
+    queue.push_back((0x102, 0x2222));
+    assert_eq!(queue.len(), 2);
+    assert_eq!(queue.front(), Some(&(0x100, 0x1111)));
+    assert_eq!(queue.back(), Some(&(0x102, 0x2222)));
+    assert_eq!(queue.pop_front(), Some((0x100, 0x1111)));
+    assert_eq!(queue.front(), queue.back());
+    // The vacated slot is not state: neither the digest text nor the
+    // transfer form may see it.
+    let mut fresh = Prefetch::default();
+    fresh.push_back((0x102, 0x2222));
+    assert_eq!(format!("{queue:?}"), format!("{fresh:?}"));
+    assert_eq!(queue.slots(), [Some((0x102, 0x2222)), None]);
+    assert_eq!(queue.pop_front(), Some((0x102, 0x2222)));
+    assert_eq!(queue.pop_front(), None);
+    queue.push_back((0x200, 0x3333));
+    queue.clear();
+    assert_eq!(format!("{queue:?}"), format!("{:?}", Prefetch::default()));
+}
