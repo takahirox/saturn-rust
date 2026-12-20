@@ -279,9 +279,6 @@ pub struct Journal {
     commands: VecDeque<Command>,
 }
 
-/// Longest VRAM command built from adjacent writes.
-const VRAM_RUN: usize = 4096;
-
 pub(super) struct Domain {
     journal: Journal,
     pub(super) renderer: Renderer,
@@ -382,23 +379,6 @@ impl Domain {
             _ => (),
         }
         self.push_command(command);
-    }
-    fn push_vram(&mut self, offset: usize, bytes: &[u8]) {
-        if self.quiet.is_none()
-            && let Some(Command::Vram {
-                offset: start,
-                bytes: run,
-            }) = self.journal.commands.back_mut()
-            && *start + run.len() == offset
-            && run.len() < VRAM_RUN
-        {
-            run.extend_from_slice(bytes);
-            return;
-        }
-        self.push(Command::Vram {
-            offset,
-            bytes: bytes.to_vec(),
-        });
     }
     fn push_command(&mut self, command: Command) {
         if self.external
@@ -524,17 +504,6 @@ impl super::Bus {
         self.settle_video_front();
         if let Some(domain) = &mut self.video_domain {
             domain.get_mut().push(command);
-        }
-    }
-    /// A VDP2 VRAM write. One that continues the previous write's bytes
-    /// extends that command: nothing was recorded between the two.
-    pub(super) fn record_video_vram(&mut self, offset: usize, bytes: &[u8]) {
-        if self.video_domain.is_none() {
-            return;
-        }
-        self.settle_video_front();
-        if let Some(domain) = &mut self.video_domain {
-            domain.get_mut().push_vram(offset, bytes);
         }
     }
     pub(super) fn record_video_advance(

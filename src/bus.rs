@@ -2677,8 +2677,11 @@ impl Bus {
         };
         memory[offset..offset + N].copy_from_slice(&bytes);
         #[cfg(any(test, feature = "video-worker"))]
-        if id == 3 {
-            self.record_video_vram(offset, &bytes);
+        if id == 3 && self.video_domain.is_some() {
+            self.record_video_command(video_queue::Command::Vram {
+                offset,
+                bytes: bytes.to_vec(),
+            });
         }
         Ok(())
     }
