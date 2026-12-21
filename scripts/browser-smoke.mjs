@@ -912,6 +912,17 @@ try {
   changedBackupExpected.data=[90,90,91];
   assert.deepEqual(await backupRun(changedBackup),changedBackupExpected);
   timings.group("clock");
+  console.log("DIAG", JSON.stringify(await page.evaluate(async () => {
+    const { emulator } = await import("./app.js");
+    const spin = () => { const t = performance.now(); let x = 0; for (let i = 0; i < 3e8; i++) x = (x + i * 7) | 0; return Math.round(performance.now() - t); };
+    const f0 = Number(emulator.state.frames), c0 = Number(emulator.state.clocks), s0 = spin();
+    await new Promise(r => setTimeout(r, 2000));
+    const f1 = Number(emulator.state.frames), c1 = Number(emulator.state.clocks), s1 = spin();
+    const live = [Number(await emulator.frames()), await emulator.lean_cpu(), await emulator.fast_mode()];
+    await new Promise(r => setTimeout(r, 2000));
+    return { f0, f1, c0, c1, s0, s1, live, after: Number(await emulator.frames()), cores: navigator.hardwareConcurrency, status: document.getElementById("status").textContent,
+      play: document.getElementById("play")?.textContent, hidden: document.hidden };
+  })));
   // Real PLL command deadlines/reset domains, through original BIOS and HLE.
   const clockIso=await readFile("tests/fixtures/clock.iso");
   const clockRom=Buffer.alloc(524288);
