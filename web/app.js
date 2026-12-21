@@ -1120,6 +1120,8 @@ try {
   await emulator.ready;
   // Playback uses relaxed timing; `?timing=exact` keeps the cycle scheduler.
   if (new URLSearchParams(location.search).get("timing") === "exact") await emulator.set_fast_mode(false);
+  // `?cpu=lean` drops SH-2 cache and bus timing: faster, less compatible.
+  if (new URLSearchParams(location.search).get("cpu") === "lean") await emulator.set_lean_cpu(true);
   let preferredSlot;
   try { preferredSlot = Number(localStorage.getItem(cartridgePreference)); } catch { /* Optional preference. */ }
   if ([1, 2, 3].includes(preferredSlot)) {

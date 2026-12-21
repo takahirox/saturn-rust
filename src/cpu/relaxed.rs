@@ -88,15 +88,44 @@ impl Cpu {
         &mut self,
         bus: &mut impl Memory,
     ) -> Option<Result<(u32, bool), CpuError>> {
+        self.step_tier::<false>(bus)
+    }
+    /// Lean playback: as `step_relaxed`, with architectural results only.
+    /// RAM and BIOS are read and written directly, and an instruction takes
+    /// its execution states: no cache, prefetch, bus beat, load-use or
+    /// multiplier timing. The caller called `enter_lean` after any ordinary
+    /// step.
+    #[inline(always)]
+    pub(crate) fn step_lean(
+        &mut self,
+        bus: &mut impl Memory,
+    ) -> Option<Result<(u32, bool), CpuError>> {
+        self.step_tier::<true>(bus)
+    }
+    /// Drop the prefetch state an ordinary step left: lean steps keep none.
+    pub(crate) fn enter_lean(&mut self, bus: &mut impl Memory) {
+        bus.lean_enter();
+        self.fetch.clear();
+    }
+    #[inline(always)]
+    fn step_tier<const LEAN: bool>(
+        &mut self,
+        bus: &mut impl Memory,
+    ) -> Option<Result<(u32, bool), CpuError>> {
         let s = &self.state;
-        if s.status != CpuStatus::Running || s.address_error_pending {
+        if !matches!(s.status, CpuStatus::Running) || s.address_error_pending {
             return None;
         }
         let pc = s.pc;
         if pc & 1 != 0 {
             return None;
         }
-        let (opcode, fetch) = bus.relaxed_peek_fetch(pc)?;
+        let (opcode, fetch) = if LEAN {
+            (bus.lean_fetch(pc)?, None)
+        } else {
+            let (opcode, fetch) = bus.relaxed_peek_fetch(pc)?;
+            (opcode, Some(fetch))
+        };
         let instruction = timing::instruction(opcode);
         let control = instruction.control_flags();
         if control & timing::REWRITES_PC != 0 && s.delay_target.is_some() {
@@ -107,9 +136,9 @@ impl Cpu {
         // routing nor multiplier issue. Keep the same fetch, interlock and
         // redirect boundaries as instructions that use those paths.
         if let Some(kind) = instruction.prepared_scalar() {
-            self.issue_relaxed(bus, fetch, instruction);
+            self.issue_relaxed::<LEAN>(bus, fetch, instruction);
             scalar::execute(kind, opcode, &mut self.state);
-            self.retire_relaxed(bus, opcode, None, false);
+            self.retire_relaxed::<LEAN>(bus, opcode, None, false);
             self.multiplier.clock += u64::from(self.last_clocks);
             return Some(Ok((self.last_clocks, false)));
         }
@@ -118,8 +147,8 @@ impl Cpu {
                 return None;
             }
             let branch = Branch::decode(opcode, s)?;
-            self.issue_relaxed(bus, fetch, instruction);
-            self.retire_relaxed(bus, opcode, Some(branch), false);
+            self.issue_relaxed::<LEAN>(bus, fetch, instruction);
+            self.retire_relaxed::<LEAN>(bus, opcode, Some(branch), false);
             self.multiplier.clock += u64::from(self.last_clocks);
             return Some(Ok((self.last_clocks, false)));
         }
@@ -181,9 +210,9 @@ impl Cpu {
         } else {
             return None;
         };
-        let (ex, interlock) = self.issue_relaxed(bus, fetch, instruction);
+        let (ex, interlock) = self.issue_relaxed::<LEAN>(bus, fetch, instruction);
         // Multiplier unit without a bus clock: the stall before its result.
-        if matches!(operation, Operation::Multiply | Operation::Mac(..)) {
+        if !LEAN && matches!(operation, Operation::Multiply | Operation::Mac(..)) {
             self.last_clocks += self
                 .multiplier
                 .issue_relaxed(opcode, ex + u64::from(self.last_clocks) + 1);
@@ -199,7 +228,11 @@ impl Cpu {
         };
         let read = |bus: &mut _, address, width, outside: bool| {
             if !outside {
-                return Ok(Memory::relaxed_read(bus, address, width).expect(READ));
+                return Ok(if LEAN {
+                    Memory::lean_read(bus, address, width)
+                } else {
+                    Memory::relaxed_read(bus, address, width).expect(READ)
+                });
             }
             match width {
                 1 => Memory::read8(bus, address).map(u32::from),
@@ -237,6 +270,8 @@ impl Cpu {
                     if let Err(source) = result {
                         return fault(s, source);
                     }
+                } else if LEAN {
+                    bus.lean_write(address, width, value);
                 } else {
                     bus.relaxed_write(address, width, value)
                         .expect("RAM writes cannot fail");
@@ -295,14 +330,19 @@ impl Cpu {
             }
             Operation::Mac(width, first, second) => {
                 let read = |bus: &mut _, address| {
-                    let value = Memory::relaxed_read(bus, address, width).expect(READ);
+                    let value = if LEAN {
+                        Memory::lean_read(bus, address, width)
+                    } else {
+                        Memory::relaxed_read(bus, address, width).expect(READ)
+                    };
                     if width == 2 {
                         i64::from(value as i16)
                     } else {
                         i64::from(value as i32)
                     }
                 };
-                let values = if width == 4
+                let values = if !LEAN
+                    && width == 4
                     && let Some(pair) = bus.relaxed_mac_pair(first, second)
                 {
                     pair
@@ -312,12 +352,18 @@ impl Cpu {
                 commit_mac(s, opcode, width, values);
             }
         }
-        if memory {
+        if memory && LEAN {
+            // One clock stands for the cache misses, bus beats and load-use
+            // stalls that lean playback does not model, so guest code runs
+            // near its hardware pace.
+            self.last_clocks += 1 + bus.lean_penalty();
+        }
+        if memory && !LEAN {
             // MovAccess without fetch slots: MA ends two clocks after EX.
             self.load_pipeline.load_split(false);
             self.load_pipeline.retain_ex(ex + u64::from(interlock) + 1);
         }
-        self.retire_relaxed(bus, opcode, None, inhibit);
+        self.retire_relaxed::<LEAN>(bus, opcode, None, inhibit);
         self.multiplier.clock += u64::from(self.last_clocks);
         if device {
             // As the ordinary step after retirement: a device read of the
@@ -329,15 +375,23 @@ impl Cpu {
     }
 
     #[inline(always)]
-    fn issue_relaxed(
+    fn issue_relaxed<const LEAN: bool>(
         &mut self,
-        bus: &impl Memory,
-        fetch: crate::bus::RelaxedFetch,
+        bus: &mut impl Memory,
+        fetch: Option<crate::bus::RelaxedFetch>,
         instruction: timing::Instruction,
     ) -> (u64, u32) {
-        bus.relaxed_commit_fetch(self.state.pc, fetch)
-            .expect("RAM, BIOS and cache fetches cannot fail");
+        if let Some(fetch) = fetch {
+            bus.relaxed_commit_fetch(self.state.pc, fetch)
+                .expect("RAM, BIOS and cache fetches cannot fail");
+        }
         bus.relaxed_issue();
+        if LEAN {
+            self.last_clocks =
+                instruction.states(self.state.sr & T != 0) + bus.lean_cold(self.state.pc);
+            self.execution_clock = None;
+            return (0, 0);
+        }
         // The unscheduled step's issue bookkeeping (no bus clock).
         let states = instruction.states(self.state.sr & T != 0);
         self.load_pipeline.issue_overlap = 0;
@@ -350,7 +404,7 @@ impl Cpu {
     }
 
     #[inline(always)]
-    fn retire_relaxed(
+    fn retire_relaxed<const LEAN: bool>(
         &mut self,
         bus: &impl Memory,
         opcode: u16,
@@ -376,7 +430,9 @@ impl Cpu {
                 }
             }
         }
-        if direct || next_branch.is_some() {
+        if LEAN {
+            // No prefetch state exists between lean steps.
+        } else if direct || next_branch.is_some() {
             // As the unscheduled redirect, which clears the IF pipeline.
             bus.sh2_discard_prefetch();
             self.fetch.clear();

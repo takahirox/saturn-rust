@@ -171,6 +171,10 @@ pub(crate) struct Cache {
     loop_touches: Option<LoopTouches>,
     code_revision: AtomicU32,
     control: u8,
+    /// Lean relaxed playback: every access misses and nothing is filled, as
+    /// if CE were clear, while CCR keeps the guest's value.
+    bypass: bool,
+    purges: u32,
     sets: Vec<CacheSet>,
     lru: [u8; 64],
     lookup: [AtomicU32; 64],
@@ -181,6 +185,8 @@ impl Default for Cache {
             loop_touches: None,
             code_revision: AtomicU32::new(0),
             control: 0,
+            bypass: false,
+            purges: 0,
             sets: vec![CacheSet::default(); 64],
             lru: [0; 64],
             lookup: std::array::from_fn(|_| AtomicU32::new(0)),
@@ -295,6 +301,11 @@ impl Cache {
             assert_eq!(a, b, "cache set {set}");
         }
     }
+    /// Purges the guest has requested: lean playback, which keeps no lines,
+    /// charges the refills that follow one.
+    pub(crate) fn purges(&self) -> u32 {
+        self.purges
+    }
     pub fn control(&self) -> u8 {
         self.control
     }
@@ -305,6 +316,7 @@ impl Cache {
         }
         self.control = value & 0xCF;
         if value & 0x10 != 0 {
+            self.purges = self.purges.wrapping_add(1);
             for set in &mut self.sets {
                 for tag in &mut set.tags {
                     *tag &= !VALID;
@@ -312,6 +324,29 @@ impl Cache {
             }
             self.lru.fill(0);
         }
+    }
+    /// CE is set and lean playback does not bypass the cache.
+    #[inline(always)]
+    fn active(&self) -> bool {
+        self.control & 1 != 0 && !self.bypass
+    }
+    /// Enter or leave lean playback. No line survives either change: memory
+    /// was written behind the cache while it was bypassed.
+    pub(crate) fn set_bypass(&mut self, bypass: bool) {
+        if self.bypass == bypass {
+            return;
+        }
+        self.record_contents_change();
+        self.bypass = bypass;
+        for lookup in &self.lookup {
+            lookup.store(0, Ordering::Relaxed);
+        }
+        for set in &mut self.sets {
+            for tag in &mut set.tags {
+                *tag &= !VALID;
+            }
+        }
+        self.lru.fill(0);
     }
     pub fn reset_control(&mut self) {
         self.record_contents_change();
@@ -376,7 +411,7 @@ impl Cache {
         address: u32,
         lru: &mut [u8; 64],
     ) -> Option<[u8; N]> {
-        if address >= 0x2000_0000 || self.control & 1 == 0 || address as usize & (N - 1) != 0 {
+        if address >= 0x2000_0000 || !self.active() || address as usize & (N - 1) != 0 {
             return None;
         }
         let (set, _, offset) = Self::parts(address);
@@ -396,7 +431,7 @@ impl Cache {
         &self,
         address: u32,
     ) -> Option<([u8; N], CacheTouch)> {
-        if address >= 0x2000_0000 || self.control & 1 == 0 || address as usize & (N - 1) != 0 {
+        if address >= 0x2000_0000 || !self.active() || address as usize & (N - 1) != 0 {
             return None;
         }
         let (set, _, offset) = Self::parts(address);
@@ -446,7 +481,7 @@ impl Cache {
         }
     }
     pub fn read_hit(&self, address: u32) -> bool {
-        address < 0x2000_0000 && self.control & 1 != 0 && self.hit_way(address).is_some()
+        address < 0x2000_0000 && self.active() && self.hit_way(address).is_some()
     }
     pub fn read<const N: usize>(
         &mut self,
@@ -464,7 +499,7 @@ impl Cache {
         line: impl FnOnce() -> Option<[u8; 16]>,
         mut fetch: impl FnMut(u32) -> Result<[u8; 4], BusError>,
     ) -> Result<Option<[u8; N]>, BusError> {
-        if address >= 0x2000_0000 || self.control & 1 == 0 {
+        if address >= 0x2000_0000 || !self.active() {
             return Ok(None);
         }
         let (set, tag, offset) = Self::parts(address);
@@ -517,7 +552,7 @@ impl Cache {
     }
     #[inline(always)]
     fn written_ways(&self, address: u32) -> u8 {
-        if address >= 0x2000_0000 || self.control & 1 == 0 {
+        if address >= 0x2000_0000 || !self.active() {
             return 0;
         }
         let (set, tag, _) = Self::parts(address);
@@ -604,6 +639,7 @@ impl Cache {
     pub(crate) fn copy_private(&mut self, source: &Self, replacement: u8) {
         self.record_contents_change();
         self.control = source.control;
+        self.bypass = source.bypass;
         self.sets.clone_from(&source.sets);
         self.lru.fill(replacement);
         for lookup in &self.lookup {

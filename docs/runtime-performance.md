@@ -8451,3 +8451,82 @@ Six local retail routes (five titles, 7,500 to 14,000 fields, relaxed mode,
 remote Sound owner) produce the same picture digest on every field and the
 same audio bytes as main. With the journal candidate compiled in, the Wasm build's per-field picture and audio
 digests over 9,272 fields of the Machi story route equal main's.
+
+## Lean SH-2 tier (opt-in, #343)
+
+Against a faster reference emulator the largest remaining difference in
+the heavy scenes is not instruction decoding but the SH-2 timing models
+that relaxed playback still runs per instruction: the cache, external bus
+waits, the prefetch, load-use delay and multiplier latency. `Machine::
+set_lean_cpu` (web: `?cpu=lean`) selects a relaxed tier without them. It is
+off by default.
+
+An instruction costs its execution states, one clock per memory operand,
+the on-chip DMAC's cycle-steal share, and a refill charge from a small
+pace map described below. The cache is bypassed while the tier is active
+and treated as purged when the modelled tiers return. The exact scheduler
+is unaffected.
+
+Guest code therefore runs faster than on hardware, and three titles
+depended on the difference:
+
+- **Machi**: the master strobed the slave's input capture twice within one
+  slice; the slave saw one capture. The master now stops at a strobe so the
+  slave catches up before the next one. This applies to the default tier
+  too and leaves all six routes bit-identical there.
+- **Virtua Fighter 2**: the master started a cycle-steal DMA and read the
+  destination before the DMA had written it. Memory operands now pay the
+  cycle-steal share, as the modelled tier's bus accesses do.
+- **Chaos Seed**: the VBlank-out handler reads VDP2's VCNT and issues
+  INTBACK only once the counter has wrapped. On hardware, per-frame cache
+  misses delay the read past the wrap. A 256-entry direct-mapped map of
+  recently used 16-byte lines charges six clocks for a line not in it,
+  which restores that pace without modelling the cache's contents.
+
+The region compiler rechecks the instruction cache on every entry, so it
+does not run in this tier.
+
+### Measurements
+
+Native, six retail routes, Main thread time per field averaged over each
+sixth of the route, lean against the default tier of the same build:
+
+| Route | Change by sixth |
+| --- | --- |
+| Machi story | −10% −24% −11% −14% −8% −10% |
+| Machi fade | −10% −29% −12% −7% −5% −1% |
+| Code R | −3% −13% −13% −9% −8% −13% |
+| Shining Force III | −11% −2% −4% +2% −7% −12% |
+| Chaos Seed | −4% −11% −13% −7% −10% −12% |
+| Virtua Fighter 2 | −12% −14% −15% −7% −11% −15% |
+
+Wasm (Node), Machi, Main thread time per field, minimum of three runs per
+field:
+
+| Scene | Default | Lean | Change |
+| --- | ---: | ---: | ---: |
+| BIOS logo | 4.08 ms | 3.04 ms | −26% |
+| Chunsoft logo | 4.34 ms | 3.84 ms | −12% |
+| Book menu | 2.65 ms | 3.32 ms | +25% |
+| Guide text | 1.83 ms | 1.71 ms | −7% |
+| Story | 1.72 ms | 1.63 ms | −5% |
+| Picture transition | 5.59 ms | 4.13 ms | −26% |
+
+The book menu is the one scene where the region compiler carries the
+default tier, and lean loses there. The slowest scenes, which bound what a
+phone can sustain, gain the most. No phone measurement was taken.
+
+### Compatibility
+
+- With the tier off, pictures and audio of the six routes are
+  byte-identical to main.
+- With it on, all six routes run to their end and reach the same scenes
+  as the default tier in pictures sampled every 120 fields. Timing shifts:
+  on the Machi fade route 39% of fields show the same picture at the same
+  field and 96% within ±60 fields. Shining Force III and Virtua Fighter 2
+  diverge from the default tier's frames as they already do between
+  builds whose timing differs.
+- Audio lengths, silent runs and loudness are comparable. Audio was not
+  judged by ear.
+- Only these five titles were tried. Other titles can depend on SH-2
+  timing in ways the pace map does not cover.

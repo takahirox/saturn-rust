@@ -373,3 +373,102 @@ fn exact_steps_back_to_an_idle_head_execute_the_next_iteration() {
         assert!(repeated.cpu == executed.cpu, "field {field}");
     }
 }
+
+/// The master strobes the slave's input capture after `lead` instructions
+/// and again `gap` instructions later; the slave counts the captures it
+/// sees in R3.
+fn strobe_pair(lead: usize, gap: usize) -> Machine {
+    // MOV.L @(literal,PC),R1; NOPs; MOV.W R0,@R1; NOPs; MOV.W R0,@R1; BRA self.
+    let literal = 1 + lead + 1 + gap + 3;
+    let literal = literal + 1 + ((literal + 1) & 1);
+    let mut master = vec![0xD100 | ((literal * 2 - 4) / 4) as u16];
+    master.resize(1 + lead, 0x0009);
+    master.push(0x2101);
+    master.resize(2 + lead + gap, 0x0009);
+    master.extend([0x2101, 0xAFFE, 0x0009]);
+    master.resize(literal, 0x0009);
+    master.extend([0x2100, 0x0000]);
+    // R1 = FTCSR, R3 = 0. Poll ICF; count and clear each one.
+    let slave = [
+        0xD105, 0xE300, 0x6010, 0xC880, 0x89FC, 0x7301, 0xE000, 0x2100, 0xAFF8, 0x0009, 0x0009,
+        0x0009, 0xFFFF, 0xFE11,
+    ];
+    let mut m = crate::scheduling_tests::cached_pair(&master, &slave);
+    m.set_fast_mode(true);
+    m
+}
+
+#[test]
+fn the_slave_answers_each_of_two_master_strobes_within_one_slice() {
+    // Both strobes fall inside the first slice. The slave sees a strobe
+    // while it catches up to the master's time of issue, so each has a
+    // polling loop's worth of time before it.
+    for lean in [false, true] {
+        let mut m = strobe_pair(50, 50);
+        m.set_lean_cpu(lean);
+        m.advance_frame().unwrap();
+        assert_eq!(m.slave_state().r[3], 2, "lean={lean}");
+        assert_eq!(m.slave_state().r[1], 0xFFFF_FE11);
+    }
+}
+
+#[test]
+fn lean_tier_retires_the_same_architectural_results_in_fewer_clocks() {
+    // Multiply, a load-use pair, stack stores and loads, then spin.
+    let code = [
+        0xE105, // MOV #5,R1
+        0xE207, // MOV #7,R2
+        0x0127, // MUL.L R2,R1
+        0x031A, // STS MACL,R3
+        0x2F36, // MOV.L R3,@-R15
+        0x64F2, // MOV.L @R15,R4
+        0x344C, // ADD R4,R4
+        0x2F46, // MOV.L R4,@-R15
+        0x65F6, // MOV.L @R15+,R5
+        0x66F6, // MOV.L @R15+,R6
+        0x7501, // ADD #1,R5
+        0xAFFE, // BRA self
+        0x0009,
+    ];
+    let run = |lean: bool| {
+        run_program(&code, false, false, |m, _| {
+            m.fast.no_idle_repeat = true;
+            m.set_lean_cpu(lean);
+            m.bus.set_lean(lean);
+        })
+    };
+    let (modelled, lean) = (run(false), run(true));
+    for m in [&modelled, &lean] {
+        let state = m.cpu_state();
+        assert_eq!(
+            (state.r[3], state.r[4], state.r[5], state.r[6], state.macl),
+            (35, 70, 71, 35, 35)
+        );
+        assert_eq!(state.r[15], crate::bus::HIGH_WRAM + 0x10000);
+    }
+    // Both ran the same 300 clocks: without cache misses, bus waits and
+    // multiplier latency the lean tier spends more of them in the loop.
+    assert!(lean.cpu_state().instructions > modelled.cpu_state().instructions);
+}
+
+#[test]
+fn lean_tier_runs_the_original_guests_and_leaves_the_exact_scheduler_usable() {
+    let mut m = Machine::new();
+    m.set_fast_mode(true);
+    m.set_lean_cpu(true);
+    assert!(m.lean_cpu());
+    m.reset_media(hardware_lab()).unwrap();
+    enable_caches(&mut m);
+    for _ in 0..120 {
+        m.advance_frame().unwrap();
+    }
+    assert!(m.cpu_state().instructions > 100_000);
+    // The exact scheduler models the cache again: its lines must not hold
+    // bytes that lean stores bypassed.
+    m.set_fast_mode(false);
+    for _ in 0..4 {
+        m.advance_frame().unwrap();
+    }
+    m.set_fast_mode(true);
+    m.advance_frame().unwrap();
+}
