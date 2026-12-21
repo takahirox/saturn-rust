@@ -434,6 +434,7 @@ fn lean_tier_retires_the_same_architectural_results_in_fewer_clocks() {
         run_program(&code, false, false, |m, _| {
             m.fast.no_idle_repeat = true;
             m.set_lean_cpu(lean);
+            m.fast.lean_now = lean;
             m.bus.set_lean(lean);
         })
     };
@@ -491,6 +492,7 @@ fn cached_store_program(lean: bool, bypass: bool) -> u32 {
         enable_caches(m);
         m.fast.no_idle_repeat = true;
         m.set_lean_cpu(lean);
+        m.fast.lean_now = lean;
         m.bus.set_lean(bypass);
     });
     m.cpu_state().r[3]
@@ -517,4 +519,101 @@ fn a_system_reset_inside_a_lean_field_keeps_the_caches_bypassed() {
     assert!(m.bus.caches_bypassed());
     m.complete_hardware_boundary(Some(0x0D)).unwrap();
     assert!(m.bus.caches_bypassed());
+}
+
+/// Feed `fields` samples of one workload; the last answer.
+fn sample(
+    r: &mut super::Residency,
+    at: &mut (u64, u64),
+    fields: usize,
+    misses: u64,
+    lean: Option<bool>,
+) -> bool {
+    let mut resident = false;
+    for _ in 0..fields {
+        at.0 += 280_000;
+        at.1 += misses;
+        resident = r.observe(at.0, at.1, lean);
+    }
+    resident
+}
+
+#[test]
+fn a_workload_is_resident_after_64_fields_that_rarely_miss() {
+    let (mut r, mut at) = (super::Residency::default(), (0, 0));
+    // The first sample only sets the baseline.
+    assert!(!sample(&mut r, &mut at, 64, 200, None));
+    assert!(sample(&mut r, &mut at, 1, 200, None));
+    // One field that misses every 64th instruction starts over.
+    assert!(!sample(&mut r, &mut at, 1, 280_000 / 64, None));
+    assert!(!sample(&mut r, &mut at, 63, 200, None));
+    assert!(sample(&mut r, &mut at, 1, 200, None));
+    // A field of few instructions is not sustained execution.
+    at.1 += 1;
+    assert!(!r.observe(at.0 + 1000, at.1, None));
+}
+
+#[test]
+fn lean_playback_nominates_by_the_pace_map_and_backs_off_when_the_cache_disagrees() {
+    let (mut r, mut at) = (super::Residency::default(), (0, 0));
+    let (lean, cached) = (Some(true), Some(false));
+    // A refill every 20th instruction never nominates.
+    assert!(!sample(&mut r, &mut at, 200, 14_000, lean));
+    // A refill every 48th does, after 64 fields.
+    assert!(!sample(&mut r, &mut at, 63, 5_800, lean));
+    assert!(sample(&mut r, &mut at, 1, 5_800, lean));
+    // The first cached field mixes the two counts and is not judged. The
+    // cache model then disagrees: back to lean, with twice the patience.
+    assert!(sample(&mut r, &mut at, 1, 280_000, cached));
+    assert!(!sample(&mut r, &mut at, 1, 280_000 / 64, cached));
+    assert!(!sample(&mut r, &mut at, 1 + 127, 5_800, lean));
+    assert!(sample(&mut r, &mut at, 1, 5_800, lean));
+    // Sixty-four cached fields that hold restore the first patience.
+    assert!(sample(&mut r, &mut at, 1 + 64, 200, cached));
+    assert!(!sample(&mut r, &mut at, 1, 280_000, cached));
+    assert!(!sample(&mut r, &mut at, 1 + 63, 5_800, lean));
+    assert!(sample(&mut r, &mut at, 1, 5_800, lean));
+}
+
+/// A loop that stores every iteration, so it is never skipped as idle.
+fn resident_machine(handover: bool) -> Machine {
+    let code = [
+        0xD203, // MOV.L @(literal,PC),R2
+        0x7101, // ADD #1,R1
+        0x2212, // MOV.L R1,@R2
+        0x6322, // MOV.L @R2,R3
+        0xAFFB, // BRA to the ADD
+        0x0009, 0x0009, 0x0009, 0x0600, 0x0900,
+    ];
+    let mut m = run_program(&code, false, false, |m, start| {
+        assert_eq!(start + 0x800, 0x0600_0900);
+        enable_caches(m);
+        m.set_lean_cpu(true);
+    });
+    m.fast.handover = handover;
+    m
+}
+
+#[test]
+fn lean_playback_hands_a_resident_loop_to_the_cache_model_and_reads_its_stores() {
+    let mut tiers = Vec::new();
+    let mut m = resident_machine(true);
+    for _ in 0..70 {
+        m.advance_frame().unwrap();
+        tiers.push(m.lean_tier());
+        // Whichever tier ran, the load saw the store before it.
+        let state = m.cpu_state();
+        assert!(state.r[1].wrapping_sub(state.r[3]) <= 1);
+        assert_eq!(m.bus.caches_bypassed(), m.lean_tier());
+    }
+    assert!(m.cpu_state().instructions > 70 * 128 * 1024);
+    // The baseline sample, 64 resident fields, then the cached tier.
+    assert_eq!(tiers.iter().position(|lean| !lean), Some(65));
+    assert!(tiers[65..].iter().all(|lean| !lean));
+    // Without a hand-over the lean tier keeps the loop.
+    let mut m = resident_machine(false);
+    for _ in 0..70 {
+        m.advance_frame().unwrap();
+        assert!(m.lean_tier());
+    }
 }

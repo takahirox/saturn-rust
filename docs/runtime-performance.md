@@ -8484,7 +8484,8 @@ depended on the difference:
   which restores that pace without modelling the cache's contents.
 
 The region compiler rechecks the instruction cache on every entry, so it
-does not run in this tier.
+does not run in this tier. Where generated code is available, lean playback
+instead hands a resident workload to it (#345, below).
 
 ### Measurements
 
@@ -8534,3 +8535,60 @@ phone can sustain, gain the most. No phone measurement was taken.
   CPU runs the default tier: lean reads make no cycles to observe.
 - Only these five titles were tried. Other titles can depend on SH-2
   timing in ways the pace map does not cover.
+
+### Hand-over to generated code (#345)
+
+Lean interpretation beats the default tier where the guest keeps missing
+the cache, and loses to the region compiler where the guest sits in a few
+resident loops: Machi's book menu took 30% longer in lean than in the
+default tier. In the Wasm build lean playback therefore takes turns with
+generated code, choosing once per field:
+
+- The lean tier counts the master's pace-map refills. After 64 consecutive
+  fields of at least 128 Ki instructions with fewer than one refill per 32
+  instructions, the next field runs the default tier and the region
+  compiler, with the caches live again.
+- There the existing criterion applies (fewer than one cache miss or
+  cache-through access per 64 instructions). The first field that fails it
+  returns the master and the slave to the lean tier.
+- The pace map is direct-mapped and overstates misses differently from
+  the four-way cache, so the two can disagree. Each time the cached tier is
+  rejected before it has held for 64 fields, the lean tier waits twice as
+  long before nominating again (up to 4096 fields); 64 held fields restore
+  the first patience.
+
+Every input is a count of guest execution, so the choice replays
+identically; it does not depend on when a region finishes compiling,
+because generated code and the default interpreter retire the same clocks.
+Native builds have no generated code and stay in the lean tier. The policy
+itself is platform-independent and tested natively with the default
+interpreter standing in for generated code.
+
+Wasm (Node), Machi, Main thread time per field, minimum of four runs per
+field, all four configurations interleaved:
+
+| Scene | Default | Lean before | Lean with hand-over |
+| --- | ---: | ---: | ---: |
+| BIOS logo | 3.95 ms | 2.92 ms (−26%) | 2.92 ms (−26%) |
+| Chunsoft logo | 4.28 ms | 3.71 ms (−13%) | 3.72 ms (−13%) |
+| Book menu | 2.48 ms | 3.23 ms (+30%) | 2.47 ms (−1%) |
+| Guide text | 1.76 ms | 1.64 ms (−7%) | 1.64 ms (−7%) |
+| Story | 1.66 ms | 1.58 ms (−5%) | 1.58 ms (−5%) |
+| Picture transition | 5.36 ms | 3.99 ms (−26%) | 4.02 ms (−25%) |
+
+- With lean off, the Wasm build's picture and audio hashes over 9,272
+  fields of the Machi route and the native pictures and audio of the six
+  routes are identical to main.
+- With lean on, native output of the six routes is byte-identical to main
+  (no hand-over there). In Wasm the Machi route hands over for the book
+  menu and its 9,272 picture and audio hashes equal plain lean's.
+- A native build with the hand-over forced (default interpreter as the
+  cached tier) runs all six routes to their end. Machi hands over for the
+  menu (fields 3119–4203), Code R for 50 fields and Chaos Seed for 18;
+  Shining Force III and Virtua Fighter 2 never do. Machi, Shining Force III
+  and Virtua Fighter 2 stay byte-identical to plain lean, Code R differs
+  in 2 of 7,500 pictures, and Chaos Seed shows the same picture at the
+  same field on 86.5% of fields (98.6% within ±3) with the same end state.
+- Each hand-over invalidates both caches' address arrays, as entering or
+  leaving the lean tier already does.
+- Only the Machi route was run in Wasm. No browser or phone run was made.

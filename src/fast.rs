@@ -43,6 +43,84 @@ pub enum FieldProgress {
     Hold,
 }
 
+/// Field-boundary samples of the master's instruction and miss counts.
+/// Sustained cached execution amortizes compilation and the transition into
+/// generated code. Isolated bursts among repeated misses or short polling
+/// sequences do not.
+///
+/// Under lean playback the same samples choose the tier. Resident code runs
+/// faster compiled over the cache model than interpreted lean, and code that
+/// keeps missing the reverse, so the two take turns by workload. Every input
+/// is a guest-visible count: the choice replays identically.
+#[derive(Default)]
+struct Residency {
+    previous: Option<(u64, u64)>,
+    resident: u16,
+    /// Lean playback: fields of resident execution that nominate the cached
+    /// tier, and fields it has then held.
+    patience: u16,
+    held: u16,
+    sampled_lean: bool,
+}
+impl Residency {
+    const FIELDS: u16 = 64;
+    /// `lean` is `None` without lean playback. Otherwise it tells whether
+    /// the field ran the lean tier, where `external` counts pace-map refills
+    /// in place of cache misses. Returns whether the workload is resident.
+    fn observe(&mut self, retired: u64, external: u64, lean: Option<bool>) -> bool {
+        let tier = lean.unwrap_or(false);
+        let switched = std::mem::replace(&mut self.sampled_lean, tier) != tier;
+        let Some((a, b)) = self.previous.replace((retired, external)) else {
+            return false;
+        };
+        if switched {
+            // The tiers count different events: skip the mixed sample.
+            return !tier;
+        }
+        let instructions = retired.saturating_sub(a);
+        let misses = external.wrapping_sub(b);
+        // The direct-mapped pace map refills more often than the four-way
+        // cache misses: a looser bound nominates, the cache model confirms.
+        let bound = if tier { 32 } else { 64 };
+        let useful = instructions >= 128 * 1024 && misses < instructions / bound;
+        if lean == Some(false) {
+            if useful {
+                self.held = self.held.saturating_add(1);
+                if self.held >= Self::FIELDS {
+                    self.patience = Self::FIELDS;
+                }
+                return true;
+            }
+            // The cache model disagreed with the pace map: wait longer each
+            // time before nominating again.
+            if self.held < Self::FIELDS {
+                self.patience = (self.patience.max(Self::FIELDS) * 2).min(4096);
+            }
+            self.held = 0;
+            self.resident = 0;
+            return false;
+        }
+        // Require a sustained run before starting the compiler. On a switch
+        // to a memory-bound workload, decline by the next field instead of
+        // starting compilation for the newly encountered instruction lines.
+        self.resident = if useful {
+            self.resident.saturating_add(1)
+        } else {
+            0
+        };
+        let patience = if tier {
+            self.patience.max(Self::FIELDS)
+        } else {
+            Self::FIELDS
+        };
+        if self.resident >= patience {
+            self.held = 0;
+            return true;
+        }
+        false
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Fast {
     pub(crate) enabled: bool,
@@ -51,6 +129,17 @@ pub(crate) struct Fast {
     /// Lean playback: where each CPU last branched back, and the store
     /// count then.
     lean_loop: [(u32, u64); 2],
+    /// The lean tier interprets the running field. Latched with the caches'
+    /// bypass, which must not change under a tier.
+    lean_now: bool,
+    residency: Residency,
+    /// The master's workload is resident (see `Residency`).
+    resident: bool,
+    /// Lean playback hands resident workloads to the default tier where no
+    /// generated code exists. Slower: only tests select it, to exercise the
+    /// hand-over the Wasm build makes.
+    #[cfg(not(all(target_arch = "wasm32", feature = "sound-worker")))]
+    pub(crate) handover: bool,
     #[cfg(all(target_arch = "wasm32", feature = "sound-worker"))]
     regions: Box<graph::Graph>,
     #[cfg(all(target_arch = "wasm32", feature = "sound-worker"))]
@@ -153,8 +242,9 @@ impl Fast {
         #[cfg(all(target_arch = "wasm32", feature = "sound-worker"))]
         {
             self.use_regions = false;
-            self.regions.clear_history();
         }
+        self.resident = false;
+        self.residency = Residency::default();
         self.idle = [None; 2];
         self.idle_skip = [const { None }; 2];
         self.unrepeatable = [None; 2];
@@ -182,6 +272,21 @@ impl Machine {
     }
     pub fn lean_cpu(&self) -> bool {
         self.fast.lean
+    }
+    /// The lean tier interprets the running relaxed field.
+    pub(crate) fn lean_tier(&self) -> bool {
+        self.fast.lean_now
+    }
+    /// Lean playback gives a resident workload to the cache-model tier.
+    fn hands_over(&self) -> bool {
+        #[cfg(all(target_arch = "wasm32", feature = "sound-worker"))]
+        {
+            self.fast.regions.usable()
+        }
+        #[cfg(not(all(target_arch = "wasm32", feature = "sound-worker")))]
+        {
+            self.fast.handover
+        }
     }
 
     /// The exact scheduler can leave an instruction between bus phases.
@@ -223,7 +328,10 @@ impl Machine {
         };
         self.bus.set_fast_running(true);
         // A reset rebuilt the caches, or the exact scheduler restored them.
-        self.bus.set_lean(self.fast.lean);
+        // Generated code runs over the cache model, so a resident workload
+        // leaves the lean tier for it.
+        self.fast.lean_now = self.fast.lean && !(self.fast.resident && self.hands_over());
+        self.bus.set_lean(self.fast.lean_now);
         let result = self.run_fast_fields(target);
         if let Ok(progress @ (FieldProgress::Yield | FieldProgress::Hold)) = result {
             // A host can drain video before resuming the field. Attach the
@@ -235,14 +343,21 @@ impl Machine {
             self.fast.resume = Some((self.bus.main_clocks, self.fast.time));
             return Ok(progress);
         }
+        // A remote sound yield is not a field boundary. Observe only
+        // complete windows and never alter the device or CPU deadline.
+        let external = if self.fast.lean_now {
+            self.bus.lean_refills()
+        } else {
+            self.bus.cpu_external_accesses[0].get()
+        };
+        self.fast.resident = self.fast.residency.observe(
+            self.cpu.state().instructions,
+            external,
+            self.fast.lean.then_some(self.fast.lean_now),
+        );
         #[cfg(all(target_arch = "wasm32", feature = "sound-worker"))]
         {
-            // A remote sound yield is not a field boundary. Observe only
-            // complete windows and never alter the device or CPU deadline.
-            self.fast.use_regions = self.fast.regions.observe(
-                self.cpu.state().instructions,
-                self.bus.cpu_external_accesses[0].get(),
-            );
+            self.fast.use_regions = self.fast.resident && self.fast.regions.usable();
         }
         self.end_fast_run();
         result
@@ -441,7 +556,7 @@ impl Machine {
             };
             #[cfg(all(target_arch = "wasm32", feature = "sound-worker"))]
             let compiled = self.fast.use_regions
-                && !self.fast.lean
+                && !self.fast.lean_now
                 && first
                 && !slave
                 && !deferred
@@ -637,7 +752,7 @@ impl Machine {
         } else {
             &mut self.cpu
         };
-        let lean = self.fast.lean && self.bus.lean_allowed(processor);
+        let lean = self.fast.lean_now && self.bus.lean_allowed(processor);
         let mut bus = self.bus.for_cpu(processor);
         let time = &mut self.fast.time[i];
         let mut retired = 0;

@@ -13,8 +13,6 @@ pub(super) struct Graph {
     pub stats: [u32; 12],
     unavailable: bool,
     pub(super) interpret_only: bool,
-    previous: Option<(u64, u64)>,
-    resident: u8,
 }
 // Only the leading words are exposed to Wasm. The callback borrows and
 // start clock stay private. Slots 0–7 are GPR address and control registers,
@@ -105,30 +103,9 @@ unsafe extern "C" fn inspect(port: *mut Port, op: u32) -> u32 {
     0
 }
 impl Graph {
-    pub(super) fn clear_history(&mut self) {
-        self.previous = None;
-        self.resident = 0;
-    }
-
-    // Sample existing counters at field boundaries. Sustained cached execution
-    // amortizes compilation and the transition into generated code. Isolated
-    // bursts among repeated misses or short polling sequences do not.
-    pub(super) fn observe(&mut self, retired: u64, external: u64) -> bool {
-        let Some((a, b)) = self.previous.replace((retired, external)) else {
-            return false;
-        };
-        let instructions = retired.saturating_sub(a);
-        let misses = external.wrapping_sub(b);
-        let useful = instructions >= 128 * 1024 && misses < instructions / 64;
-        // Require a sustained run before starting the compiler. On a switch
-        // to a memory-bound workload, decline by the next field instead of
-        // starting compilation for the newly encountered instruction lines.
-        self.resident = if useful {
-            self.resident.saturating_add(1)
-        } else {
-            0
-        };
-        !self.interpret_only && !self.unavailable && self.resident >= 64
+    /// Generated code can run: a compiler exists and it is not disabled.
+    pub(super) fn usable(&self) -> bool {
+        !self.interpret_only && !self.unavailable
     }
 
     #[cold]

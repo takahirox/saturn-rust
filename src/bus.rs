@@ -585,6 +585,8 @@ pub struct Bus {
     lean_purges: [u32; 2],
     lean_warm: Box<[[Cell<u32>; 256]; 2]>,
     lean_debt: [Cell<u32>; 2],
+    /// Lines the master's pace map has refilled.
+    lean_refills: Cell<u64>,
     /// Relaxed playback: a write strobed the slave's input capture and the
     /// slave has not yet caught up with it.
     slave_strobed: bool,
@@ -833,6 +835,7 @@ impl Default for Bus {
                 std::array::from_fn(|_| Cell::new(u32::MAX))
             })),
             lean_debt: Default::default(),
+            lean_refills: Cell::new(0),
             slave_strobed: false,
             fast_video: false,
             fast_vdp1_busy: [Cell::new(0), Cell::new(0)],
@@ -1004,6 +1007,9 @@ impl Bus {
     #[cfg(test)]
     pub(crate) fn caches_bypassed(&self) -> bool {
         self.cache.iter().all(|cache| cache.borrow().bypassed())
+    }
+    pub(crate) fn lean_refills(&self) -> u64 {
+        self.lean_refills.get()
     }
     pub(crate) fn set_lean(&mut self, lean: bool) {
         for cache in &mut self.cache {
@@ -2849,6 +2855,10 @@ impl CpuBus<'_> {
             return 0;
         }
         warm.set(line);
+        if self.processor == Processor::Master {
+            let refills = &self.bus.lean_refills;
+            refills.set(refills.get() + 1);
+        }
         LEAN_REFILL
     }
     /// The Work RAM behind a cacheable or cache-through address.
