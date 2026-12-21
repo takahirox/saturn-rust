@@ -8452,14 +8452,15 @@ remote Sound owner) produce the same picture digest on every field and the
 same audio bytes as main. With the journal candidate compiled in, the Wasm build's per-field picture and audio
 digests over 9,272 fields of the Machi story route equal main's.
 
-## Lean SH-2 tier (opt-in, #343)
+## Lean SH-2 tier (#343)
 
 Against a faster reference emulator the largest remaining difference in
 the heavy scenes is not instruction decoding but the SH-2 timing models
 that relaxed playback still runs per instruction: the cache, external bus
 waits, the prefetch, load-use delay and multiplier latency. `Machine::
-set_lean_cpu` (web: `?cpu=lean`) selects a relaxed tier without them. It is
-off by default.
+set_lean_cpu` selects a relaxed tier without them. The library leaves it
+off; the web player turns it on unless the page is opened with
+`?cpu=timed` (see "Lean by default in the web player" below).
 
 An instruction costs its execution states, one clock per memory operand,
 the on-chip DMAC's cycle-steal share, and a refill charge from a small
@@ -8621,3 +8622,25 @@ mode a selection can settle up to about 17 clocks late across a slice
 boundary, never early. The analog pad's handshake delay takes no lead;
 guests poll its TL line. The exact scheduler is unaffected. The six retail routes, which read their pads
 through INTBACK, stay byte-identical in both tiers.
+
+### Lean by default in the web player (#347)
+
+With the hand-over in place no measured scene is slower with lean on, so
+the web player selects it for relaxed playback. `?cpu=timed` keeps the
+cache and bus models for a title that depends on them; `?timing=exact`
+still selects the cycle scheduler, where the lean setting has no effect.
+`Machine` itself still defaults to the modelled tier, so native callers
+and the test suite are unchanged.
+
+The first attempt at this default froze the bundled Star Collector: the
+lean tier read a pad bank before its selection had settled (#349, above).
+That was found by the browser suite, not by the retail routes, which read
+their pads through INTBACK. The compatibility evidence is otherwise the
+sections above: five retail titles, of which three needed pace fixes, and
+the bundled guests the browser suite plays through the player. A title
+outside them can misbehave under the new default and should be retried
+with `?cpu=timed`. `?cpu=lean` is no longer needed and is ignored.
+
+`scripts/benchmark-player.mjs` opens the player as a user does and so
+measures the lean tier from this change on; pass `--cpu timed` to compare
+with earlier baselines.

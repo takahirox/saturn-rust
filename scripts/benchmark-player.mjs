@@ -16,6 +16,8 @@ const {values} = parseArgs({options:{
   fields:{type:"string"},"display-filter":{type:"string"},
   "min-colors":{type:"string",default:"1"},label:{type:"string",default:"player"},
   unpaced:{type:"boolean",default:false},throttle:{type:"string",default:"1"},gpu:{type:"boolean",default:false},"expect-sound-worker":{type:"boolean",default:false},
+  // "timed" keeps the SH-2 cache and bus models the player drops by default.
+  cpu:{type:"string"},
 }});
 const web = resolve(values.web), pkg = resolve(values.pkg ?? web + "/pkg"), label = values.label;
 const warmup = Number(values.warmup), seconds = Number(values.seconds), runs = Number(values.runs), minColors = Number(values["min-colors"]);
@@ -140,7 +142,8 @@ try {
     if (req.url().startsWith(origin + "/") && req.method() === "GET" && !req.postData()) return route.continue();
     requests.push({ externalOrWrite:true }); return route.abort();
   });
-  await page.goto(origin);
+  assert(values.cpu === undefined || values.cpu === "timed", "cpu must be timed");
+  await page.goto(origin + (values.cpu ? "/?cpu=timed" : ""));
   const playback = page.locator("#play, #start:not([hidden]), #pause:not([hidden])");
   await page.waitForFunction(() => document.getElementById("status").textContent === "Ready");
   if (bios) {
