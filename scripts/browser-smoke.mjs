@@ -125,6 +125,16 @@ try {
   await page.waitForFunction(() => document.getElementById("status").textContent === "Ready");
   // The normal player keeps real-time speed with relaxed playback timing.
   assert.equal(await page.evaluate(async () => (await import("./app.js")).emulator.fast_mode()), true);
+  {
+    const romText0 = await readFile("tests/fixtures/clock.hex", "utf8");
+    console.log("DIAG init", JSON.stringify(await page.evaluate(async ({ romText }) => {
+      const rom = new Uint8Array(524288), view = new DataView(rom.buffer);
+      for (const line of romText.split(/\r?\n/)) { if (!line || line.startsWith("#")) continue; const [a, ...w] = line.split(/\s+/); let at = parseInt(a, 16); for (const x of w) { view.setUint16(at, parseInt(x, 16)); at += 2; } }
+      const { default: init, Emulator } = await import("./pkg/saturn_rust.js"); await init();
+      const run = () => { const m = new Emulator(); m.reset_bios(rom); const t = performance.now(); for (let i = 0; i < 100; i++) m.run_steps(10000); const ms = Math.round(performance.now() - t); m.free(); return ms; };
+      return [run(), run(), run(), run()];
+    }, { romText: romText0 })));
+  }
   // Relaxed playback runs the lean SH-2 tier unless `?cpu=timed` is given.
   assert.equal(await page.evaluate(async () => (await import("./app.js")).emulator.lean_cpu()), true);
   await timings.instrument(page);
@@ -924,15 +934,8 @@ try {
       if (toggle) { await emulator.set_lean_cpu(false); out.off = run(); await emulator.set_lean_cpu(true); out.on = run(); }
       return out;
     }, { romText, toggle });
-    console.log("DIAG shared", JSON.stringify(await bench(page, true)));
-    for (const q of ["?cpu=timed", ""]) {
-      const other = await page.context().newPage();
-      await other.goto(address + prefix + q);
-      await other.waitForFunction(() => document.getElementById("status").textContent === "Ready");
-      console.log("DIAG fresh", q, JSON.stringify(await bench(other, false)));
-      await other.close();
-    }
-    await page.bringToFront();
+    globalThis.__bench = bench;
+    console.log("DIAG clock", JSON.stringify(await bench(page, true)));
   }
   // Real PLL command deadlines/reset domains, through original BIOS and HLE.
   const clockIso=await readFile("tests/fixtures/clock.iso");
