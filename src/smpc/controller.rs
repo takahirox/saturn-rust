@@ -100,6 +100,13 @@ impl DigitalMux {
     /// relaxed playback advances only after the CPUs' slice.
     pub fn select(&mut self, select: u8, lead: u32) {
         let select = select & 0x60;
+        // A selection that settled before this CPU's time is the bank held.
+        if let Some((settled, remaining)) = self.pending
+            && lead >= remaining
+        {
+            self.select = settled;
+            self.pending = None;
+        }
         if self.pending.map_or(self.select, |(s, _)| s) != select {
             self.pending = if select == self.select {
                 None

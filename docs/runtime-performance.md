@@ -8615,6 +8615,9 @@ a slice boundary; in the lean tier they do not, the direction bank was
 read as Start, and the game restarted every frame.
 
 A selection and a pad read now carry how far the issuing CPU stands ahead
-of the board, and the selection settles at the CPU's own time. The exact
-scheduler is unaffected. The six retail routes, which read their pads
+of the board, and the selection settles at the CPU's own time. The lead
+is in main clocks and the countdown in reference clocks: in the 352-dot
+mode a selection can settle up to about 17 clocks late across a slice
+boundary, never early. The analog pad's handshake delay takes no lead;
+guests poll its TL line. The exact scheduler is unaffected. The six retail routes, which read their pads
 through INTBACK, stay byte-identical in both tiers.

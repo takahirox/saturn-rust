@@ -772,7 +772,9 @@ impl Smpc {
                 let pins = if self.analog[port].is_some() {
                     (select & 0x60) | self.handshake[port].pins()
                 } else {
-                    let nibble = self.digital[port].nibble(self.buttons[port], lead);
+                    // Clocks a quiet interval has parked count as elapsed.
+                    let parked = self.quiet_interval.map_or(0, |interval| interval.elapsed);
+                    let nibble = self.digital[port].nibble(self.buttons[port], lead + parked);
                     (select & 0x60) | 0x10 | nibble
                 };
                 Ok((self.pdr[port] & self.ddr[port]) | (pins & !self.ddr[port]))
