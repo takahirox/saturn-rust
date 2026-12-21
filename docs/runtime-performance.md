@@ -8528,5 +8528,9 @@ phone can sustain, gain the most. No phone measurement was taken.
   builds whose timing differs.
 - Audio lengths, silent runs and loudness are comparable. Audio was not
   judged by ear.
+- Entering or leaving the tier invalidates both caches' address arrays,
+  so a guest reading the address array sees no valid lines afterwards.
+- While the other CPU's break controller monitors external bus cycles, a
+  CPU runs the default tier: lean reads make no cycles to observe.
 - Only these five titles were tried. Other titles can depend on SH-2
   timing in ways the pace map does not cover.

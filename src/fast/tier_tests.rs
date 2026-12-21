@@ -452,7 +452,7 @@ fn lean_tier_retires_the_same_architectural_results_in_fewer_clocks() {
 }
 
 #[test]
-fn lean_tier_runs_the_original_guests_and_leaves_the_exact_scheduler_usable() {
+fn lean_tier_runs_the_hardware_guest_and_hands_over_to_the_exact_scheduler() {
     let mut m = Machine::new();
     m.set_fast_mode(true);
     m.set_lean_cpu(true);
@@ -463,12 +463,58 @@ fn lean_tier_runs_the_original_guests_and_leaves_the_exact_scheduler_usable() {
         m.advance_frame().unwrap();
     }
     assert!(m.cpu_state().instructions > 100_000);
-    // The exact scheduler models the cache again: its lines must not hold
-    // bytes that lean stores bypassed.
+    // Hand over to the exact scheduler and back without a fault.
     m.set_fast_mode(false);
     for _ in 0..4 {
         m.advance_frame().unwrap();
     }
     m.set_fast_mode(true);
     m.advance_frame().unwrap();
+}
+
+/// With the cache enabled: fill a line through the ordinary step, store to
+/// it, read it back. R3 = 1 only if the read saw the store.
+fn cached_store_program(lean: bool, bypass: bool) -> u32 {
+    let code = [
+        0xD004, // MOV.L @(literal,PC),R0
+        0x401E, // LDC R0,GBR
+        0xE000, // MOV #0,R0
+        0xCF01, // OR.B #1,@(R0,GBR): read-modify-write, ordinary step
+        0xC000, // MOV.B R0,@(0,GBR): store 0
+        0xCC01, // TST.B #1,@(R0,GBR): ordinary step
+        0x0329, // MOVT R3
+        0xAFFE, // BRA self
+        0x0009, 0x0009, 0x0600, 0x0900,
+    ];
+    let m = run_program(&code, false, false, |m, start| {
+        assert_eq!(start + 0x800, 0x0600_0900);
+        enable_caches(m);
+        m.fast.no_idle_repeat = true;
+        m.set_lean_cpu(lean);
+        m.bus.set_lean(bypass);
+    });
+    m.cpu_state().r[3]
+}
+
+#[test]
+fn lean_stores_are_read_back_with_the_cache_enabled() {
+    assert_eq!(cached_store_program(false, false), 1);
+    assert_eq!(cached_store_program(true, true), 1);
+    // Without the bypass the second read hits the line filled before the
+    // store, which went to RAM alone.
+    assert_eq!(cached_store_program(true, false), 0);
+}
+
+#[test]
+fn a_system_reset_inside_a_lean_field_keeps_the_caches_bypassed() {
+    let mut m = Machine::new();
+    m.set_fast_mode(true);
+    m.set_lean_cpu(true);
+    m.reset_media(hardware_lab()).unwrap();
+    m.advance_frame().unwrap();
+    m.bus.set_fast_running(true);
+    m.bus.set_lean(true);
+    assert!(m.bus.caches_bypassed());
+    m.complete_hardware_boundary(Some(0x0D)).unwrap();
+    assert!(m.bus.caches_bypassed());
 }

@@ -298,6 +298,8 @@ impl Machine {
                     self.fast_run_cpu(Processor::Slave, at)?;
                     #[cfg(any(test, feature = "sound-worker"))]
                     if self.bus.take_remote_sound_hold() {
+                        // Resume the catch-up: the master returns at once.
+                        self.bus.keep_slave_strobe();
                         return Ok(FieldProgress::Hold);
                     }
                 }
@@ -635,11 +637,11 @@ impl Machine {
         } else {
             &mut self.cpu
         };
+        let lean = self.fast.lean && self.bus.lean_allowed(processor);
         let mut bus = self.bus.for_cpu(processor);
         let time = &mut self.fast.time[i];
         let mut retired = 0;
         let mut outcome = Relaxed::Retired;
-        let lean = self.fast.lean;
         if lean {
             cpu.enter_lean(&mut bus);
         }

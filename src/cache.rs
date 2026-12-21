@@ -303,6 +303,10 @@ impl Cache {
     }
     /// Purges the guest has requested: lean playback, which keeps no lines,
     /// charges the refills that follow one.
+    #[cfg(test)]
+    pub(crate) fn bypassed(&self) -> bool {
+        self.bypass
+    }
     pub(crate) fn purges(&self) -> u32 {
         self.purges
     }

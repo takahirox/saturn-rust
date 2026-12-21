@@ -585,8 +585,8 @@ pub struct Bus {
     lean_purges: [u32; 2],
     lean_warm: Box<[[Cell<u32>; 256]; 2]>,
     lean_debt: [Cell<u32>; 2],
-    /// Relaxed playback: the master strobed the slave's input capture and
-    /// the slave has not yet caught up with it.
+    /// Relaxed playback: a write strobed the slave's input capture and the
+    /// slave has not yet caught up with it.
     slave_strobed: bool,
     /// Relaxed playback renders whole lines without VRAM access-slot timing.
     fast_video: bool,
@@ -983,15 +983,28 @@ impl Bus {
             .map(|r| (r.level, r.vector))
     }
 
-    /// Relaxed playback samples the live request at each instruction boundary.
-    /// Relaxed playback: the master strobed the slave (see `slave_strobed`).
+    /// Relaxed playback: the slave was strobed (see the `slave_strobed` field).
     pub(crate) fn slave_strobed(&self) -> bool {
         self.slave_strobed
     }
     pub(crate) fn take_slave_strobe(&mut self) -> bool {
         std::mem::take(&mut self.slave_strobed)
     }
+    /// The slave's catch-up was interrupted; finish it before the master.
+    pub(crate) fn keep_slave_strobe(&mut self) {
+        self.slave_strobed = true;
+    }
+    /// The lean tier's reads make no bus cycles for the other CPU's
+    /// external-bus break monitor to observe.
+    pub(crate) fn lean_allowed(&self, processor: Processor) -> bool {
+        !self.onchip[1 - processor as usize].monitors_external_bus()
+    }
+    /// Relaxed playback samples the live request at each instruction boundary.
     /// Lean playback bypasses both CPUs' caches (see `Cache::set_bypass`).
+    #[cfg(test)]
+    pub(crate) fn caches_bypassed(&self) -> bool {
+        self.cache.iter().all(|cache| cache.borrow().bypassed())
+    }
     pub(crate) fn set_lean(&mut self, lean: bool) {
         for cache in &mut self.cache {
             cache.get_mut().set_bypass(lean);
@@ -1025,6 +1038,9 @@ impl Bus {
         }
         stalled.set(false);
         false
+    }
+    pub(crate) fn fast_running(&self) -> bool {
+        self.fast_running
     }
     pub(crate) fn set_fast_running(&mut self, running: bool) {
         if running && !self.fast_running {
@@ -2835,6 +2851,7 @@ impl CpuBus<'_> {
         warm.set(line);
         LEAN_REFILL
     }
+    /// The Work RAM behind a cacheable or cache-through address.
     fn lean_ram(&self, address: u32) -> Option<(&[u8; WRAM_SIZE], usize)> {
         let ram = if address & HIGH_MASK == HIGH_WRAM {
             &self.bus.high
