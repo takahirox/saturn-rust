@@ -2019,7 +2019,7 @@ impl Machine {
                 self.bus.set_fast_video(self.fast.enabled);
                 // The rebuilt caches would otherwise serve the rest of a
                 // lean field, whose direct stores do not update them.
-                self.bus.set_lean(self.lean_cpu() && relaxed);
+                self.bus.set_lean(self.lean_tier() && relaxed);
                 self.cpu = Cpu::default();
                 self.slave = Cpu::default();
                 self.nmi_pending = false;

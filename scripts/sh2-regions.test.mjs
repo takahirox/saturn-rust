@@ -84,7 +84,7 @@ function writableProgram() {
   return image;
 }
 
-test("linked SH-2 code matches the interpreter across deadlines and a new program at the same address", () => {
+function checkLinked(lean) {
   const module = readFileSync(new URL("../web/pkg/saturn_rust_bg.wasm", import.meta.url));
   initSync({ module });
   const control = new Emulator(),
@@ -95,6 +95,7 @@ test("linked SH-2 code matches the interpreter across deadlines and a new progra
       for (const machine of [control, candidate]) {
         machine.reset_bios(bytes);
         machine.set_fast_mode(true);
+        machine.set_lean_cpu(lean);
         machine.region_interpret(machine === control);
       }
       const before = candidate.region_stats();
@@ -131,7 +132,12 @@ test("linked SH-2 code matches the interpreter across deadlines and a new progra
     control.free();
     candidate.free();
   }
-});
+}
+test("linked SH-2 code matches the interpreter across deadlines and a new program at the same address", () =>
+  checkLinked(false));
+// Lean playback hands the resident loop to generated code. The forced
+// interpreter must leave and rejoin the lean tier at the same fields.
+test("lean playback hands a resident loop to linked code as the interpreter does", () => checkLinked(true));
 
 test("a browser without Wasm tail calls stays on the interpreter", async () => {
   const fallback = await import("../web/pkg/saturn_rust.js?fallback-test");
