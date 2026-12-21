@@ -127,13 +127,6 @@ try {
   assert.equal(await page.evaluate(async () => (await import("./app.js")).emulator.fast_mode()), true);
   // Relaxed playback runs the lean SH-2 tier unless `?cpu=timed` is given.
   assert.equal(await page.evaluate(async () => (await import("./app.js")).emulator.lean_cpu()), true);
-  {
-    const timed = await page.context().newPage();
-    await timed.goto(address + prefix + "?cpu=timed");
-    await timed.waitForFunction(() => document.getElementById("status").textContent === "Ready");
-    assert.equal(await timed.evaluate(async () => (await import("./app.js")).emulator.lean_cpu()), false);
-    await timed.close();
-  }
   await timings.instrument(page);
   for (const [asset, mime] of [
     ["", "text/html"], ["style.css", "text/css"], ["app.js", "javascript"], ["crt-display.js", "javascript"],
@@ -223,9 +216,10 @@ try {
           fresh.on("pageerror", error => errors.push(error.message));
           // Hardware scenarios assert cycle-level results; select the exact
           // scheduler instead of the player's relaxed playback timing.
-          await fresh.goto(address + prefix + "?timing=exact");
+          await fresh.goto(address + prefix + "?timing=exact&cpu=timed");
           await fresh.waitForFunction(() => document.getElementById("status").textContent === "Ready");
           assert.equal(await fresh.evaluate(async () => (await import("./app.js")).emulator.fast_mode()), false);
+          assert.equal(await fresh.evaluate(async () => (await import("./app.js")).emulator.lean_cpu()), false);
           await timings.instrument(fresh);
           await fresh.locator("#view-debug").click();
           await fresh.locator("#settings > summary").click();
