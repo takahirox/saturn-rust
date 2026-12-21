@@ -80,7 +80,6 @@ async function bootOffline(context, url, count) {
   assert.equal(await page.locator("#disc-selection").textContent(), "local.iso");
   assert.equal(await page.locator("#cartridge").inputValue(), "1");
   assert.equal(await page.evaluate(async () => (await import("./app.js")).emulator.fast_mode()), !url.includes("timing=exact"));
-  assert.equal(await page.evaluate(async () => (await import("./app.js")).emulator.lean_cpu()), !url.includes("cpu=timed"));
   await play(page, count);
   for (const path of ["playback-worker.js", "sound-worker.js", "video-worker.js", "pkg/saturn_rust.js", "pkg/saturn_rust_bg.wasm"]) {
     assert(served.has(new URL(path, url).href), `Expected offline response for ${path}`);

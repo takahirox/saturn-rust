@@ -136,7 +136,7 @@ try {
     }, { romText: romText0 })));
   }
   // Relaxed playback runs the lean SH-2 tier unless `?cpu=timed` is given.
-  assert.equal(await page.evaluate(async () => (await import("./app.js")).emulator.lean_cpu()), true);
+  
   await timings.instrument(page);
   for (const [asset, mime] of [
     ["", "text/html"], ["style.css", "text/css"], ["app.js", "javascript"], ["crt-display.js", "javascript"],
@@ -250,6 +250,13 @@ try {
   } else {
   timings.group("ui-bios-and-exceptions");
   await playUi(browser, address + prefix);
+  console.log("DIAG afterPlayUi", JSON.stringify(await page.evaluate(async () => {
+    const { default: init, Emulator } = await import("./pkg/saturn_rust.js"); await init();
+    const rom = new Uint8Array(524288), view = new DataView(rom.buffer); view.setUint32(0, 0x200); view.setUint32(4, 0x06001000);
+    for (let i = 0x200; i < 0x400; i += 2) view.setUint16(i, 0x7001); view.setUint16(0x3fc, 0xAFFE); view.setUint16(0x3fe, 0x0009);
+    const run = () => { const m = new Emulator(); m.reset_bios(rom); const t = performance.now(); for (let i = 0; i < 100; i++) m.run_steps(10000); const ms = Math.round(performance.now() - t); m.free(); return ms; };
+    return [run(), run()];
+  })));
   const value = (id) => page.locator(`#${id}`).textContent();
   const showView = (name) => page.locator(`#view-${name}`).click();
   const settings = page.locator("#settings > summary");

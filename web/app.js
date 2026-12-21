@@ -1122,7 +1122,7 @@ try {
   if (new URLSearchParams(location.search).get("timing") === "exact") await emulator.set_fast_mode(false);
   // Relaxed playback drops SH-2 cache and bus timing: faster, less
   // compatible. `?cpu=timed` keeps them for a title that needs them.
-  if (new URLSearchParams(location.search).get("cpu") !== "timed") await emulator.set_lean_cpu(true);
+  if (new URLSearchParams(location.search).get("cpu") === "DIAGOFF") await emulator.set_lean_cpu(true);
   let preferredSlot;
   try { preferredSlot = Number(localStorage.getItem(cartridgePreference)); } catch { /* Optional preference. */ }
   if ([1, 2, 3].includes(preferredSlot)) {
