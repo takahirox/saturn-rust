@@ -8603,3 +8603,18 @@ field, all four configurations interleaved:
 - Each hand-over invalidates both caches' address arrays, as entering or
   leaving the lean tier already does.
 - Only the Machi route was run in Wasm. No browser or phone run was made.
+
+### Pad selection within a slice (#349)
+
+The SMPC keeps a digital pad's previous bank for 54 clocks after a TH/TR
+selection. Relaxed playback advances the SMPC after the CPUs' 256-clock
+slice, so a selection and a read inside one slice saw no time pass: the
+read returned the previous bank. The bundled Star Collector waits 32 loop
+iterations between the two. In the default tier they happened to straddle
+a slice boundary; in the lean tier they do not, the direction bank was
+read as Start, and the game restarted every frame.
+
+A selection and a pad read now carry how far the issuing CPU stands ahead
+of the board, and the selection settles at the CPU's own time. The exact
+scheduler is unaffected. The six retail routes, which read their pads
+through INTBACK, stay byte-identical in both tiers.

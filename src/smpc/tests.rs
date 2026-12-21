@@ -173,6 +173,26 @@ fn command_report_survives_status_publication_continue_break_and_rejected_writes
 }
 
 #[test]
+fn a_cpu_ahead_of_the_device_sees_its_selection_settle_at_its_own_time() {
+    // Relaxed playback: the CPU selects 100 clocks ahead of the SMPC and
+    // reads before the SMPC has advanced at all.
+    let mut s = Smpc::default();
+    s.write(SMPC + 0x7D, 3).unwrap();
+    s.write(SMPC + 0x79, 0x60).unwrap();
+    s.write(SMPC + 0x75, 0x60).unwrap();
+    s.set_buttons(0x842);
+    s.write_ahead(Processor::Master, SMPC + 0x75, 0x20, 100)
+        .unwrap();
+    assert_eq!(s.read_ahead(SMPC + 0x75, 153).unwrap() & 15, 0xC);
+    assert_eq!(s.read_ahead(SMPC + 0x75, 154).unwrap() & 15, 0xD);
+    // The device then catches up over the same clocks.
+    s.advance_clocks(153);
+    assert_eq!(s.read(SMPC + 0x75).unwrap() & 15, 0xC);
+    s.advance_clocks(1);
+    assert_eq!(s.read(SMPC + 0x75).unwrap() & 15, 0xD);
+}
+
+#[test]
 fn digital_selection_settles_after_two_microseconds_independently_on_both_ports() {
     // ST-169 §3.4, table3.36; no assumed success from immediate readback.
     for chunk in [1, 3, 8, 53] {
