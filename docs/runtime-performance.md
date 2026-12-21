@@ -8458,8 +8458,9 @@ Against a faster reference emulator the largest remaining difference in
 the heavy scenes is not instruction decoding but the SH-2 timing models
 that relaxed playback still runs per instruction: the cache, external bus
 waits, the prefetch, load-use delay and multiplier latency. `Machine::
-set_lean_cpu` (web: `?cpu=lean`) selects a relaxed tier without them. It is
-off by default.
+set_lean_cpu` selects a relaxed tier without them. The library leaves it
+off; the web player turns it on unless the page is opened with
+`?cpu=timed` (see "Lean by default in the web player" below).
 
 An instruction costs its execution states, one clock per memory operand,
 the on-chip DMAC's cycle-steal share, and a refill charge from a small
@@ -8603,3 +8604,16 @@ field, all four configurations interleaved:
 - Each hand-over invalidates both caches' address arrays, as entering or
   leaving the lean tier already does.
 - Only the Machi route was run in Wasm. No browser or phone run was made.
+
+### Lean by default in the web player (#347)
+
+With the hand-over in place no measured scene is slower with lean on, so
+the web player selects it for relaxed playback. `?cpu=timed` keeps the
+cache and bus models for a title that depends on them; `?timing=exact`
+still selects the cycle scheduler, where the lean setting has no effect.
+`Machine` itself still defaults to the modelled tier, so native callers
+and the test suite are unchanged.
+
+The compatibility evidence is unchanged from the sections above: five
+titles, of which three needed pace fixes. A title outside them can
+misbehave under the new default and should be retried with `?cpu=timed`.
