@@ -125,6 +125,15 @@ try {
   await page.waitForFunction(() => document.getElementById("status").textContent === "Ready");
   // The normal player keeps real-time speed with relaxed playback timing.
   assert.equal(await page.evaluate(async () => (await import("./app.js")).emulator.fast_mode()), true);
+  // Relaxed playback runs the lean SH-2 tier unless `?cpu=timed` is given.
+  assert.equal(await page.evaluate(async () => (await import("./app.js")).emulator.lean_cpu()), true);
+  {
+    const timed = await page.context().newPage();
+    await timed.goto(address + prefix + "?cpu=timed");
+    await timed.waitForFunction(() => document.getElementById("status").textContent === "Ready");
+    assert.equal(await timed.evaluate(async () => (await import("./app.js")).emulator.lean_cpu()), false);
+    await timed.close();
+  }
   await timings.instrument(page);
   for (const [asset, mime] of [
     ["", "text/html"], ["style.css", "text/css"], ["app.js", "javascript"], ["crt-display.js", "javascript"],

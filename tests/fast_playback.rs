@@ -16,9 +16,21 @@ fn fields(m: &mut Machine, n: usize, buttons: u16) {
 
 #[test]
 fn fast_playback_plays_the_original_disc_game_like_the_exact_scheduler() {
+    play_the_original_disc_game(false);
+}
+
+/// The game selects a pad bank and reads it 32 loop iterations later. The
+/// lean tier runs both inside one slice, before the devices advance.
+#[test]
+fn lean_playback_plays_the_original_disc_game() {
+    play_the_original_disc_game(true);
+}
+
+fn play_the_original_disc_game(lean: bool) {
     let iso = include_bytes!("../web/star-collector.iso");
     let mut m = Machine::new();
     m.set_fast_mode(true);
+    m.set_lean_cpu(lean);
     m.reset(Boot::HleDisc(iso)).unwrap();
     assert!(m.fast_mode());
     for _ in 0..80 {

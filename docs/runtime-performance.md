@@ -8452,7 +8452,7 @@ remote Sound owner) produce the same picture digest on every field and the
 same audio bytes as main. With the journal candidate compiled in, the Wasm build's per-field picture and audio
 digests over 9,272 fields of the Machi story route equal main's.
 
-## Lean SH-2 tier (opt-in, #343)
+## Lean SH-2 tier (#343)
 
 Against a faster reference emulator the largest remaining difference in
 the heavy scenes is not instruction decoding but the SH-2 timing models
@@ -8605,6 +8605,24 @@ field, all four configurations interleaved:
   leaving the lean tier already does.
 - Only the Machi route was run in Wasm. No browser or phone run was made.
 
+### Pad selection within a slice (#349)
+
+The SMPC keeps a digital pad's previous bank for 54 clocks after a TH/TR
+selection. Relaxed playback advances the SMPC after the CPUs' 256-clock
+slice, so a selection and a read inside one slice saw no time pass: the
+read returned the previous bank. The bundled Star Collector waits 32 loop
+iterations between the two. In the default tier they happened to straddle
+a slice boundary; in the lean tier they do not, the direction bank was
+read as Start, and the game restarted every frame.
+
+A selection and a pad read now carry how far the issuing CPU stands ahead
+of the board, and the selection settles at the CPU's own time. The lead
+is in main clocks and the countdown in reference clocks: in the 352-dot
+mode a selection can settle up to about 17 clocks late across a slice
+boundary, never early. The analog pad's handshake delay takes no lead;
+guests poll its TL line. The exact scheduler is unaffected. The six retail routes, which read their pads
+through INTBACK, stay byte-identical in both tiers.
+
 ### Lean by default in the web player (#347)
 
 With the hand-over in place no measured scene is slower with lean on, so
@@ -8614,6 +8632,15 @@ still selects the cycle scheduler, where the lean setting has no effect.
 `Machine` itself still defaults to the modelled tier, so native callers
 and the test suite are unchanged.
 
-The compatibility evidence is unchanged from the sections above: five
-titles, of which three needed pace fixes. A title outside them can
-misbehave under the new default and should be retried with `?cpu=timed`.
+The first attempt at this default froze the bundled Star Collector: the
+lean tier read a pad bank before its selection had settled (#349, above).
+That was found by the browser suite, not by the retail routes, which read
+their pads through INTBACK. The compatibility evidence is otherwise the
+sections above: five retail titles, of which three needed pace fixes, and
+the bundled guests the browser suite plays through the player. A title
+outside them can misbehave under the new default and should be retried
+with `?cpu=timed`. `?cpu=lean` is no longer needed and is ignored.
+
+`scripts/benchmark-player.mjs` opens the player as a user does and so
+measures the lean tier from this change on; pass `--cpu timed` to compare
+with earlier baselines.

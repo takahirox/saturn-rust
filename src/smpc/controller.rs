@@ -96,13 +96,22 @@ impl Default for DigitalMux {
     }
 }
 impl DigitalMux {
-    pub fn select(&mut self, select: u8) {
+    /// `lead`: clocks the selecting CPU is ahead of this device, which
+    /// relaxed playback advances only after the CPUs' slice.
+    pub fn select(&mut self, select: u8, lead: u32) {
         let select = select & 0x60;
+        // A selection that settled before this CPU's time is the bank held.
+        if let Some((settled, remaining)) = self.pending
+            && lead >= remaining
+        {
+            self.select = settled;
+            self.pending = None;
+        }
         if self.pending.map_or(self.select, |(s, _)| s) != select {
             self.pending = if select == self.select {
                 None
             } else {
-                Some((select, 54))
+                Some((select, 54 + lead))
             };
         }
     }
@@ -119,8 +128,14 @@ impl DigitalMux {
             }
         }
     }
-    pub fn nibble(&self, buttons: u16) -> u8 {
-        match self.select {
+    /// `lead`: as `select`. A reader that far ahead sees a selection that
+    /// settles before its own time.
+    pub fn nibble(&self, buttons: u16, lead: u32) -> u8 {
+        let select = match self.pending {
+            Some((select, remaining)) if lead >= remaining => select,
+            _ => self.select,
+        };
+        match select {
             0x60 => 0x04 | u8::from(buttons & (1 << 12) == 0) << 3,
             0x20 => !buttons as u8 & 15,
             0x40 => !(buttons >> 4) as u8 & 15,

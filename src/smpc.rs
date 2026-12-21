@@ -668,7 +668,7 @@ impl Smpc {
         }
         self.settle_quiet_interval();
         let previous = std::mem::replace(&mut self.th[port], high);
-        self.digital[port].select(self.port_select(port));
+        self.digital[port].select(self.port_select(port), 0);
         previous && !high && self.exle & (1 << port) != 0 && self.ddr[port] & 0x40 == 0
     }
     pub fn set_buttons(&mut self, buttons: u16) {
@@ -744,6 +744,11 @@ impl Smpc {
             | (!self.ddr[port] & 0x7F & !(0x40 * u8::from(!self.th[port])))
     }
     pub fn read(&self, address: u32) -> Result<u8, BusError> {
+        self.read_ahead(address, 0)
+    }
+    /// Relaxed playback advances this device after the CPUs' slice: `lead`
+    /// is how many clocks ahead of it the reading CPU stands.
+    pub(crate) fn read_ahead(&self, address: u32, lead: u32) -> Result<u8, BusError> {
         match address - SMPC {
             offset @ 0x21..=0x5F if offset & 1 != 0 => {
                 Ok(self.output[((offset - 0x21) / 2) as usize])
@@ -767,7 +772,9 @@ impl Smpc {
                 let pins = if self.analog[port].is_some() {
                     (select & 0x60) | self.handshake[port].pins()
                 } else {
-                    let nibble = self.digital[port].nibble(self.buttons[port]);
+                    // Clocks a quiet interval has parked count as elapsed.
+                    let parked = self.quiet_interval.map_or(0, |interval| interval.elapsed);
+                    let nibble = self.digital[port].nibble(self.buttons[port], lead + parked);
                     (select & 0x60) | 0x10 | nibble
                 };
                 Ok((self.pdr[port] & self.ddr[port]) | (pins & !self.ddr[port]))
@@ -791,6 +798,16 @@ impl Smpc {
         issuer: Processor,
         address: u32,
         value: u8,
+    ) -> Result<(), BusError> {
+        self.write_ahead(issuer, address, value, 0)
+    }
+    /// `lead`: as `read_ahead`.
+    pub(crate) fn write_ahead(
+        &mut self,
+        issuer: Processor,
+        address: u32,
+        value: u8,
+        lead: u32,
     ) -> Result<(), BusError> {
         self.settle_quiet_interval();
         match address - SMPC {
@@ -935,7 +952,7 @@ impl Smpc {
             }
         }
         for port in 0..2 {
-            self.digital[port].select(self.port_select(port));
+            self.digital[port].select(self.port_select(port), lead);
             if self.ddr[port] != 0x60
                 || self.iosel & (1 << port) == 0
                 || self.exle & (1 << port) != 0
