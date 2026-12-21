@@ -464,6 +464,7 @@ impl Machine {
 
     fn fast_run_cpu(&mut self, processor: Processor, end: u64) -> Result<(), MachineError> {
         let i = processor as usize;
+        self.bus.set_fast_issuer(processor);
         let slave = processor == Processor::Slave;
         let wrap = |error: CpuError| {
             if slave {

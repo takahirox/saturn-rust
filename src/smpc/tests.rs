@@ -173,6 +173,60 @@ fn command_report_survives_status_publication_continue_break_and_rejected_writes
 }
 
 #[test]
+fn a_cpu_ahead_of_the_device_sees_its_selection_settle_at_its_own_time() {
+    // Relaxed playback: the CPU selects 100 clocks ahead of the SMPC and
+    // reads before the SMPC has advanced at all.
+    let mut s = Smpc::default();
+    s.write(SMPC + 0x7D, 3).unwrap();
+    s.write(SMPC + 0x79, 0x60).unwrap();
+    s.write(SMPC + 0x75, 0x60).unwrap();
+    s.set_buttons(0x842);
+    s.write_ahead(Processor::Master, SMPC + 0x75, 0x20, 100)
+        .unwrap();
+    assert_eq!(s.read_ahead(SMPC + 0x75, 153).unwrap() & 15, 0xC);
+    assert_eq!(s.read_ahead(SMPC + 0x75, 154).unwrap() & 15, 0xD);
+    // The device then catches up over the same clocks.
+    s.advance_clocks(153);
+    assert_eq!(s.read(SMPC + 0x75).unwrap() & 15, 0xC);
+    s.advance_clocks(1);
+    assert_eq!(s.read(SMPC + 0x75).unwrap() & 15, 0xD);
+}
+
+#[test]
+fn a_selection_late_in_a_slice_is_settled_for_a_read_in_the_next() {
+    for quiet in [false, true] {
+        let mut s = Smpc::default();
+        s.set_quiet_interval_enabled(quiet);
+        s.write(SMPC + 0x7D, 3).unwrap();
+        s.write(SMPC + 0x79, 0x60).unwrap();
+        s.write(SMPC + 0x75, 0x60).unwrap();
+        s.set_buttons(0x842);
+        // Selected 250 clocks into a 256-clock slice: due 48 into the next.
+        s.write_ahead(Processor::Master, SMPC + 0x75, 0x20, 250)
+            .unwrap();
+        s.advance_clocks(256);
+        assert_eq!(s.read_ahead(SMPC + 0x75, 47).unwrap() & 15, 0xC, "{quiet}");
+        assert_eq!(s.read_ahead(SMPC + 0x75, 48).unwrap() & 15, 0xD, "{quiet}");
+    }
+}
+
+#[test]
+fn a_new_selection_replaces_one_that_settled_before_the_cpus_time() {
+    let mut s = Smpc::default();
+    s.write(SMPC + 0x7D, 3).unwrap();
+    s.write(SMPC + 0x79, 0x60).unwrap();
+    s.write(SMPC + 0x75, 0x60).unwrap();
+    s.set_buttons(0x842);
+    s.write_ahead(Processor::Master, SMPC + 0x75, 0x20, 10)
+        .unwrap();
+    // 0x20 settled at 64. Selecting 0x40 at 150 holds 0x20's bank until 204.
+    s.write_ahead(Processor::Master, SMPC + 0x75, 0x40, 150)
+        .unwrap();
+    assert_eq!(s.read_ahead(SMPC + 0x75, 203).unwrap() & 15, 0xD);
+    assert_eq!(s.read_ahead(SMPC + 0x75, 204).unwrap() & 15, 0xB);
+}
+
+#[test]
 fn digital_selection_settles_after_two_microseconds_independently_on_both_ports() {
     // ST-169 §3.4, table3.36; no assumed success from immediate readback.
     for chunk in [1, 3, 8, 53] {

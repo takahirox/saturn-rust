@@ -585,6 +585,8 @@ pub struct Bus {
     lean_purges: [u32; 2],
     lean_warm: Box<[[Cell<u32>; 256]; 2]>,
     lean_debt: [Cell<u32>; 2],
+    /// The CPU whose relaxed run is issuing accesses.
+    fast_issuer: Cell<Processor>,
     /// Lines the master's pace map has refilled.
     lean_refills: Cell<u64>,
     /// Relaxed playback: a write strobed the slave's input capture and the
@@ -835,6 +837,7 @@ impl Default for Bus {
                 std::array::from_fn(|_| Cell::new(u32::MAX))
             })),
             lean_debt: Default::default(),
+            fast_issuer: Cell::new(Processor::Master),
             lean_refills: Cell::new(0),
             slave_strobed: false,
             fast_video: false,
@@ -1010,6 +1013,20 @@ impl Bus {
     }
     pub(crate) fn lean_refills(&self) -> u64 {
         self.lean_refills.get()
+    }
+    pub(crate) fn set_fast_issuer(&self, processor: Processor) {
+        self.fast_issuer.set(processor);
+    }
+    /// Relaxed playback: main clocks a CPU's access is ahead of the devices,
+    /// which follow the CPUs once per slice.
+    fn smpc_lead(&self, issuer: Processor) -> u32 {
+        if !self.fast_running {
+            return 0;
+        }
+        self.fast_cpu_time[issuer as usize]
+            .get()
+            .saturating_sub(self.main_clocks)
+            .min(4096) as u32
     }
     pub(crate) fn set_lean(&mut self, lean: bool) {
         for cache in &mut self.cache {
@@ -2523,7 +2540,7 @@ impl Bus {
                     255
                 } else {
                     self.smpc
-                        .read(lane)
+                        .read_ahead(lane, self.smpc_lead(self.fast_issuer.get()))
                         .map_err(|e| self.smpc_error(e, guest_address))?
                 };
             }
@@ -2719,8 +2736,9 @@ impl Bus {
             for (i, byte) in bytes.into_iter().enumerate() {
                 let lane = address + i as u32;
                 if lane & 1 != 0 {
+                    let lead = self.smpc_lead(issuer);
                     self.smpc
-                        .write_from(issuer, lane, byte)
+                        .write_ahead(issuer, lane, byte, lead)
                         .map_err(|e| self.smpc_error(e, guest_address))?;
                 }
             }
