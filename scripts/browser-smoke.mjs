@@ -912,17 +912,28 @@ try {
   changedBackupExpected.data=[90,90,91];
   assert.deepEqual(await backupRun(changedBackup),changedBackupExpected);
   timings.group("clock");
-  console.log("DIAG", JSON.stringify(await page.evaluate(async () => {
-    const { emulator } = await import("./app.js");
-    const spin = () => { const t = performance.now(); let x = 0; for (let i = 0; i < 3e8; i++) x = (x + i * 7) | 0; return Math.round(performance.now() - t); };
-    const f0 = Number(emulator.state.frames), c0 = Number(emulator.state.clocks), s0 = spin();
-    await new Promise(r => setTimeout(r, 2000));
-    const f1 = Number(emulator.state.frames), c1 = Number(emulator.state.clocks), s1 = spin();
-    const live = [Number(await emulator.frames()), await emulator.lean_cpu(), await emulator.fast_mode()];
-    await new Promise(r => setTimeout(r, 2000));
-    return { f0, f1, c0, c1, s0, s1, live, after: Number(await emulator.frames()), cores: navigator.hardwareConcurrency, status: document.getElementById("status").textContent,
-      play: document.getElementById("play")?.textContent, hidden: document.hidden };
-  })));
+  {
+    const romText = await readFile("tests/fixtures/clock.hex", "utf8");
+    const bench = async (target, toggle) => target.evaluate(async ({ romText, toggle }) => {
+      const rom = new Uint8Array(524288), view = new DataView(rom.buffer);
+      for (const line of romText.split(/\r?\n/)) { if (!line || line.startsWith("#")) continue; const [a, ...w] = line.split(/\s+/); let at = parseInt(a, 16); for (const x of w) { view.setUint16(at, parseInt(x, 16)); at += 2; } }
+      const { emulator } = await import("./app.js");
+      const { default: init, Emulator } = await import("./pkg/saturn_rust.js"); await init();
+      const run = () => { const m = new Emulator(); m.reset_bios(rom); const t = performance.now(); for (let i = 0; i < 100; i++) m.run_steps(10000); const ms = Math.round(performance.now() - t); const c = Number(m.peripheral_clocks()); m.free(); return [ms, c]; };
+      const out = { lean: await emulator.lean_cpu(), first: run(), second: run() };
+      if (toggle) { await emulator.set_lean_cpu(false); out.off = run(); await emulator.set_lean_cpu(true); out.on = run(); }
+      return out;
+    }, { romText, toggle });
+    console.log("DIAG shared", JSON.stringify(await bench(page, true)));
+    for (const q of ["?cpu=timed", ""]) {
+      const other = await page.context().newPage();
+      await other.goto(address + prefix + q);
+      await other.waitForFunction(() => document.getElementById("status").textContent === "Ready");
+      console.log("DIAG fresh", q, JSON.stringify(await bench(other, false)));
+      await other.close();
+    }
+    await page.bringToFront();
+  }
   // Real PLL command deadlines/reset domains, through original BIOS and HLE.
   const clockIso=await readFile("tests/fixtures/clock.iso");
   const clockRom=Buffer.alloc(524288);
