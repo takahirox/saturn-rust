@@ -8548,21 +8548,32 @@ generated code, choosing once per field:
   fields of at least 128 Ki instructions with fewer than one refill per 32
   instructions, the next field runs the default tier and the region
   compiler, with the caches live again.
-- There the existing criterion applies (fewer than one cache miss or
-  cache-through access per 64 instructions). The first field that fails it
-  returns the master and the slave to the lean tier.
+- There the existing criterion applies (at least 128 Ki instructions and
+  fewer than one cache miss or cache-through access per 64). The first
+  cached field mixes the two counts and is not judged; the first judged
+  field that fails returns the master and the slave to the lean tier.
 - The pace map is direct-mapped and overstates misses differently from
   the four-way cache, so the two can disagree. Each time the cached tier is
-  rejected before it has held for 64 fields, the lean tier waits twice as
-  long before nominating again (up to 4096 fields); 64 held fields restore
-  the first patience.
+  rejected for missing before it has held for 64 fields, the lean tier
+  waits twice as long before nominating again (up to 4096 fields); 64 held
+  fields restore the first patience.
+- The tier is chosen when a field starts and kept across its Sound yields.
+  A change of tier drops the learned idle iterations, whose clocks belong
+  to the tier that learned them.
 
-Every input is a count of guest execution, so the choice replays
-identically; it does not depend on when a region finishes compiling,
-because generated code and the default interpreter retire the same clocks.
-Native builds have no generated code and stay in the lean tier. The policy
-itself is platform-independent and tested natively with the default
-interpreter standing in for generated code.
+The inputs are the master's instruction, refill and external-access
+counts at field ends, so on one host the choice replays identically. It
+does not depend on when a region finishes compiling: generated code and
+the default interpreter must retire the same instructions and count the
+same external accesses, and the region test now runs its linked-code
+fixture under lean playback, where the forced interpreter has to leave
+and rejoin the lean tier at the same fields as generated code. Host
+capability is an input, though: a host whose compiler fails runs the
+default tier from the nominated field until the failure is seen and stays
+lean afterwards, and native builds, which have no generated code, always
+stay lean. Their guest timing then differs from a host that hands over.
+The policy itself is platform-independent and tested natively with the
+default interpreter standing in for generated code.
 
 Wasm (Node), Machi, Main thread time per field, minimum of four runs per
 field, all four configurations interleaved:

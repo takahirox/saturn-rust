@@ -514,11 +514,24 @@ fn a_system_reset_inside_a_lean_field_keeps_the_caches_bypassed() {
     m.set_lean_cpu(true);
     m.reset_media(hardware_lab()).unwrap();
     m.advance_frame().unwrap();
+    assert!(m.lean_tier());
     m.bus.set_fast_running(true);
     m.bus.set_lean(true);
     assert!(m.bus.caches_bypassed());
     m.complete_hardware_boundary(Some(0x0D)).unwrap();
     assert!(m.bus.caches_bypassed());
+}
+
+#[test]
+fn a_system_reset_inside_a_handed_over_field_keeps_the_caches_live() {
+    let mut m = resident_machine(true);
+    for _ in 0..70 {
+        m.advance_frame().unwrap();
+    }
+    assert!(m.lean_cpu() && !m.lean_tier());
+    m.bus.set_fast_running(true);
+    m.complete_hardware_boundary(Some(0x0D)).unwrap();
+    assert!(!m.bus.caches_bypassed());
 }
 
 /// Feed `fields` samples of one workload; the last answer.

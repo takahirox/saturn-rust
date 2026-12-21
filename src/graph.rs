@@ -107,6 +107,10 @@ impl Graph {
     pub(super) fn usable(&self) -> bool {
         !self.interpret_only && !self.unavailable
     }
+    /// No compiler has failed on this host.
+    pub(super) fn available(&self) -> bool {
+        !self.unavailable
+    }
 
     #[cold]
     fn install(&mut self, base: u32, bus: &mut CpuBus) -> u32 {

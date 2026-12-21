@@ -75,7 +75,7 @@ impl Residency {
         };
         if switched {
             // The tiers count different events: skip the mixed sample.
-            return !tier;
+            return lean == Some(false);
         }
         let instructions = retired.saturating_sub(a);
         let misses = external.wrapping_sub(b);
@@ -92,8 +92,9 @@ impl Residency {
                 return true;
             }
             // The cache model disagreed with the pace map: wait longer each
-            // time before nominating again.
-            if self.held < Self::FIELDS {
+            // time before nominating again. A light field (a load wait) is
+            // no disagreement.
+            if self.held < Self::FIELDS && instructions >= 128 * 1024 {
                 self.patience = (self.patience.max(Self::FIELDS) * 2).min(4096);
             }
             self.held = 0;
@@ -129,16 +130,15 @@ pub(crate) struct Fast {
     /// Lean playback: where each CPU last branched back, and the store
     /// count then.
     lean_loop: [(u32, u64); 2],
-    /// The lean tier interprets the running field. Latched with the caches'
-    /// bypass, which must not change under a tier.
+    /// The lean tier interprets the running field. Chosen when a field
+    /// starts and kept across its Sound yields and holds.
     lean_now: bool,
     residency: Residency,
     /// The master's workload is resident (see `Residency`).
     resident: bool,
-    /// Lean playback hands resident workloads to the default tier where no
-    /// generated code exists. Slower: only tests select it, to exercise the
-    /// hand-over the Wasm build makes.
-    #[cfg(not(all(target_arch = "wasm32", feature = "sound-worker")))]
+    /// Hand resident workloads to the default tier although no generated
+    /// code exists, to exercise the hand-over the Wasm build makes.
+    #[cfg(test)]
     pub(crate) handover: bool,
     #[cfg(all(target_arch = "wasm32", feature = "sound-worker"))]
     regions: Box<graph::Graph>,
@@ -278,15 +278,17 @@ impl Machine {
         self.fast.lean_now
     }
     /// Lean playback gives a resident workload to the cache-model tier.
+    /// A host whose compiler failed stays lean from the next field on. The
+    /// interpreter forced for differential checks follows the same tiers
+    /// as generated code would.
     fn hands_over(&self) -> bool {
         #[cfg(all(target_arch = "wasm32", feature = "sound-worker"))]
-        {
-            self.fast.regions.usable()
-        }
+        let host = self.fast.regions.available();
         #[cfg(not(all(target_arch = "wasm32", feature = "sound-worker")))]
-        {
-            self.fast.handover
-        }
+        let host = false;
+        #[cfg(test)]
+        let host = host || self.fast.handover;
+        host
     }
 
     /// The exact scheduler can leave an instruction between bus phases.
@@ -322,15 +324,25 @@ impl Machine {
         // The exact scheduler (debugger steps) may have run since the last
         // relaxed field; resume from its CPU readiness.
         let now = self.bus.main_clocks;
+        let resumed = matches!(self.fast.resume, Some((at, _)) if at == now);
         self.fast.time = match self.fast.resume.take() {
             Some((at, time)) if at == now => time,
             _ => [self.cpu_ready[0].max(now), self.cpu_ready[1].max(now)],
         };
         self.bus.set_fast_running(true);
+        if !resumed {
+            // Generated code runs over the cache model, so a resident
+            // workload leaves the lean tier for it.
+            let lean = self.fast.lean && !(self.fast.resident && self.hands_over());
+            if std::mem::replace(&mut self.fast.lean_now, lean) != lean {
+                // Loop heads and learned idle iterations carry a tier's
+                // clocks.
+                self.fast.idle = [None; 2];
+                self.fast.idle_skip = [const { None }; 2];
+                self.fast.unrepeatable = [None; 2];
+            }
+        }
         // A reset rebuilt the caches, or the exact scheduler restored them.
-        // Generated code runs over the cache model, so a resident workload
-        // leaves the lean tier for it.
-        self.fast.lean_now = self.fast.lean && !(self.fast.resident && self.hands_over());
         self.bus.set_lean(self.fast.lean_now);
         let result = self.run_fast_fields(target);
         if let Ok(progress @ (FieldProgress::Yield | FieldProgress::Hold)) = result {
