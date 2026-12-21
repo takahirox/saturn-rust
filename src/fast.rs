@@ -46,6 +46,11 @@ pub enum FieldProgress {
 #[derive(Default)]
 pub(crate) struct Fast {
     pub(crate) enabled: bool,
+    /// See `Machine::set_lean_cpu`.
+    lean: bool,
+    /// Lean playback: where each CPU last branched back, and the store
+    /// count then.
+    lean_loop: [(u32, u64); 2],
     #[cfg(all(target_arch = "wasm32", feature = "sound-worker"))]
     regions: Box<graph::Graph>,
     #[cfg(all(target_arch = "wasm32", feature = "sound-worker"))]
@@ -168,6 +173,16 @@ impl Machine {
     pub fn fast_mode(&self) -> bool {
         self.fast.enabled
     }
+    /// Relaxed playback only: run the SH-2s with architectural results and
+    /// execution states alone. Cache, bus-wait, prefetch, load-use and
+    /// multiplier timing are not modelled, so guest code runs faster than on
+    /// hardware and timing-sensitive titles can misbehave.
+    pub fn set_lean_cpu(&mut self, enabled: bool) {
+        self.fast.lean = enabled;
+    }
+    pub fn lean_cpu(&self) -> bool {
+        self.fast.lean
+    }
 
     /// The exact scheduler can leave an instruction between bus phases.
     /// Switch only at a completed architectural boundary.
@@ -207,6 +222,8 @@ impl Machine {
             _ => [self.cpu_ready[0].max(now), self.cpu_ready[1].max(now)],
         };
         self.bus.set_fast_running(true);
+        // A reset rebuilt the caches, or the exact scheduler restored them.
+        self.bus.set_lean(self.fast.lean);
         let result = self.run_fast_fields(target);
         if let Ok(progress @ (FieldProgress::Yield | FieldProgress::Hold)) = result {
             // A host can drain video before resuming the field. Attach the
@@ -250,6 +267,8 @@ impl Machine {
         if self.fast.resume.take().is_some() {
             self.end_fast_run();
         }
+        // The exact scheduler models the cache.
+        self.bus.set_lean(false);
         #[cfg(any(test, feature = "sound-worker"))]
         self.bus.settle_remote_sound();
     }
@@ -269,6 +288,26 @@ impl Machine {
             #[cfg(any(test, feature = "sound-worker"))]
             if self.bus.take_remote_sound_hold() {
                 return Ok(FieldProgress::Hold);
+            }
+            // The master stops after strobing the slave's input capture:
+            // the slave catches up and can answer before a second strobe
+            // within the slice, which one pending capture flag would merge.
+            while self.bus.take_slave_strobe() {
+                if self.bus.slave_enabled {
+                    let at = self.fast.time[0].min(end);
+                    self.fast_run_cpu(Processor::Slave, at)?;
+                    #[cfg(any(test, feature = "sound-worker"))]
+                    if self.bus.take_remote_sound_hold() {
+                        // Resume the catch-up: the master returns at once.
+                        self.bus.keep_slave_strobe();
+                        return Ok(FieldProgress::Hold);
+                    }
+                }
+                self.fast_run_cpu(Processor::Master, end)?;
+                #[cfg(any(test, feature = "sound-worker"))]
+                if self.bus.take_remote_sound_hold() {
+                    return Ok(FieldProgress::Hold);
+                }
             }
             if self.bus.slave_enabled {
                 self.fast_run_cpu(Processor::Slave, end)?;
@@ -311,6 +350,9 @@ impl Machine {
         // iteration: anything earlier in the slice changed the CPU.
         let mut first = true;
         while self.fast.time[i] < end {
+            if !slave && self.bus.slave_strobed() {
+                return Ok(());
+            }
             if self.bus.cpu_reset_active(processor) {
                 self.bus.hold_cpu_reset(processor);
                 self.cpu_reset_vectors[i] = None;
@@ -399,6 +441,7 @@ impl Machine {
             };
             #[cfg(all(target_arch = "wasm32", feature = "sound-worker"))]
             let compiled = self.fast.use_regions
+                && !self.fast.lean
                 && first
                 && !slave
                 && !deferred
@@ -594,14 +637,23 @@ impl Machine {
         } else {
             &mut self.cpu
         };
+        let lean = self.fast.lean && self.bus.lean_allowed(processor);
         let mut bus = self.bus.for_cpu(processor);
         let time = &mut self.fast.time[i];
         let mut retired = 0;
         let mut outcome = Relaxed::Retired;
+        if lean {
+            cpu.enter_lean(&mut bus);
+        }
         loop {
             bus.set_fast_time(*time);
             let pc = cpu.state().pc;
-            let (states, device) = match cpu.step_relaxed(&mut bus) {
+            let step = if lean {
+                cpu.step_lean(&mut bus)
+            } else {
+                cpu.step_relaxed(&mut bus)
+            };
+            let (states, device) = match step {
                 None => break,
                 Some(Ok(retired)) => retired,
                 Some(Err(error)) => {
@@ -612,7 +664,23 @@ impl Machine {
             retired += 1;
             let next = cpu.state().pc;
             if next < pc && pc - next <= LOOP_SPAN {
-                let head = LoopHead::capture(cpu, bus.fast_writes());
+                let writes = bus.fast_writes();
+                // A loop that stores every iteration (a copy or fill) can
+                // never repeat a head: lean playback records only where it
+                // branched and compares full heads from the next iteration.
+                if lean
+                    && !matches!(&self.fast.idle[i], Some(head) if head.pc == next && head.writes == writes)
+                    && self.fast.lean_loop[i] != (next, writes)
+                {
+                    self.fast.lean_loop[i] = (next, writes);
+                    self.fast.idle[i] = None;
+                    *time += u64::from(bus.main_delay(states.min(MAX_STATES)).min(MAX_DELAY));
+                    if single || device || *time >= end {
+                        break;
+                    }
+                    continue;
+                }
+                let head = LoopHead::capture(cpu, writes);
                 if self.fast.idle[i] == Some(head) {
                     // A device access stops the run after it, so only this
                     // closing instruction of an idle run can have made one.

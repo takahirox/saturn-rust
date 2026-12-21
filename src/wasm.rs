@@ -121,6 +121,14 @@ impl Emulator {
     pub fn fast_mode(&self) -> bool {
         self.machine.fast_mode()
     }
+    /// Relaxed playback without SH-2 cache, bus-wait and pipeline timing:
+    /// faster, and wrong for titles that depend on that timing.
+    pub fn set_lean_cpu(&mut self, enabled: bool) {
+        self.machine.set_lean_cpu(enabled);
+    }
+    pub fn lean_cpu(&self) -> bool {
+        self.machine.lean_cpu()
+    }
     pub fn advance_frame(&mut self) -> Result<(), JsValue> {
         self.machine.advance_frame().map_err(js_error)
     }

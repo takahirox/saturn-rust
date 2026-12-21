@@ -235,6 +235,38 @@ pub trait Memory {
             _ => self.write32(address, value),
         }
     }
+    /// Lean playback: the instruction word at an even `pc` in RAM or BIOS,
+    /// read with no cache, bus or prefetch state. Other adapters decline.
+    fn lean_fetch(&self, _pc: u32) -> Option<u16> {
+        None
+    }
+    /// Lean playback: a `relaxed_memory` operand read, zero-extended, with
+    /// no cache or bus timing.
+    fn lean_read(&self, address: u32, width: u32) -> u32 {
+        self.relaxed_read(address, width)
+            .expect("RAM and BIOS reads cannot fail")
+    }
+    /// Lean playback begins a run: drop the prefetch state an ordinary step
+    /// left and sample what lean stores depend on.
+    fn lean_enter(&mut self) {
+        self.sh2_discard_prefetch();
+    }
+    /// Lean playback: clocks each memory operand waits for this CPU's
+    /// cycle-steal DMAC block.
+    fn lean_penalty(&self) -> u32 {
+        0
+    }
+    /// Lean playback: clocks to refill the cache line of an instruction
+    /// whose line the pace map does not hold.
+    fn lean_cold(&mut self, _pc: u32) -> u32 {
+        0
+    }
+    /// Lean playback: a `relaxed_memory` operand write with no cache or bus
+    /// timing.
+    fn lean_write(&mut self, address: u32, width: u32, value: u32) {
+        self.relaxed_write(address, width, value)
+            .expect("RAM writes cannot fail");
+    }
     /// Journaled interrupt-controller effects at the entry microsequence's
     /// defined phases. Architectural fixtures have no board endpoint.
     fn sh2_clear_nmi(&mut self) {}
@@ -542,6 +574,20 @@ pub struct Bus {
     fast_vector: Option<InterruptRequest>,
     /// Functional CPU writes, letting relaxed playback recognize side-effect-free polls.
     fast_writes: Cell<u64>,
+    /// Lean playback: the widest store each CPU makes straight to the low
+    /// and high Work RAM arrays (see `CpuBus::lean_enter`).
+    lean_stores: [[u8; 2]; 2],
+    /// Lean playback: see `Memory::lean_penalty`.
+    lean_penalty: [u32; 2],
+    /// Lean playback: see `CpuBus::lean_refill`. The last fetched line, the
+    /// purge count the map follows, the map, and unclaimed operand refills.
+    lean_line: [u32; 2],
+    lean_purges: [u32; 2],
+    lean_warm: Box<[[Cell<u32>; 256]; 2]>,
+    lean_debt: [Cell<u32>; 2],
+    /// Relaxed playback: a write strobed the slave's input capture and the
+    /// slave has not yet caught up with it.
+    slave_strobed: bool,
     /// Relaxed playback renders whole lines without VRAM access-slot timing.
     fast_video: bool,
     /// Relaxed playback: main clocks that functional CPU accesses and bus
@@ -779,6 +825,15 @@ impl Default for Bus {
             video_domain: None,
             fast_vector: None,
             fast_writes: Cell::new(0),
+            lean_stores: [[0; 2]; 2],
+            lean_penalty: [0; 2],
+            lean_line: [u32::MAX; 2],
+            lean_purges: [0; 2],
+            lean_warm: Box::new(std::array::from_fn(|_| {
+                std::array::from_fn(|_| Cell::new(u32::MAX))
+            })),
+            lean_debt: Default::default(),
+            slave_strobed: false,
             fast_video: false,
             fast_vdp1_busy: [Cell::new(0), Cell::new(0)],
             fast_running: false,
@@ -928,7 +983,33 @@ impl Bus {
             .map(|r| (r.level, r.vector))
     }
 
+    /// Relaxed playback: the slave was strobed (see the `slave_strobed` field).
+    pub(crate) fn slave_strobed(&self) -> bool {
+        self.slave_strobed
+    }
+    pub(crate) fn take_slave_strobe(&mut self) -> bool {
+        std::mem::take(&mut self.slave_strobed)
+    }
+    /// The slave's catch-up was interrupted; finish it before the master.
+    pub(crate) fn keep_slave_strobe(&mut self) {
+        self.slave_strobed = true;
+    }
+    /// The lean tier's reads make no bus cycles for the other CPU's
+    /// external-bus break monitor to observe.
+    pub(crate) fn lean_allowed(&self, processor: Processor) -> bool {
+        !self.onchip[1 - processor as usize].monitors_external_bus()
+    }
     /// Relaxed playback samples the live request at each instruction boundary.
+    /// Lean playback bypasses both CPUs' caches (see `Cache::set_bypass`).
+    #[cfg(test)]
+    pub(crate) fn caches_bypassed(&self) -> bool {
+        self.cache.iter().all(|cache| cache.borrow().bypassed())
+    }
+    pub(crate) fn set_lean(&mut self, lean: bool) {
+        for cache in &mut self.cache {
+            cache.get_mut().set_bypass(lean);
+        }
+    }
     pub(crate) fn fast_interrupt(&self, processor: Processor) -> Option<InterruptRequest> {
         self.interrupt_request(processor)
     }
@@ -957,6 +1038,9 @@ impl Bus {
         }
         stalled.set(false);
         false
+    }
+    pub(crate) fn fast_running(&self) -> bool {
+        self.fast_running
     }
     pub(crate) fn set_fast_running(&mut self, running: bool) {
         if running && !self.fast_running {
@@ -2557,6 +2641,7 @@ impl Bus {
             let target = usize::from(address < 0x0180_0000);
             if target == 0 || self.slave_enabled {
                 self.onchip[target].capture_strobe();
+                self.slave_strobed |= target == 1 && self.fast_running;
             }
             return Ok(());
         }
@@ -2750,6 +2835,34 @@ impl Memory for Bus {
 }
 
 impl CpuBus<'_> {
+    /// Lean playback: the Work RAM array and offset an aligned CPU access
+    /// decodes to (the masks ignore the cache-through bit and mirrors).
+    /// Lean playback keeps no cache lines, but guest code depends on how
+    /// long a cold interrupt handler takes (Chaos Seed polls its pads only
+    /// when its VBlank-out handler reads VCNT after the line counter wraps).
+    /// A direct-mapped map of line addresses, as large as the 4 KiB cache,
+    /// stands in for it: these are the clocks of a line it does not hold.
+    #[inline(always)]
+    fn lean_refill(&self, line: u32) -> u32 {
+        let warm = &self.bus.lean_warm[self.processor as usize][(line & 255) as usize];
+        if warm.get() == line {
+            return 0;
+        }
+        warm.set(line);
+        LEAN_REFILL
+    }
+    /// The Work RAM behind a cacheable or cache-through address.
+    fn lean_ram(&self, address: u32) -> Option<(&[u8; WRAM_SIZE], usize)> {
+        let ram = if address & HIGH_MASK == HIGH_WRAM {
+            &self.bus.high
+        } else if address & LOW_MASK == LOW_WRAM {
+            &self.bus.low
+        } else {
+            return None;
+        };
+        let ram: &[u8; WRAM_SIZE] = ram.as_slice().try_into().expect("Work RAM size");
+        Some((ram, (address & (WRAM_SIZE as u32 - 1)) as usize))
+    }
     /// Relaxed playback: the CPU's main clock for posted-store accounting.
     #[inline(always)]
     pub(crate) fn set_fast_time(&self, time: u64) {
@@ -3247,6 +3360,10 @@ fn region_operand_guards_match_the_physical_decoder() {
     }
 }
 
+/// Lean playback: CPU clocks charged when `lean_refill` misses. The full
+/// cache model adds five to six to a missing work-RAM read.
+const LEAN_REFILL: u32 = 6;
+
 impl Memory for CpuBus<'_> {
     #[inline(always)]
     fn relaxed_peek_fetch(&self, pc: u32) -> Option<(u16, RelaxedFetch)> {
@@ -3389,6 +3506,109 @@ impl Memory for CpuBus<'_> {
             2 => store(self, address, (value as u16).to_be_bytes()),
             _ => store(self, address, value.to_be_bytes()),
         }
+    }
+    #[inline(always)]
+    fn lean_fetch(&self, pc: u32) -> Option<u16> {
+        if let Some((ram, offset)) = self.lean_ram(pc) {
+            return Some(u16::from_be_bytes([ram[offset], ram[offset + 1]]));
+        }
+        if pc & BIOS_MASK != 0 {
+            return None;
+        }
+        Some(u16::from_be_bytes(self.bus.read::<2>(pc).ok()?))
+    }
+    #[inline(always)]
+    fn lean_read(&self, address: u32, width: u32) -> u32 {
+        // Unlike a cache hit, this read sees the other CPU's and DMA's
+        // stores: an idle loop that polls memory must not be skipped.
+        self.note_external_access();
+        if address >> 29 == 0 {
+            let debt = &self.bus.lean_debt[self.processor as usize];
+            debt.set(debt.get() + self.lean_refill(address >> 4));
+        }
+        let Some((ram, offset)) = self.lean_ram(address) else {
+            return match width {
+                1 => u32::from(self.bus.read::<1>(address).expect("BIOS read")[0]),
+                2 => u32::from(u16::from_be_bytes(
+                    self.bus.read::<2>(address).expect("BIOS read"),
+                )),
+                _ => u32::from_be_bytes(self.bus.read::<4>(address).expect("BIOS read")),
+            };
+        };
+        match width {
+            1 => u32::from(ram[offset]),
+            2 => u32::from(u16::from_be_bytes([ram[offset], ram[offset + 1]])),
+            _ => u32::from_be_bytes([
+                ram[offset],
+                ram[offset + 1],
+                ram[offset + 2],
+                ram[offset + 3],
+            ]),
+        }
+    }
+    #[inline(always)]
+    fn lean_write(&mut self, address: u32, width: u32, value: u32) {
+        self.note_write();
+        let high = address & HIGH_MASK == HIGH_WRAM;
+        if u32::from(self.bus.lean_stores[self.processor as usize][usize::from(high)]) >= width {
+            let offset = (address & (WRAM_SIZE as u32 - 1)) as usize;
+            let ram = if high {
+                &mut self.bus.high
+            } else {
+                &mut self.bus.low
+            };
+            match width {
+                1 => ram[offset] = value as u8,
+                2 => ram[offset..offset + 2].copy_from_slice(&(value as u16).to_be_bytes()),
+                _ => ram[offset..offset + 4].copy_from_slice(&value.to_be_bytes()),
+            }
+            return;
+        }
+        match width {
+            1 => self.write(address, [value as u8]),
+            2 => self.write(address, (value as u16).to_be_bytes()),
+            _ => self.write(address, value.to_be_bytes()),
+        }
+        .expect("RAM writes cannot fail");
+    }
+    fn lean_enter(&mut self) {
+        // Only an on-chip access, which ends a lean run, changes either.
+        let i = self.processor as usize;
+        self.bus.lean_stores[i] = if self.bus.onchip[1 - i].monitors_external_bus() {
+            [0; 2]
+        } else {
+            [LOW_WRAM, HIGH_WRAM]
+                .map(|area| self.bus.onchip[i].external_bus_width(area).min(4) as u8)
+        };
+        // A cycle-steal DMAC block takes the bus between the CPU's accesses.
+        // The CPU must not outrun it: guest code reads a block it has just
+        // started. Only an on-chip access or a device advance changes it.
+        let chip = &self.bus.onchip[i];
+        self.bus.lean_penalty[i] = chip.dma.cycle_steal_penalty(chip.serial_dma_requests());
+        let purges = self.bus.cache[i].borrow().purges();
+        if self.bus.lean_purges[i] != purges {
+            self.bus.lean_purges[i] = purges;
+            self.bus.lean_line[i] = u32::MAX;
+            for word in &self.bus.lean_warm[i] {
+                word.set(u32::MAX);
+            }
+        }
+        self.sh2_discard_prefetch();
+    }
+    #[inline(always)]
+    fn lean_cold(&mut self, pc: u32) -> u32 {
+        let i = self.processor as usize;
+        let line = pc >> 4;
+        if line == self.bus.lean_line[i] {
+            return 0;
+        }
+        self.bus.lean_line[i] = line;
+        self.lean_refill(line)
+    }
+    #[inline(always)]
+    fn lean_penalty(&self) -> u32 {
+        let i = self.processor as usize;
+        self.bus.lean_penalty[i] + self.bus.lean_debt[i].take()
     }
     fn check_exception_access(&self, address: u32, write: Option<u32>) -> Result<(), BusError> {
         self.bus.check_smpc_width(address, 4, write)

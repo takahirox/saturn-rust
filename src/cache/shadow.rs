@@ -203,6 +203,8 @@ mod tests {
             loop_touches: None,
             code_revision: std::sync::atomic::AtomicU32::new(0),
             control: cache.control,
+            bypass: cache.bypass,
+            purges: cache.purges,
             sets: cache.sets.clone(),
             lru: cache.lru,
             lookup: std::array::from_fn(|_| std::sync::atomic::AtomicU32::new(0)),
