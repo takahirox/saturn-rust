@@ -8644,3 +8644,54 @@ with `?cpu=timed`. `?cpu=lean` is no longer needed and is ignored.
 `scripts/benchmark-player.mjs` opens the player as a user does and so
 measures the lean tier from this change on; pass `--cpu timed` to compare
 with earlier baselines.
+
+## Audio reserve against late fields (#352)
+
+BIOS-boot playback time-stretches the sound when PCM arrives late. On a
+Pixel 7a the sound of Sound Novel Machi slowed for a moment around screen
+changes while the picture kept its pace. Two things cause it.
+
+The first is real: a picture transition runs about 34 heavy fields and
+three picture uploads, which a 5.5x CPU slowdown cannot produce at 60
+fields per second. Audio control does not remove that; see the last
+table row.
+
+The second is in the rate control. When the output device's clock runs a
+little faster than the producer's, the queue drains over minutes to the
+depth where the control holds it. That depth was 2,400 frames, just above
+what the stretcher needs, so one late field slowed playout at once. On a
+machine whose clock runs the other way the queue sits full and hides the
+effect.
+
+The Worklet now holds a reserve of 4,800 frames by slowing playout up to
+1.5% while the queue is below it. Arrivals are averaged over four rate
+intervals, so one late field barely moves the estimate, and while the
+estimate stays at 0.94 or above the queue depth counts six times as much
+as before. From 0.86 down the control is the earlier one: slow early and
+gently. A stronger pull throughout was tried and rejected: it shortened
+the slow time in sustained stretches but deepened the lowest rate from
+0.66 to 0.38.
+
+The steady audio delay on a device with a fast clock rises from about
+55 ms to about 105 ms; the queue's 8,192-frame capacity, where it already
+sits on other devices, is unchanged. Picture and input delay are not
+affected.
+
+Field arrival times were recorded from the player in Chrome on an M4 Max
+(Machi, fields 7300–9100, book selection into the first story pages) and
+replayed through both Worklets. "Fast clock" consumes 0.3% fast from a
+2,948-frame start; "full" starts from 7,400 frames with no drift.
+
+| Recording | Queue | Lowest rate before → after | Seconds under 0.97 before → after |
+| --- | --- | --- | --- |
+| 4x slowdown, run A | fast clock | 0.63 → 0.89 | 1.91 → 0.36 |
+| 4x slowdown, run B | fast clock | 0.72 → 0.92 | 1.61 → 0.28 |
+| 4x slowdown, run C | fast clock | 0.82 → 0.85 | 2.65 → 1.28 |
+| 4x slowdown, run C | full | 0.87 → 0.89 | 0.93 → 0.45 |
+| 5.5x slowdown | full | 0.77 → 0.71 | 3.43 → 3.34 |
+| 5.5x slowdown | fast clock | 0.52 → 0.63 | 4.21 → 3.61 |
+
+In the player itself, at 4x with the Worklet consuming 0.3% fast, the
+lowest rate over the same fields was 0.77 before and 0.95 after, in
+separate runs whose field times differ. No run underflowed. Not measured
+on a phone.

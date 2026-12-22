@@ -191,6 +191,40 @@ test("BIOS audio stays continuous across several delayed PCM packets", async () 
   assert.equal(processor.stats.dropped, 0);
 });
 
+// The output device's clock can run faster than the producer's. The queue
+// then settles wherever the rate control holds it, and a field that arrives
+// late must find enough queued sound there to play through at full speed.
+async function lateFieldRates(lateMs) {
+  const { output, processor, flush, render } = await audioHarness();
+  const packetFrames = 737, period = packetFrames * 1.003;
+  assert(output.start(stereo(2948, 8192), true));
+  flush();
+  let due = packetFrames, settled = 0, lowest = 1, held = 0;
+  const late = [20, 24, 28].map(second => second * 44100);
+  for (let time = 0; time < 44100 * 32; time += 128) {
+    // The producer finishes one field late and then catches up, as paced
+    // playback does: the fields behind it arrive together.
+    if (late.length && time >= late[0]) { held = time + 44100 * lateMs / 1000; late.shift(); }
+    while (due <= time && time >= held && output.hasCapacity(packetFrames)) {
+      assert(output.deliver(stereo(packetFrames, 8192)));
+      flush();
+      due += period;
+    }
+    assertStereo(render(128), 0.25);
+    if (!settled && time >= 19 * 44100) settled = processor.length;
+    if (time >= 19 * 44100) lowest = Math.min(lowest, processor.stats.stretchRate);
+  }
+  assert.equal(processor.stats.underflow, 0);
+  assert.equal(processor.stats.dropped, 0);
+  return { settled, lowest };
+}
+
+test("a fast output clock keeps a reserve that absorbs single late fields", async () => {
+  const { settled, lowest } = await lateFieldRates(45);
+  assert(settled >= 3600, `steady playback held only ${settled} queued frames`);
+  assert(lowest >= 0.98, `one late field slowed playout to ${lowest}`);
+});
+
 test("the Worklet keeps the previous grain continuous when returning to unity rate", async () => {
   const { output, processor, flush, render } = await audioHarness();
   const source = Int16Array.from({ length: 4096 * 2 }, (_, i) => (i * 119 % 8192) - 4096);

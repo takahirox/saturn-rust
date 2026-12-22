@@ -5,7 +5,23 @@ const HOP = 384;
 // the nominal position so low notes can align across an entire cycle.
 const SEARCH = 576;
 const GUEST_RATE = 44100;
-const TARGET_QUEUE = 2400;
+// Queue depth at which playout matches the arrival rate.
+const LOW_QUEUE = 2400;
+// Depth held in steady playback. A field that arrives late drains this
+// reserve at full speed; without it the sound would slow at once.
+const RESERVE = 4800;
+// Largest slowdown used to refill the reserve. It is not audible.
+const REFILL = 0.015;
+// Rate intervals averaged into one arrival sample, about 186 ms. One late
+// field then barely moves the estimate; a run of slow fields still does.
+const WINDOW = 4;
+// With arrivals at STEADY or above, queue depth counts through STEADY_GAIN
+// and the reserve covers a late field. From SUSTAINED down the emulator
+// is behind for good and playout slows early and gently, as it always did.
+const STEADY = 0.94;
+const SUSTAINED = 0.86;
+const STEADY_GAIN = 4000;
+const SUSTAINED_GAIN = 24000;
 const RATE_INTERVAL = 2048;
 const MIN_RATE = 0.38;
 const LOW_QUEUE_RATE = 0.25;
@@ -25,6 +41,7 @@ class SaturnPcm extends AudioWorkletProcessor {
     this.tailSourceStart = 0;
     this.rate = 1;
     this.ingressRate = 1;
+    this.arrived = [];
     this.rateFrames = 0;
     this.lastReceived = 0;
     this.paused = true;
@@ -47,6 +64,7 @@ class SaturnPcm extends AudioWorkletProcessor {
         this.analysis = 0;
         this.haveTail = false;
         this.rate = this.ingressRate = 1;
+        this.arrived.length = 0;
         this.rateFrames = 0;
         this.stats.stretchRate = 1;
       }
@@ -155,14 +173,22 @@ class SaturnPcm extends AudioWorkletProcessor {
   adjustRate(frames) {
     this.rateFrames += frames;
     if (this.rateFrames < RATE_INTERVAL) return;
-    const incoming = (this.stats.received - this.lastReceived) / (this.rateFrames * GUEST_RATE / sampleRate);
+    this.arrived.push((this.stats.received - this.lastReceived) / (this.rateFrames * GUEST_RATE / sampleRate));
+    if (this.arrived.length > WINDOW) this.arrived.shift();
+    const incoming = this.arrived.reduce((sum, value) => sum + value, 0) / this.arrived.length;
     this.lastReceived = this.stats.received;
     this.rateFrames = 0;
     this.ingressRate += (Math.min(1.15, incoming) - this.ingressRate) * 0.22;
     // The arrival estimate tracks sustained slow emulation. Queue feedback
     // speeds up playout when headroom returns and consumes the reserve
     // more slowly when it is nearly gone.
-    this.rate = Math.max(MIN_RATE, Math.min(1, this.ingressRate + (this.length - TARGET_QUEUE) / 24000));
+    const steady = Math.max(0, Math.min(1, (this.ingressRate - SUSTAINED) / (STEADY - SUSTAINED)));
+    const gain = SUSTAINED_GAIN - steady * (SUSTAINED_GAIN - STEADY_GAIN);
+    const follow = this.ingressRate + (this.length - LOW_QUEUE) / gain;
+    // An output clock a little faster than the producer drains the queue
+    // over minutes down to LOW_QUEUE. Hold it at the reserve instead.
+    const refill = 1 - REFILL * Math.max(0, Math.min(1, (RESERVE - this.length) / 1000));
+    this.rate = Math.max(MIN_RATE, Math.min(refill, follow));
   }
   process(_inputs, outputs) {
     const [left, right] = outputs[0];
