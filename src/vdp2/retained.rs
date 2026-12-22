@@ -1,7 +1,12 @@
 //! Full scanlines in the replay renderer. VRAM and CRAM changes invalidate
 //! every row. Compare all other inputs at HBlank, after line-start latches
 //! and the VDP1 front changes preceding that edge have taken effect.
-use super::{Vdp2, fetch::HeldWords, tables::LineTables};
+//!
+//! A fade changes only a color calculation ratio or the color offset
+//! every field. Those act in the last stage of composition, on images
+//! that stay the same, so a row whose other inputs are unchanged keeps the
+//! images of each dot (its taps) and only that stage runs again.
+use super::{Tap, Vdp2, fetch::HeldWords, tables::LineTables};
 use crate::vdp1::Vdp1;
 
 #[derive(Default)]
@@ -11,9 +16,13 @@ pub(crate) struct RetainedRows {
     split: bool,
     valid: [u64; 4],
     repeated: [u64; 4],
+    /// Rows whose taps describe the stored inputs.
+    tapped: [u64; 4],
     rows: Vec<Row>,
     #[cfg(test)]
     pub(crate) hits: usize,
+    #[cfg(test)]
+    pub(crate) composed: usize,
 }
 
 impl RetainedRows {
@@ -79,9 +88,44 @@ struct Row {
     pixels: Vec<u8>,
     history: [[u8; 3]; 2],
     words: HeldWords,
+    taps: Vec<Tap>,
+}
+
+/// The color calculation ratios CCRSA to CCRLB and the color offset
+/// values COAR to COBB: registers that only the last stage of composition
+/// reads, the ratios through the image that carries one.
+const LAST_STAGE: [std::ops::Range<usize>; 2] = [0x100 / 2..0x110 / 2, 0x114 / 2..0x120 / 2];
+
+/// The registers are equal outside `LAST_STAGE`.
+fn equal_before_last_stage(a: &[u16; 0x90], b: &[u16; 0x90]) -> bool {
+    let [ratios, offsets] = LAST_STAGE;
+    a[..ratios.start] == b[..ratios.start]
+        && a[ratios.end..offsets.start] == b[ratios.end..offsets.start]
+        && a[offsets.end..] == b[offsets.end..]
 }
 
 impl Vdp2 {
+    /// Compose a row again from its taps after only registers of
+    /// `LAST_STAGE` changed: a tap holds every other input of that stage.
+    fn compose_taps(&self, taps: &[Tap], pixels: &mut [u8]) {
+        let byte =
+            |register: usize, high: bool| (self.word(register) >> (u8::from(high) * 8) & 31) as u8;
+        // By `Tap::source`. The sprite screen itself supplies no ratio.
+        let ratios: [u8; 16] = std::array::from_fn(|source| match source {
+            0..=3 => byte(0x108 + source / 2 * 2, source % 2 != 0),
+            4 => byte(0x10C, false),
+            5 => byte(0x10E, true),
+            7 => byte(0x10E, false),
+            8.. => byte(0x100 + (source - 8) / 2 * 2, source % 2 != 0),
+            _ => 0,
+        });
+        for (tap, pixel) in taps.iter().zip(pixels.as_chunks_mut::<4>().0) {
+            let mut tap = *tap;
+            tap.ratio = ratios[usize::from(tap.source & 15)];
+            pixel[..3].copy_from_slice(&self.finish_tap(tap));
+            pixel[3] = 255;
+        }
+    }
     pub(crate) fn scanline_retained(
         &mut self,
         sprites: &Vdp1,
@@ -128,14 +172,16 @@ impl Vdp2 {
         // rendering cost alternate sharply. Require a second identical
         // observation before storing any output for reuse.
         let repeated = &mut memo.repeated[line / 64];
-        let same = if *valid & bit != 0 {
+        // `near`: equal but for the registers of the last stage.
+        let (same, near) = if *valid & bit != 0 {
             let row = &memo.rows[line];
-            row.pal == self.pal
-                && row.registers == self.registers
+            let near = row.pal == self.pal
+                && equal_before_last_stage(&row.registers, &self.registers)
                 && row.tables == self.line_tables
-                && row.front == front
+                && row.front == front;
+            (near && row.registers == self.registers, near)
         } else {
-            false
+            (false, false)
         };
         if same && *repeated & bit != 0 {
             let row = &memo.rows[line];
@@ -151,8 +197,24 @@ impl Vdp2 {
             }
             return;
         }
-        self.scanline(sprites, line);
-        if self.scan_error.is_some() {
+        let tapped = &mut memo.tapped[line / 64];
+        if near && !same && *tapped & bit != 0 {
+            // The taps were taken with the history and words stored.
+            let row = &mut memo.rows[line];
+            let mut scanning = std::mem::take(&mut self.scanning);
+            self.compose_taps(&row.taps, &mut scanning[start..end]);
+            row.pixels.clear();
+            row.pixels.extend_from_slice(&scanning[start..end]);
+            self.scanning = scanning;
+            row.registers = self.registers;
+            *repeated |= bit;
+            self.scan_x = size.0;
+            self.scan_history = row.history;
+            self.display_fetch.words.clone_from(&row.words);
+            #[cfg(test)]
+            {
+                memo.composed += 1;
+            }
             return;
         }
         memo.rows
@@ -164,14 +226,36 @@ impl Vdp2 {
                 pixels: Vec::new(),
                 history: [[0; 3]; 2],
                 words: Default::default(),
+                taps: Vec::new(),
             });
+        // Only the last stage's registers changed since the row was
+        // stored: this is likely a fade, so keep the row's taps.
+        let fading = near && !same;
+        let mut taps = std::mem::take(&mut memo.rows[line].taps);
+        taps.clear();
+        if fading {
+            self.scan_region(sprites, line, size.0, Some(&mut taps));
+        } else {
+            self.scanline(sprites, line);
+        }
         let row = &mut memo.rows[line];
-        if same {
+        row.taps = taps;
+        if self.scan_error.is_some() {
+            *tapped &= !bit;
+            return;
+        }
+        // A row no tap describes waits for an identical observation.
+        let fading = fading && row.taps.len() == size.0;
+        if same || fading {
             row.pixels.clear();
             row.pixels.extend_from_slice(&self.scanning[start..end]);
             row.history = self.scan_history;
             row.words.clone_from(&self.display_fetch.words);
+            row.registers = self.registers;
             *repeated |= bit;
+            if fading {
+                *tapped |= bit;
+            }
         } else {
             row.registers = self.registers;
             row.pal = self.pal;
@@ -180,6 +264,7 @@ impl Vdp2 {
             row.front.extend_from_slice(front);
             *valid |= bit;
             *repeated &= !bit;
+            *tapped &= !bit;
         }
     }
 }
@@ -239,5 +324,186 @@ mod tests {
         assert_eq!(rows.hits, 3);
         rows.reset();
         assert!(!rows.enabled);
+    }
+
+    /// Two 32,768-color cell screens, or with `four` those and two
+    /// 16-color ones, sprites and a line color screen over seeded memory,
+    /// as a renderer with retained rows and as one without.
+    fn faded(control: u16, line_color: u16, four: bool) -> [Vdp2; 2] {
+        std::array::from_fn(|_| {
+            let mut video = Vdp2::default();
+            for (at, value) in [
+                (0x00, 0x8000),
+                (0x0E, 0x1327),
+                (0x10, 0x0155),
+                (0x12, 0x4444),
+                (0x14, 0xEE55),
+                (0x16, 0x4444),
+                (0x18, 0x55EE),
+                (0x1A, 0x4444),
+                (0x1C, 0x55EE),
+                (0x1E, 0x4444),
+                (0x20, if four { 0x000F } else { 0x0003 }),
+                (0xFA, 0x0706),
+                (0x28, 0x1030),
+                (0x30, 0xC000),
+                (0x32, 0xC000),
+                (0x44, 0x0101),
+                (0x46, 0x0101),
+                (0x78, 1),
+                (0x7C, 1),
+                (0x88, 1),
+                (0x8C, 1),
+                (0xA8, 3),
+                (0xAA, 0x8000),
+                (0xAC, 3),
+                (0xAE, 0xC000),
+                (0xE0, 0x1601),
+                (0xE2, 0x0003),
+                (0xE8, line_color),
+                (0xEC, control),
+                (0xF0, 0x0706),
+                (0xF2, 0x0304),
+                (0xF4, 0x0201),
+                (0xF6, 0x0605),
+                (0xF8, 0x0503),
+                (0x110, 0x0061),
+                (0x112, 0x0041),
+            ] {
+                video.write16(VDP2 + at, value).unwrap();
+            }
+            if four {
+                // 16-color screens, each with its accesses in every bank.
+                for at in (0x10..0x20).step_by(4) {
+                    video.write16(VDP2 + at, 0x0123).unwrap();
+                    video.write16(VDP2 + at + 2, 0x4567).unwrap();
+                }
+                video.write16(VDP2 + 0x28, 0).unwrap();
+            }
+            let mut seed = 0x2545_F491u32;
+            let mut next = || {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (seed >> 16) as u8
+            };
+            video.vram.iter_mut().for_each(|byte| *byte = next());
+            video.cram.iter_mut().for_each(|byte| *byte = next());
+            video
+        })
+    }
+
+    #[test]
+    fn a_row_composed_from_its_taps_equals_the_row_rendered() {
+        const LINES: usize = 3;
+        let mut sprites = Vdp1::default();
+        let mut seed = 0x9E37_79B9u32;
+        let mut next = move || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 12) as u16
+        };
+        // Every third dot has no sprite; one in eight is a shadow.
+        for dot in 0..LINES * 512 {
+            let data = match next() % 24 {
+                0..8 => 0,
+                8..11 => 0x07FE | next() & 0xE000,
+                _ => next(),
+            };
+            sprites.write_front(dot * 2, &data.to_be_bytes());
+        }
+        let mut sources = [false; 16];
+        // (CCCTL, LNCLEN, four normal screens, rows are composed from taps)
+        for (control, line_color, four, tapped) in [
+            (0x0023, 0, false, true),
+            (0x007F, 0, false, true),
+            (0x027F, 0x003F, false, true),
+            (0x027F, 0, false, true),
+            (0x0263, 0x0001, false, true),
+            (0x017F, 0x0021, false, true),
+            (0x0040, 0, false, true),
+            (0x0000, 0, false, true),
+            (0x007F, 0, true, true),
+            (0x027F, 0, true, true),
+            (0x047F, 0x003F, false, false),
+        ] {
+            let [mut video, mut reference] = faded(control, line_color, four);
+            let mut rows = RetainedRows::default();
+            rows.warm();
+            let mut field = |video: &mut Vdp2,
+                             reference: &mut Vdp2,
+                             rows: &mut RetainedRows,
+                             writes: &[(u32, u16)]| {
+                for &(at, value) in writes {
+                    video.write16(VDP2 + at, value).unwrap();
+                    reference.write16(VDP2 + at, value).unwrap();
+                }
+                for line in 0..LINES {
+                    video.begin_scanline(line);
+                    video.scanline_retained(&sprites, line, rows);
+                    reference.begin_scanline(line);
+                    reference.scanline(&sprites, line);
+                }
+                rows.finish_field();
+                assert_eq!(video.scan_error, None);
+                let end = LINES * video.dimensions().0 * 4;
+                assert!(
+                    video.scanning[..end] == reference.scanning[..end],
+                    "{control:x} {line_color:x} {writes:x?}"
+                );
+                for row in &rows.rows {
+                    for tap in &row.taps {
+                        sources[usize::from(tap.source)] |= tap.calculate;
+                    }
+                }
+            };
+            for _ in 0..3 {
+                field(&mut video, &mut reference, &mut rows, &[]);
+            }
+            // A row is kept from its second identical observation, which
+            // the first line's line tables delay by a field.
+            let kept = rows.hits;
+            assert!(kept >= LINES - 1);
+            // Ratios of every source and both color offsets, a few a field.
+            let mut fade = |count: usize| -> Vec<(u32, u16)> {
+                (0..count)
+                    .map(|_| match next() % 14 {
+                        register @ 0..8 => (0x100 + u32::from(register) * 2, next() & 0x1F1F),
+                        register => (0x114 + u32::from(register - 8) * 2, next() & 0x1FF),
+                    })
+                    .collect()
+            };
+            for _ in 0..12 {
+                let writes = fade(3);
+                field(&mut video, &mut reference, &mut rows, &writes);
+            }
+            let composed = rows.composed;
+            assert_eq!(composed != 0, tapped, "{control:x}");
+            if tapped {
+                // The first changed field takes the taps.
+                assert!(composed >= 10 * kept, "{control:x} {composed}");
+            }
+            // A register read before the last stage: rendered, then faded
+            // again from new taps.
+            field(&mut video, &mut reference, &mut rows, &[(0xF8, 0x0305)]);
+            assert_eq!(rows.composed, composed);
+            for _ in 0..6 {
+                let writes = fade(2);
+                field(&mut video, &mut reference, &mut rows, &writes);
+            }
+            assert_eq!(rows.composed > composed, tapped);
+            // An unchanged field copies the composed rows. Rows that were
+            // rendered wait for one identical observation first.
+            if !tapped {
+                field(&mut video, &mut reference, &mut rows, &[]);
+            }
+            let hits = rows.hits;
+            field(&mut video, &mut reference, &mut rows, &[]);
+            assert!(rows.hits >= hits + kept);
+        }
+        // Four normal screens, the back screen, the line color screen and
+        // several sprite ratios supplied a ratio.
+        assert!(
+            sources[..4].iter().all(|used| *used) && sources[5] && sources[7],
+            "{sources:?}"
+        );
+        assert!(sources[8..].iter().filter(|used| **used).count() >= 3);
     }
 }

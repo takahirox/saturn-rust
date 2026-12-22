@@ -8814,3 +8814,105 @@ with a test that fails without the fix: the closing branch's own clocks
 its refill once), the idle rule's record of the last loop head, and the
 bus occupancy, which the next slice's turnaround and the slave's accesses
 see.
+
+## Re-composing retained rows during a fade (#356)
+
+A retained VDP2 row was rendered again in full whenever any register
+differed from the one it was stored with. A fade changes a color
+calculation ratio or a color offset value every field, so every row was
+rendered every field although the images under each dot were the same.
+Sound Novel Machi does this in the picture fade-in of a transition (a
+crossfade of NBG0 and NBG1 through CCRNA) and on the animated
+book-selection screen (a sprite ratio in CCRSA).
+
+A retained row now also keeps what the last stage of composition takes
+for each dot (`Tap` in `src/vdp2.rs`): the top image, the image below it
+after the line color screen is inserted, the top image's screen, which
+screen or sprite ratio applies, whether calculation applies and whether
+the dot is shaded. When a row's other inputs are equal and its registers
+differ only in the ratios (CCRSA to CCRLB) and the color offset values
+(COAR to COBB), `compose_taps` in `src/vdp2/retained.rs` runs only that
+stage: color calculation, color offset and shadow, through the same
+function the renderer uses.
+
+- Taps are taken only once such a difference has been seen for a row, in
+  the render that it causes, so an unchanging or scrolling screen does
+  not pay for them. The first changed field renders in full and later
+  ones compose.
+- Rows with gradation or extended color calculation are not composed:
+  those take more than two images. They render in full every field of a
+  fade, as before. Rows with a rotation screen are not retained at all.
+- Any other difference (another register, color RAM, VRAM, line tables,
+  the sprite row) renders the row in full as before, and taps are then
+  taken again at the next fade.
+- A row's taps take 11 bytes a dot.
+
+### Measurements
+
+Machi story route, fields 7300–9100, lean tier, M4 Max, native render
+time per field, minimum of three runs:
+
+| Fields | What | Before | After |
+| --- | --- | ---: | ---: |
+| 7495–7623 (129) | book selection, appearing | 2.01 ms | 0.79 ms |
+| 7643–7708 (66) | book selection | 2.00 ms | 0.30 ms |
+| 8314–8357 (44) | picture fade-in | 1.91 ms | 0.49 ms |
+| 8421–8464 (44) | picture fade-in | 2.98 ms | 0.61 ms |
+| 8527–8573 (47) | picture fade-in | 2.91 ms | 0.72 ms |
+| the other 1,470 | | 0.25 ms | 0.15 ms |
+
+Chrome at a 5.5x CPU slowdown, one run each, 30-field windows of the
+transition in which the picture fades in. Both runs are without the
+counted polling loops of #354:
+
+| Window from field | Fields/s before | After | Lowest stretch rate before | After |
+| ---: | ---: | ---: | ---: | ---: |
+| 8410 | 52.0 | 60.6 | 0.79 | 0.81 |
+| 8440 | 54.0 | 66.3 | 0.89 | 1.00 |
+| 8530 | 50.7 | 67.2 | 0.78 | 0.76 |
+| 8560 | 62.9 | 59.5 | 0.91 | 1.00 |
+
+Rates above 60 are the player catching up on fields it owed. Windows
+8410 and 8530 each begin with a picture upload of 36 to 40 ms and
+board-limited fields, which this change does not touch, so their lowest
+rate is unchanged. No phone measurement was taken.
+
+With the counted polling loops as well (this change on top of #354, one
+run), every 30-field window of the transition from field 8260 to 8620
+keeps a stretch rate of 1.00; the slowest windows run at 56.5 to 57.8
+fields per second with the board at 15 to 18 ms, and the picture-upload
+fields still take 36 to 39 ms each. Over the 1,800 fields, 29 took more
+than 20 ms against 99 before both changes.
+
+Scenes that never fade share the renderer's per-dot code. Code R, fields
+5000–8200, native render time, minimum of two runs: main 4.05 ms, another
+build with an unchanged renderer 4.07 ms, this change 4.13 ms; the
+difference of about 2% is close to the spread between builds. An earlier
+form that compiled a second copy of the renderer for taking taps cost 5%
+there and was replaced by one copy with an optional tap list. Render time
+in the browser's worker for scenes that do not fade was not measured
+separately.
+
+### Compatibility
+
+Five local retail routes (Machi 9,100 fields, Chaos Seed 6,000, Virtua
+Fighter 2 3,300, Code R 8,200, Shining Force III 9,700) give the same
+per-field digest of CPU registers, framebuffer and PCM as main in every
+field. Of these only Machi was seen to compose rows; the others exercise
+the unchanged outcome. A unit test composes rows over seeded memory with
+sprites, two or four normal screens, the back screen and the line color
+screen while the ratios and offsets change, under eleven settings, and
+compares every field with a full render; it fails under each of six
+deliberate faults (a stale sprite, line color, back, NBG0/NBG1 or
+NBG2/NBG3 ratio; a priority register treated as last-stage).
+
+Independent review found no difference between composed and rendered
+rows in a random comparison of 15,000 configurations (sprite types,
+special priority and color calculation modes, windows, mosaic, color RAM
+modes, color offsets, VRAM, color RAM and sprite changes between fields)
+with about 147,000 composed rows per seed. About a tenth of its
+configurations were rejected by the renderer and skipped, and it did not
+confirm that the 640-dot and mosaic ones reached composition. Its
+findings were that the test did not cover the NBG2 and NBG3 ratios and
+that an untappable row was copied once more per field than on main; both
+are changed here.

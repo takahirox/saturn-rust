@@ -136,6 +136,26 @@ fn insert_visible_layer<const N: usize>(
     }
 }
 
+/// What the last stage of composition takes for one dot: the top image
+/// and the one below it after the line color screen is inserted, and
+/// which of them supplies the ratio. Color calculation, color offset and
+/// shadow follow from these and the registers alone.
+#[derive(Clone, Copy)]
+#[cfg_attr(not(any(test, feature = "video-worker")), allow(dead_code))]
+pub(crate) struct Tap {
+    top: [u8; 3],
+    second: [u8; 3],
+    /// The top image's screen.
+    id: u8,
+    /// The ratio the calculation uses, and where it comes from: a screen
+    /// (0 to 3 NBG0 to NBG3, 4 RBG0, 5 back, 7 line color) or, from 8,
+    /// one of the eight sprite ratios. Rows with a rotation screen are
+    /// not retained today, so 4 does not occur.
+    source: u8,
+    ratio: u8,
+    calculate: bool,
+    shade: bool,
+}
 #[derive(Clone, Copy)]
 struct FourBitLine {
     x: usize,
@@ -362,6 +382,19 @@ impl Vdp2 {
     /// were acquired by the clock; palette/effect state remains live.
     /// Horizontal gradation history survives successive flushes.
     pub(crate) fn scan_to(&mut self, sprites: &Vdp1, line: usize, end: usize) {
+        self.scan_region(sprites, line, end, None);
+    }
+    /// `scan_to`, also recording each dot's `Tap` in `taps` if the region's
+    /// composition is one a tap describes; `taps` is left empty otherwise.
+    /// One instance serves both, so that the renderer's helpers keep their
+    /// single caller and stay inlined.
+    fn scan_region(
+        &mut self,
+        sprites: &Vdp1,
+        line: usize,
+        end: usize,
+        taps: Option<&mut Vec<Tap>>,
+    ) {
         let size = self.dimensions();
         if size != self.scan_size {
             self.scan_size = size;
@@ -406,6 +439,7 @@ impl Vdp2 {
             first..end,
             &mut history,
             &mut scanning[(y * size.0 + first) * 4..(y * size.0 + end) * 4],
+            taps,
         );
         self.scanning = scanning;
         self.scan_history = history;
@@ -554,6 +588,50 @@ impl Vdp2 {
             let at = (index & if mode == 0 { 1023 } else { 2047 }) * 2;
             rgb555(u16::from_be_bytes([self.cram[at], self.cram[at + 1]]))
         }
+    }
+    /// The last stage of composition. ST-058 §13.1: offset follows color
+    /// calculation and uses the top screen's enable/select, never the
+    /// lower screen's; §14.1: shadow follows both.
+    #[inline(always)]
+    fn finish_dot(
+        &self,
+        mut rgb: [u8; 3],
+        second: [u8; 3],
+        id: usize,
+        ratio: u16,
+        calculate: bool,
+        shade: bool,
+    ) -> [u8; 3] {
+        if calculate {
+            for (ch, value) in rgb.iter_mut().enumerate() {
+                *value = if self.word(0xEC) & 0x100 != 0 {
+                    u16::from(*value)
+                        .saturating_add(u16::from(second[ch]))
+                        .min(255) as u8
+                } else {
+                    ((u16::from(*value) * (31 - ratio) + u16::from(second[ch]) * (ratio + 1)) >> 5)
+                        as u8
+                };
+            }
+        }
+        rgb = self.offset(rgb, id);
+        if shade {
+            rgb = rgb.map(|v| v >> 1);
+        }
+        rgb
+    }
+    /// `finish_dot` for a tap, whose ratio the caller has brought up to
+    /// the registers.
+    #[cfg_attr(not(any(test, feature = "video-worker")), allow(dead_code))]
+    pub(crate) fn finish_tap(&self, tap: Tap) -> [u8; 3] {
+        self.finish_dot(
+            tap.top,
+            tap.second,
+            usize::from(tap.id),
+            u16::from(tap.ratio),
+            tap.calculate,
+            tap.shade,
+        )
     }
     fn offset(&self, mut rgb: [u8; 3], id: usize) -> [u8; 3] {
         if self.word(0x110) & (1 << id) != 0 {
@@ -1129,10 +1207,19 @@ impl Vdp2 {
         history: &mut [[u8; 3]; 2],
     ) -> Result<Vec<u8>, String> {
         let mut pixels = vec![0; columns.len() * (end - first) * 4];
-        self.render_region_into::<LIMITED>(sprites, first, end, columns, history, &mut pixels)?;
+        self.render_region_into::<LIMITED>(
+            sprites,
+            first,
+            end,
+            columns,
+            history,
+            &mut pixels,
+            None,
+        )?;
         Ok(pixels)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn render_region_into<const LIMITED: bool>(
         &self,
         sprites: Option<&Vdp1>,
@@ -1141,6 +1228,7 @@ impl Vdp2 {
         columns: std::ops::Range<usize>,
         history: &mut [[u8; 3]; 2],
         pixels: &mut [u8],
+        taps: Option<&mut Vec<Tap>>,
     ) -> Result<(), String> {
         for memo in &self.cell_memo {
             memo.set(None);
@@ -1174,6 +1262,10 @@ impl Vdp2 {
         } else {
             4
         };
+        // Gradation and extended calculation take more than two images,
+        // and gradation gives the second one the top's ratio. Limited
+        // stacks have neither.
+        let mut taps = taps.filter(|_| ranks < 4);
         let mut candidates = [(0u16, 0u8); 6];
         if ranks < 4 {
             let enabled = self.word(0x20);
@@ -1322,7 +1414,6 @@ impl Vdp2 {
                     }
                 }
                 *history = [history[1], gradation_rgb];
-                let mut rgb = top.rgb;
                 // ST-058 §§7.1/11.3: LNCL is inserted immediately below
                 // an enabled top screen. It never appears by itself or takes
                 // part in priority selection. Sprite enable uses bit 5, while
@@ -1349,39 +1440,36 @@ impl Vdp2 {
                         ..Layer::default()
                     };
                 }
-                if top.calculate && !self.window(self.word(0xD6) >> 8, x, y, sprite_window) {
-                    if gradation.is_none() && self.word(0xEC) & 0x400 != 0 {
-                        second.rgb = self.extended_color(second, third, fourth, inserted);
-                    }
-                    // §12.1: CCRTMD chooses the ratio of the second image;
-                    // calculation enable always belongs to the top image.
-                    let ratio = if self.word(0xEC) & 0x200 != 0 {
-                        second.ratio
-                    } else {
-                        top.ratio
-                    };
-                    for (ch, value) in rgb.iter_mut().enumerate() {
-                        *value = if self.word(0xEC) & 0x100 != 0 {
-                            u16::from(*value)
-                                .saturating_add(u16::from(second.rgb[ch]))
-                                .min(255) as u8
-                        } else {
-                            ((u16::from(*value) * (31 - ratio)
-                                + u16::from(second.rgb[ch]) * (ratio + 1))
-                                >> 5) as u8
-                        };
-                    }
+                let calculate =
+                    top.calculate && !self.window(self.word(0xD6) >> 8, x, y, sprite_window);
+                if calculate && gradation.is_none() && self.word(0xEC) & 0x400 != 0 {
+                    second.rgb = self.extended_color(second, third, fourth, inserted);
                 }
-                let p = &mut pixels[((y - first) * width + x - columns.start) * 4..][..4];
-                // ST-058 §13.1: offset follows color calculation and uses
-                // the top screen's enable/select, never the lower screen's.
-                rgb = self.offset(rgb, top.id);
-                if (sprite.shade_sprite && top.id == 6)
+                // §12.1: CCRTMD chooses the ratio of the second image;
+                // calculation enable always belongs to the top image.
+                let rated = self.word(0xEC) & 0x200 != 0;
+                let ratio = if rated { second.ratio } else { top.ratio };
+                let shade = (sprite.shade_sprite && top.id == 6)
                     || (sprite.shadow_priority.is_some_and(|p| p >= top.priority)
-                        && self.word(0xE2) & (1 << top.id) != 0)
-                {
-                    rgb = rgb.map(|v| v >> 1);
+                        && self.word(0xE2) & (1 << top.id) != 0);
+                if let Some(taps) = &mut taps {
+                    let source = if rated { second.id } else { top.id };
+                    taps.push(Tap {
+                        top: top.rgb,
+                        second: second.rgb,
+                        id: top.id as u8,
+                        source: if source == 6 {
+                            8 + sprite.ratio
+                        } else {
+                            source as u8
+                        },
+                        ratio: ratio as u8,
+                        calculate,
+                        shade,
+                    });
                 }
+                let rgb = self.finish_dot(top.rgb, second.rgb, top.id, ratio, calculate, shade);
+                let p = &mut pixels[((y - first) * width + x - columns.start) * 4..][..4];
                 p[..3].copy_from_slice(&rgb);
                 p[3] = 255;
             }
