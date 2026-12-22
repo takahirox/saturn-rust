@@ -285,3 +285,73 @@ fn a_known_loop_leaves_the_idle_rule_its_record_of_the_loop_head() {
     });
     assert!(m.fast.poll_repeats > 1000, "{}", m.fast.poll_repeats);
 }
+
+#[test]
+fn a_counter_comparison_no_branch_reads_leaves_its_flag() {
+    // The loop closes with BRA, so T at its head is CMP/GT's result,
+    // which changes when the counter passes the limit.
+    let long = |value: u32| [(value >> 16) as u16, value as u16];
+    for limit in [49_890, 49_900, 49_910] {
+        let mut code = vec![
+            0xD607, // MOV.L @(28,PC),R6
+            0xD708, // MOV.L @(32,PC),R7
+            0xE300, // MOV #0,R3
+            0x6161, // loop: MOV.W @R6,R1
+            0x2118, // TST R1,R1
+            0x8B04, // BF found
+            0x7301, // ADD #1,R3
+            0x3377, // CMP/GT R7,R3
+            0xAFF9, // BRA loop
+            0x0009, 0x0009, 0xAFFE, // found: BRA found
+            0x0009, 0x0009, 0x0009, 0x0009,
+        ];
+        code.extend(long(FLAG));
+        code.extend(long(limit));
+        let m = compare(&code, 2, |_, _| ());
+        assert!(m.fast.poll_repeats > 10_000, "{}", m.fast.poll_repeats);
+    }
+}
+
+#[test]
+fn a_known_loop_entered_with_another_flag_is_executed() {
+    // The loop's own BT closes it with T set; the code after its time-out
+    // enters it again with T clear, by a branch of the same states.
+    let long = |value: u32| [(value >> 16) as u16, value as u16];
+    let mut code = vec![
+        0xD607, // MOV.L @(28,PC),R6
+        0xD708, // MOV.L @(32,PC),R7
+        0xE300, // MOV #0,R3
+        0x0009, 0x6161, // loop: MOV.W @R6,R1
+        0x7301, // ADD #1,R3
+        0x3377, // CMP/GT R7,R3
+        0x8902, // BT out
+        0x2118, // TST R1,R1
+        0x89FA, // BT loop
+        0x0009, 0xE300, // out: MOV #0,R3
+        0x0008, // CLRT
+        0x8BF6, // BF loop
+        0x0009, 0x0009,
+    ];
+    code.extend(long(FLAG));
+    code.extend(long(40));
+    let m = compare(&code, 2, |_, _| ());
+    assert!(m.fast.poll_repeats > 1000, "{}", m.fast.poll_repeats);
+}
+
+#[test]
+fn a_known_loop_that_stays_unsettled_is_executed() {
+    // The loop's head is also reached from an outer branch of other
+    // states, after which the loop ends at once.
+    let code = [
+        0xD705, // MOV.L @(20,PC),R7
+        0xE300, // MOV #0,R3
+        0xE500, // MOV #0,R5
+        0x0009, 0x7301, // loop: ADD #1,R3
+        0x3373, // CMP/GE R7,R3
+        0x8BFC, // BF loop
+        0x7501, // ADD #1,R5
+        0xAFFA, // BRA loop
+        0x0009, 0x0009, 0x0009, 0x0000, 200,
+    ];
+    compare(&code, 2, |_, _| ());
+}

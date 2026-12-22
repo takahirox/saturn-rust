@@ -8737,12 +8737,13 @@ still holds without executing them (`src/fast/poll.rs`).
   run. The trace accepts only instructions whose effects it can account
   for: register arithmetic, loads from Work RAM or from the CD block's
   interrupt registers, and branches. The counter may reach only its own
-  `ADD #imm` or `DT` and comparisons, which are recorded with the outcome
-  they had. A store, an untracked use of the counter, or any other
+  `ADD #imm` or `DT` and comparisons. A comparison is recorded with the
+  outcome it had if a branch reads it or if it decides the T bit an
+  iteration ends with. A store, an untracked use of the counter, or any other
   instruction ends the trace, and a head that keeps failing is not traced
   again.
-- **Applying.** At the loop's head, if the registers the iteration uses,
-  its instruction words and its operands are as traced, and the bus state
+- **Applying.** At the loop's head, if SR, the registers the iteration
+  uses, its instruction words and its operands are as traced, and the bus state
   that decides an access's clocks is as the traced iteration left it, the
   iterations that fit before the slice end are applied up to the first
   whose counter comparison would change: the counter, the instruction and
@@ -8752,7 +8753,15 @@ still holds without executing them (`src/fast/poll.rs`).
   again.
 
 The result is meant to equal execution exactly, and the checks below
-compare against it field by field.
+compare against it field by field. Independent review compared random
+loop bodies slice by slice, with and without interrupts, and found two
+defects, both fixed with tests that fail without the fix: the T bit was
+not left as execution leaves it when the last comparison of an iteration
+is a counter comparison no branch reads, or when a known loop is entered
+with another T; and a count of unsettled arrivals overflowed in builds
+with overflow checks. With the fixes its 80,000 random cases show no
+difference. The slave CPU, loops containing calls and the hand-over
+between tiers were reasoned through, not tested by that comparison.
 
 ### Measurements
 
@@ -8763,8 +8772,8 @@ field:
 
 | Fields | Native before | Native after | Change | Wasm (Node) before | Wasm after | Change |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Heavy (144) | 3.24 ms | 2.65 ms | −18% | 3.62 ms | 3.11 ms | −14% |
-| Others (1,656) | 1.42 ms | 1.36 ms | −4% | 1.66 ms | 1.65 ms | −1% |
+| Heavy (144) | 3.24 ms | 2.63 ms | −19% | 3.62 ms | 3.11 ms | −14% |
+| Others (1,656) | 1.42 ms | 1.35 ms | −5% | 1.66 ms | 1.64 ms | −1% |
 
 About 640 iterations a field are applied in story fields, and 2,100 to
 2,500 a field averaged over each 100-field window of the transition.

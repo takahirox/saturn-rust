@@ -12,7 +12,9 @@
 //! A loop is learned from one executed iteration, traced instruction by
 //! instruction. The trace accepts only instructions whose effects it can
 //! account for, so that the counter is known to reach nothing but its own
-//! increment and the comparisons recorded as exits.
+//! increment and comparisons. A comparison is recorded as an exit, with
+//! the result it had, if a branch reads it or if it decides the T that an
+//! iteration ends with.
 use super::LoopHead;
 use crate::bus::{CpuBus, Memory};
 use crate::cpu::Cpu;
@@ -213,7 +215,8 @@ fn timing(bus: &CpuBus, states: u32, device: bool) -> Timing {
 /// failed ones; a loop head is not traced again after `REFUSED`.
 const UNSUPPORTED: u8 = 4;
 const REFUSED: u8 = 8;
-/// Heads in a row a known loop may stand unsettled before it is dropped.
+/// Heads in a row a known loop may stand unsettled before it is traced
+/// again. It stays known, and is not applied, while no trace replaces it.
 const UNSETTLED: u8 = 3;
 
 /// One iteration being executed from a loop head whose previous iteration
@@ -370,7 +373,16 @@ impl Trace {
                 busy[bus] = Some((access, after.checked_sub(before)?));
             }
         }
-        let instructions = cpu.state().instructions - self.instructions;
+        // A reset replaces the CPU and its counts.
+        let instructions = cpu.state().instructions.checked_sub(self.instructions)?;
+        let clocks = cpu.retired_clocks().checked_sub(self.clocks)?;
+        // T at the head is the last comparison's result. If that compares
+        // the counter, iterations are the traced one only while it gives
+        // what it gave, whether or not a branch reads it.
+        let mut exits = self.exits.clone();
+        if let Flag::Counted(test) = self.flag {
+            exits.push((test, head.sr & T != 0));
+        }
         let mut start = self.timing;
         if !self.device {
             start[8..].fill(0);
@@ -390,7 +402,7 @@ impl Trace {
                 delta: self.delta,
                 main,
                 instructions,
-                clocks: cpu.retired_clocks() - self.clocks,
+                clocks,
                 accesses: bus.poll_accesses() - self.accesses,
                 busy,
                 timing: start,
@@ -398,7 +410,7 @@ impl Trace {
                 touched: self.live | self.written,
                 path: self.path.clone(),
                 loads: self.loads.clone(),
-                exits: self.exits.clone(),
+                exits,
             })
     }
 }
@@ -445,14 +457,16 @@ struct Loop {
 }
 
 impl Loop {
-    /// The CPU stands at this loop's head with the registers, instructions
-    /// and operands of an iteration as they were when it was traced, so
-    /// each further iteration leaves them so. No accepted instruction reads
-    /// SR beyond T, which every iteration sets before using and leaves as
-    /// it is now, or MACH and MACL.
+    /// The CPU stands at this loop's head with SR and the registers,
+    /// instructions and operands of an iteration as they were when it was
+    /// traced, so each further iteration leaves them so: an iteration
+    /// ends with the T it began with, either untouched or set from values
+    /// that repeat or from a counter comparison kept among the exits. No
+    /// accepted instruction reads MACH or MACL.
     fn stands(&self, head: &LoopHead, bus: &CpuBus) -> bool {
         let start = &self.start;
-        (0..16).all(|i| self.touched & (1 << i) == 0 || start.r[i] == head.r[i])
+        start.sr == head.sr
+            && (0..16).all(|i| self.touched & (1 << i) == 0 || start.r[i] == head.r[i])
             && (self.touched & (1 << 16) == 0 || start.pr == head.pr)
             && (self.touched & (1 << 17) == 0 || start.gbr == head.gbr)
             && self
@@ -593,7 +607,11 @@ impl Poll {
             // Unsettled for good, or standing on other values: the loop
             // is traced again below and replaces this one.
             let settled = known.settled(bus, states);
-            self.unsettled = if settled { 0 } else { self.unsettled + 1 };
+            self.unsettled = if settled {
+                0
+            } else {
+                self.unsettled.saturating_add(1)
+            };
             if !settled && self.unsettled < UNSETTLED {
                 return 0;
             }
