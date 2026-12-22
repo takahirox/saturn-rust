@@ -532,8 +532,10 @@ impl Poll {
             self.failed = (pc, failures.saturating_add(weight));
         }
     }
-    /// Account for the instruction at `pc` before the lean tier executes it.
-    pub(super) fn observe(&mut self, cpu: &Cpu, bus: &CpuBus, pc: u32) {
+    /// Account for the instruction at `pc` before the lean tier executes
+    /// it. Returns whether the trace continues.
+    #[inline(never)]
+    pub(super) fn observe(&mut self, cpu: &Cpu, bus: &CpuBus, pc: u32) -> bool {
         if self
             .trace
             .as_mut()
@@ -541,9 +543,11 @@ impl Poll {
         {
             self.fail(UNSUPPORTED);
         }
+        self.tracing
     }
     /// An instruction left the lean tier: an iteration is no longer the
     /// traced one.
+    #[inline(never)]
     pub(super) fn decline(&mut self) {
         if self.tracing {
             self.fail(UNSUPPORTED);
@@ -554,6 +558,7 @@ impl Poll {
     /// `previous`, with an instruction of `states` whose delay is not yet
     /// in `time`. Returns the iterations applied without executing them.
     #[allow(clippy::too_many_arguments)]
+    #[inline(never)]
     pub(super) fn arrive(
         &mut self,
         cpu: &mut Cpu,

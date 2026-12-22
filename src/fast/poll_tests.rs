@@ -248,3 +248,40 @@ fn applied_iterations_occupy_the_buses_as_executed_ones() {
     assert_eq!(applied.poll_held(), executed.poll_held());
     assert_eq!(applied.poll_timing(), executed.poll_timing());
 }
+
+#[test]
+fn a_known_loop_leaves_the_idle_rule_its_record_of_the_loop_head() {
+    // A counted delay, then a wait on a flag with no counter, which the
+    // idle rule ends once its head repeats. The rule records a head only
+    // from the second iteration of a loop that follows another one, so
+    // the delay, entered again as a known loop, must count as that other
+    // loop, or the wait after it idles an iteration early.
+    let far = START + 0x1000;
+    let long = |value: u32| [(value >> 16) as u16, value as u16];
+    let mut code = vec![
+        0xD604, // MOV.L @(16,PC),R6
+        0xD505, // MOV.L @(20,PC),R5
+        0xE364, // again: MOV #100,R3
+        0x4310, // delay: DT R3
+        0x8BFD, // BF delay
+        0x6160, // wait: MOV.B @R6,R1
+        0x2118, // TST R1,R1
+        0x89FC, // BT wait
+        0x452B, // JMP @R5
+        0x0009,
+    ];
+    code.extend(long(FLAG));
+    code.extend(long(far));
+    let m = compare(&code, 4, |field, m| {
+        if field == 0 {
+            let back = [0xD001, 0x402B, 0x0009, 0x0009];
+            for (i, word) in back.into_iter().chain(long(START + 4)).enumerate() {
+                m.bus.write16(far + 2 * i as u32, word).unwrap();
+            }
+        }
+        if matches!(field, 1 | 2) {
+            m.bus.write8(FLAG, u8::from(field == 1)).unwrap();
+        }
+    });
+    assert!(m.fast.poll_repeats > 1000, "{}", m.fast.poll_repeats);
+}

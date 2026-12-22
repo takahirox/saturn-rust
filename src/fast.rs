@@ -787,12 +787,16 @@ impl Machine {
         let poll = lean && !single && !self.fast.no_poll_repeat;
         #[cfg(not(test))]
         let poll = lean && !single;
+        // A traced iteration runs one instruction a run, so that this
+        // loop does not ask every instruction whether a trace is running.
+        let mut single = single;
+        if self.fast.poll[i].tracing() {
+            bus.set_fast_time(*time);
+            single |= self.fast.poll[i].observe(cpu, &bus, cpu.state().pc);
+        }
         loop {
             bus.set_fast_time(*time);
             let pc = cpu.state().pc;
-            if self.fast.poll[i].tracing() {
-                self.fast.poll[i].observe(cpu, &bus, pc);
-            }
             let step = if lean {
                 cpu.step_lean(&mut bus)
             } else {
@@ -816,23 +820,37 @@ impl Machine {
                 // A loop that stores every iteration (a copy or fill) can
                 // never repeat a head: lean playback records only where it
                 // branched and compares full heads from the next iteration.
-                let fresh = lean
+                if lean
                     && !matches!(&self.fast.idle[i], Some(head) if head.pc == next && head.writes == writes)
-                    && self.fast.lean_loop[i] != (next, writes);
-                if fresh {
+                    && self.fast.lean_loop[i] != (next, writes)
+                {
                     self.fast.lean_loop[i] = (next, writes);
                     self.fast.idle[i] = None;
-                }
-                // A known counted loop is applied from its first head, which
-                // leaves the idle record as executing the iterations would.
-                if fresh && !(poll && !device && self.fast.poll[i].knows(next)) {
+                    // A known counted loop is applied from its first head.
+                    if poll && !device && self.fast.poll[i].knows(next) {
+                        let _repeats = Self::poll_head(
+                            &mut self.fast.poll[i],
+                            &mut self.fast.idle[i],
+                            cpu,
+                            &bus,
+                            true,
+                            states,
+                            time,
+                            end,
+                        );
+                        single |= self.fast.poll[i].tracing();
+                        #[cfg(test)]
+                        {
+                            self.fast.poll_repeats += _repeats;
+                        }
+                    }
                     *time += u64::from(bus.main_delay(states.min(MAX_STATES)).min(MAX_DELAY));
                     if single || device || *time >= end {
                         break;
                     }
                     continue;
                 }
-                let mut head = LoopHead::capture(cpu, writes);
+                let head = LoopHead::capture(cpu, writes);
                 if self.fast.idle[i] == Some(head) {
                     // A device access stops the run after it, so only this
                     // closing instruction of an idle run can have made one.
@@ -844,21 +862,23 @@ impl Machine {
                 }
                 // The closing branch of a counted polling loop reaches no
                 // device, so the bus is as every iteration leaves it.
-                let mut repeats = 0;
                 if poll && !device {
-                    let previous = self.fast.idle[i].as_ref().filter(|head| head.pc == next);
-                    repeats =
-                        self.fast.poll[i].arrive(cpu, &bus, previous, &head, states, time, end);
-                    if repeats != 0 {
-                        bus.set_fast_time(*time);
-                        head = LoopHead::capture(cpu, writes);
-                        #[cfg(test)]
-                        {
-                            self.fast.poll_repeats += repeats;
-                        }
+                    let _repeats = Self::poll_head(
+                        &mut self.fast.poll[i],
+                        &mut self.fast.idle[i],
+                        cpu,
+                        &bus,
+                        false,
+                        states,
+                        time,
+                        end,
+                    );
+                    single |= self.fast.poll[i].tracing();
+                    #[cfg(test)]
+                    {
+                        self.fast.poll_repeats += _repeats;
                     }
-                }
-                if !fresh || repeats != 0 {
+                } else {
                     self.fast.idle[i] = Some(head);
                 }
             }
@@ -881,6 +901,39 @@ impl Machine {
             *time = end;
         }
         outcome
+    }
+
+    /// The lean tier branched back to a loop head, by an instruction of
+    /// `states` whose delay is not yet in `time`: apply the iterations of a
+    /// known counted polling loop that the slice still holds, or learn the
+    /// loop. The idle record is left as executing the iterations leaves
+    /// it, which at a `fresh` head (one that follows another loop) records
+    /// nothing. Returns the iterations applied. Kept out of the run loop,
+    /// which is the hottest code in playback.
+    #[inline(never)]
+    #[allow(clippy::too_many_arguments)]
+    fn poll_head(
+        poll: &mut poll::Poll,
+        idle: &mut Option<LoopHead>,
+        cpu: &mut Cpu,
+        bus: &crate::bus::CpuBus,
+        fresh: bool,
+        states: u32,
+        time: &mut u64,
+        end: u64,
+    ) -> u64 {
+        let writes = bus.fast_writes();
+        let mut head = LoopHead::capture(cpu, writes);
+        let previous = idle.as_ref().filter(|idle| idle.pc == head.pc);
+        let repeats = poll.arrive(cpu, bus, previous, &head, states, time, end);
+        if repeats != 0 {
+            bus.set_fast_time(*time);
+            head = LoopHead::capture(cpu, writes);
+        }
+        if !fresh || repeats != 0 {
+            *idle = Some(head);
+        }
+        repeats
     }
 
     /// Instruction states plus accumulated bus waits. Without a clock domain,
