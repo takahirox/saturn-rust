@@ -216,7 +216,8 @@ fn timing(bus: &CpuBus, states: u32, device: bool) -> Timing {
 const UNSUPPORTED: u8 = 4;
 const REFUSED: u8 = 8;
 /// Heads in a row a known loop may stand unsettled before it is traced
-/// again. It stays known, and is not applied, while no trace replaces it.
+/// again. Until a trace replaces it, it stays known and is applied only
+/// at a head where it is settled.
 const UNSETTLED: u8 = 3;
 
 /// One iteration being executed from a loop head whose previous iteration
@@ -376,9 +377,9 @@ impl Trace {
         // A reset replaces the CPU and its counts.
         let instructions = cpu.state().instructions.checked_sub(self.instructions)?;
         let clocks = cpu.retired_clocks().checked_sub(self.clocks)?;
-        // T at the head is the last comparison's result. If that compares
-        // the counter, iterations are the traced one only while it gives
-        // what it gave, whether or not a branch reads it.
+        // If the last instruction to set T compares the counter, T at the
+        // head is its result: iterations are the traced one only while it
+        // gives what it gave, whether or not a branch reads it.
         let mut exits = self.exits.clone();
         if let Flag::Counted(test) = self.flag {
             exits.push((test, head.sr & T != 0));

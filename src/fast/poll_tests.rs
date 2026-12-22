@@ -341,17 +341,22 @@ fn a_known_loop_entered_with_another_flag_is_executed() {
 #[test]
 fn a_known_loop_that_stays_unsettled_is_executed() {
     // The loop's head is also reached from an outer branch of other
-    // states, after which the loop ends at once.
+    // states and the loop's own T, after which the loop ends at once.
     let code = [
         0xD705, // MOV.L @(20,PC),R7
         0xE300, // MOV #0,R3
         0xE500, // MOV #0,R5
-        0x0009, 0x7301, // loop: ADD #1,R3
+        0x0009, //
+        0x7301, // loop: ADD #1,R3
         0x3373, // CMP/GE R7,R3
         0x8BFC, // BF loop
         0x7501, // ADD #1,R5
         0xAFFA, // BRA loop
-        0x0009, 0x0009, 0x0009, 0x0000, 200,
+        0x0008, // CLRT
+        0x0009, //
+        0x0009, //
+        0x0000, //
+        200,
     ];
     compare(&code, 2, |_, _| ());
 }

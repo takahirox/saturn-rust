@@ -8759,8 +8759,8 @@ defects, both fixed with tests that fail without the fix: the T bit was
 not left as execution leaves it when the last comparison of an iteration
 is a counter comparison no branch reads, or when a known loop is entered
 with another T; and a count of unsettled arrivals overflowed in builds
-with overflow checks. With the fixes its 80,000 random cases show no
-difference. The slave CPU, loops containing calls and the hand-over
+with overflow checks. With the fixes its 80,000 random cases, and about
+560,000 in a second review of the fixes, show no difference. The slave CPU, loops containing calls and the hand-over
 between tiers were reasoned through, not tested by that comparison.
 
 ### Measurements
