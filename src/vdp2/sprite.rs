@@ -8,6 +8,8 @@ pub(super) struct Sprite {
     pub layer: Option<Layer>,
     pub shadow_priority: Option<u16>,
     pub shade_sprite: bool,
+    /// Which of the eight sprite ratios (CCRSA to CCRSD) the layer took.
+    pub ratio: u8,
 }
 
 // (priority shift/mask, calculation shift/mask, dot-color mask).
@@ -116,6 +118,7 @@ impl Vdp2 {
             }),
             shade_sprite: msb_shadow,
             shadow_priority: None,
+            ratio: ratio as u8,
         }
     }
 }
