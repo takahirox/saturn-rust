@@ -304,6 +304,15 @@ impl Scu {
     pub(crate) fn abus_access(&self, address: u32, width: usize, write: bool) -> u32 {
         self.abus.access(address, width, write)
     }
+    pub(crate) fn abus_held(&self) -> Option<([u32; 4], u32)> {
+        self.abus.held()
+    }
+    pub(crate) fn hold_abus(&self, access: [u32; 4], busy: u32) {
+        self.abus.hold(access, busy);
+    }
+    pub(crate) fn abus_settling(&self) -> [u32; 2] {
+        self.abus.settling()
+    }
     pub(crate) fn plan_cached_abus(&self) -> Abus {
         self.abus.clone()
     }

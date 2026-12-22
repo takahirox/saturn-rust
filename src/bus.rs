@@ -2891,6 +2891,101 @@ impl CpuBus<'_> {
         let ram: &[u8; WRAM_SIZE] = ram.as_slice().try_into().expect("Work RAM size");
         Some((ram, (address & (WRAM_SIZE as u32 - 1)) as usize))
     }
+    /// A counted polling loop's operand, read with no effect, and whether
+    /// a device holds it: Work RAM, or a CD block register whose read
+    /// changes nothing.
+    pub(crate) fn poll_peek(&self, address: u32, width: u32) -> Option<(u32, bool)> {
+        if address & (width - 1) != 0 {
+            return None;
+        }
+        if let Some((ram, offset)) = self.lean_ram(address) {
+            let value = match width {
+                1 => u32::from(ram[offset]),
+                2 => u32::from(u16::from_be_bytes([ram[offset], ram[offset + 1]])),
+                _ => u32::from_be_bytes([
+                    ram[offset],
+                    ram[offset + 1],
+                    ram[offset + 2],
+                    ram[offset + 3],
+                ]),
+            };
+            return Some((value, false));
+        }
+        // HIRQ and its mask; reading CR4 releases the response latch.
+        let register = Bus::physical(address).wrapping_sub(crate::cd::REGISTERS);
+        if address >= 0x4000_0000 || width != 2 || !matches!(register, 8 | 12) {
+            return None;
+        }
+        let value = self.bus.cd.peek16(Bus::physical(address)).ok()?;
+        Some((u32::from(value), true))
+    }
+    /// The bus state an access's clocks depend on, between instructions.
+    pub(crate) fn poll_timing(&self) -> [u32; 10] {
+        let i = self.processor as usize;
+        let chip = &self.bus.onchip[i];
+        let posted = self.bus.fast_posted_until[i]
+            .get()
+            .saturating_sub(self.bus.fast_cpu_time[i].get());
+        let [settling, configured] = self.bus.scu.abus_settling();
+        [
+            self.bus.cpu_bus_clocks[i].get(),
+            chip.pending_wait_clocks(),
+            self.bus.lean_debt[i].get(),
+            self.bus.lean_penalty[i],
+            chip.dma.cycle_steal_penalty(chip.serial_dma_requests()),
+            u32::try_from(posted).unwrap_or(u32::MAX),
+            chip.register_writes(),
+            // The CD block's registers are the only device a loop reads.
+            settling,
+            configured,
+            chip.external_settling(crate::cd::REGISTERS),
+        ]
+    }
+    /// Lean playback holds the instruction or operand line at `address`.
+    pub(crate) fn poll_warm(&self, address: u32) -> bool {
+        let line = address >> 4;
+        self.bus.lean_warm[self.processor as usize][(line & 255) as usize].get() == line
+    }
+    /// The last access on the CPU's bus and on the A-bus, each with the
+    /// clocks it still occupies its bus.
+    pub(crate) fn poll_held(&self) -> [Option<([u32; 4], u32)>; 2] {
+        [
+            self.bus.onchip[self.processor as usize].external_held(),
+            self.bus.scu.abus_held(),
+        ]
+    }
+    pub(crate) fn poll_accesses(&self) -> u64 {
+        self.bus.cpu_external_accesses[self.processor as usize].get()
+    }
+    /// Count the instructions and uncached reads of `count` iterations
+    /// applied without executing them, and leave each bus held by the
+    /// iteration's last access for the `busy` clocks every iteration adds.
+    pub(crate) fn poll_account(
+        &self,
+        count: u64,
+        instructions: u64,
+        accesses: u64,
+        busy: [Option<([u32; 4], u32)>; 2],
+    ) {
+        let i = self.processor as usize;
+        let chip = &self.bus.onchip[i];
+        chip.count_cached_instructions(instructions * count);
+        let total = &self.bus.cpu_external_accesses[i];
+        total.set(total.get().wrapping_add(accesses * count));
+        let held = self.poll_held();
+        for (bus, (busy, held)) in busy.into_iter().zip(held).enumerate() {
+            let Some((access, each)) = busy else {
+                continue;
+            };
+            let added = u32::try_from(u64::from(each) * count).unwrap_or(u32::MAX);
+            let busy = held.map_or(0, |(_, busy)| busy).saturating_add(added);
+            if bus == 0 {
+                chip.hold_external(access, busy);
+            } else {
+                self.bus.scu.hold_abus(access, busy);
+            }
+        }
+    }
     /// Relaxed playback: the CPU's main clock for posted-store accounting.
     #[inline(always)]
     pub(crate) fn set_fast_time(&self, time: u64) {

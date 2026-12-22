@@ -17,6 +17,8 @@ pub(crate) struct Abus {
     refresh: u8,
     previous: Cell<Option<Previous>>,
     refresh_remaining: Cell<u32>,
+    /// Configuration writes so far.
+    writes: u32,
 }
 impl Abus {
     pub fn commit_cached(&self, planned: &Self) {
@@ -30,6 +32,7 @@ impl Abus {
         Self::select(address).map(|select| if self.config[select] & 1 != 0 { 1 } else { 2 })
     }
     pub fn write(&mut self, offset: u32, value: u32) {
+        self.writes = self.writes.wrapping_add(1);
         match offset {
             0xB0 | 0xB4 => {
                 let first = if offset == 0xB0 { 0 } else { 2 };
@@ -105,6 +108,38 @@ impl Abus {
             precharge: u32::from(precharge),
         }));
         waits
+    }
+    /// The last access as `advance` and the next access see it, and the
+    /// clocks it still occupies the bus.
+    pub(crate) fn held(&self) -> Option<([u32; 4], u32)> {
+        self.previous.get().map(|p| {
+            (
+                [p.address, p.width as u32, u32::from(p.write), p.precharge],
+                p.busy,
+            )
+        })
+    }
+    /// Replace the last access by one `held` returned.
+    pub(crate) fn hold(&self, [address, width, write, precharge]: [u32; 4], busy: u32) {
+        self.previous.set(Some(Previous {
+            address,
+            width: width as usize,
+            write: write != 0,
+            busy,
+            precharge,
+        }));
+    }
+    /// Clocks the CD block's select would wait before its next access,
+    /// which has no programmed waits: the refresh or precharge still due.
+    /// With it, the count of configuration writes.
+    pub(crate) fn settling(&self) -> [u32; 2] {
+        let previous = self.previous.get();
+        let waits = self
+            .refresh_remaining
+            .get()
+            .saturating_sub(previous.map_or(0, |p| p.busy))
+            .max(previous.map_or(0, |p| p.precharge));
+        [waits, self.writes]
     }
     /// Refresh input from the master BSC. No cartridge RAM is populated in
     /// the base console, but the bus pulse still occupies its programmed time.

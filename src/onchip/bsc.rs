@@ -265,6 +265,24 @@ impl Bsc {
     /// (base states, inserted states) for one physical data beat. `first`
     /// and `last` delimit an operand or an entire cache-line read. SDRAM
     /// always completes its 16-byte burst, including discarded read data.
+    /// Clocks a read in the area of `address` would wait beyond its own
+    /// cycle: the turnaround after the previous access and the refresh
+    /// still due, as `access_timing` charges them.
+    pub(crate) fn settling(&self, address: u32) -> u32 {
+        let area = address >> 25;
+        let prior = self.access.get();
+        let idle = prior.map_or(0, |last| {
+            if last.read && last.area != area {
+                u32::from(self.registers[2] >> (8 + last.area * 2) & 3).saturating_sub(last.gap)
+            } else {
+                0
+            }
+        });
+        idle + self
+            .refresh_remaining
+            .get()
+            .saturating_sub(prior.map_or(0, |a| a.busy))
+    }
     pub fn access_timing(
         &self,
         address: u32,
@@ -465,6 +483,22 @@ impl Bsc {
         (2 + base, waits)
     }
 
+    /// The last access as `advance_bus` and the next access see it, and
+    /// the clocks it still occupies the bus.
+    pub(crate) fn held(&self) -> Option<([u32; 4], u32)> {
+        self.access
+            .get()
+            .map(|last| ([last.area, u32::from(last.read), last.gap, 0], last.busy))
+    }
+    /// Replace the last access by one `held` returned.
+    pub(crate) fn hold(&self, [area, read, gap, _]: [u32; 4], busy: u32) {
+        self.access.set(Some(Access {
+            area,
+            read: read != 0,
+            busy,
+            gap,
+        }));
+    }
     pub fn extend_access(&self, clocks: u32) {
         if let Some(mut access) = self.access.get() {
             access.busy = access.busy.saturating_add(clocks);

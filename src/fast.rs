@@ -153,6 +153,8 @@ pub(crate) struct Fast {
     /// The closing instruction of the last idle direct-tier run touched a
     /// device or on-chip register.
     idle_device: bool,
+    /// Each CPU's counted polling loop (see `poll`).
+    poll: [poll::Poll; 2],
     /// A loop head whose iteration was found unrepeatable twice in a row,
     /// and the count so far: probing it again would only cost a CPU copy
     /// per slice.
@@ -175,6 +177,12 @@ pub(crate) struct Fast {
     no_idle_repeat: bool,
     #[cfg(test)]
     idle_repeats: u64,
+    /// Tests compare with counted iterations executed, and count those
+    /// applied without executing them.
+    #[cfg(test)]
+    no_poll_repeat: bool,
+    #[cfg(test)]
+    poll_repeats: u64,
 }
 
 /// Architectural state at a short loop head. Devices do not change within
@@ -248,6 +256,7 @@ impl Fast {
         self.idle = [None; 2];
         self.idle_skip = [const { None }; 2];
         self.unrepeatable = [None; 2];
+        self.poll.iter_mut().for_each(poll::Poll::clear);
         self.held_irq_check = [None; 2];
         self.resume = None;
     }
@@ -340,6 +349,7 @@ impl Machine {
                 self.fast.idle = [None; 2];
                 self.fast.idle_skip = [const { None }; 2];
                 self.fast.unrepeatable = [None; 2];
+                self.fast.poll.iter_mut().for_each(poll::Poll::clear);
             }
         }
         // A reset rebuilt the caches, or the exact scheduler restored them.
@@ -773,16 +783,26 @@ impl Machine {
         if lean {
             cpu.enter_lean(&mut bus);
         }
+        #[cfg(test)]
+        let poll = lean && !single && !self.fast.no_poll_repeat;
+        #[cfg(not(test))]
+        let poll = lean && !single;
         loop {
             bus.set_fast_time(*time);
             let pc = cpu.state().pc;
+            if self.fast.poll[i].tracing() {
+                self.fast.poll[i].observe(cpu, &bus, pc);
+            }
             let step = if lean {
                 cpu.step_lean(&mut bus)
             } else {
                 cpu.step_relaxed(&mut bus)
             };
             let (states, device) = match step {
-                None => break,
+                None => {
+                    self.fast.poll[i].decline();
+                    break;
+                }
                 Some(Ok(retired)) => retired,
                 Some(Err(error)) => {
                     outcome = Relaxed::Fault(error);
@@ -796,19 +816,23 @@ impl Machine {
                 // A loop that stores every iteration (a copy or fill) can
                 // never repeat a head: lean playback records only where it
                 // branched and compares full heads from the next iteration.
-                if lean
+                let fresh = lean
                     && !matches!(&self.fast.idle[i], Some(head) if head.pc == next && head.writes == writes)
-                    && self.fast.lean_loop[i] != (next, writes)
-                {
+                    && self.fast.lean_loop[i] != (next, writes);
+                if fresh {
                     self.fast.lean_loop[i] = (next, writes);
                     self.fast.idle[i] = None;
+                }
+                // A known counted loop is applied from its first head, which
+                // leaves the idle record as executing the iterations would.
+                if fresh && !(poll && !device && self.fast.poll[i].knows(next)) {
                     *time += u64::from(bus.main_delay(states.min(MAX_STATES)).min(MAX_DELAY));
                     if single || device || *time >= end {
                         break;
                     }
                     continue;
                 }
-                let head = LoopHead::capture(cpu, writes);
+                let mut head = LoopHead::capture(cpu, writes);
                 if self.fast.idle[i] == Some(head) {
                     // A device access stops the run after it, so only this
                     // closing instruction of an idle run can have made one.
@@ -818,7 +842,25 @@ impl Machine {
                     outcome = Relaxed::Idle;
                     break;
                 }
-                self.fast.idle[i] = Some(head);
+                // The closing branch of a counted polling loop reaches no
+                // device, so the bus is as every iteration leaves it.
+                let mut repeats = 0;
+                if poll && !device {
+                    let previous = self.fast.idle[i].as_ref().filter(|head| head.pc == next);
+                    repeats =
+                        self.fast.poll[i].arrive(cpu, &bus, previous, &head, states, time, end);
+                    if repeats != 0 {
+                        bus.set_fast_time(*time);
+                        head = LoopHead::capture(cpu, writes);
+                        #[cfg(test)]
+                        {
+                            self.fast.poll_repeats += repeats;
+                        }
+                    }
+                }
+                if !fresh || repeats != 0 {
+                    self.fast.idle[i] = Some(head);
+                }
             }
             *time += u64::from(bus.main_delay(states.min(MAX_STATES)).min(MAX_DELAY));
             // A device or on-chip access can start DMA, a reset or a
@@ -858,6 +900,9 @@ impl Machine {
     }
 }
 
+mod poll;
+#[cfg(test)]
+mod poll_tests;
 #[cfg(test)]
 mod remote_sound_tests;
 #[cfg(test)]
