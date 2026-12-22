@@ -338,6 +338,25 @@ impl Raster {
         }
         blank
     }
+    /// True if `vram_wait_clocks` is zero for these slots at every queued
+    /// delay below `span`: the mode's slots all grant, or the whole span
+    /// lies in one blanking interval. May refuse a span that never waits.
+    pub(crate) fn vram_unwaited(&self, slots: u8, span: u32) -> bool {
+        let all = if self.mode & 6 == 0 { 255 } else { 15 };
+        if slots & all == all {
+            return true;
+        }
+        let line = u64::from(self.line_clocks());
+        let left = if self.line >= self.display_lines() {
+            // Vertical blanking lasts until the field's last line ends.
+            u64::from(self.field_lines().saturating_sub(self.line)) * line
+        } else if self.phase >= self.hblank_clock() {
+            line
+        } else {
+            return false;
+        };
+        u64::from(self.phase) + u64::from(span) <= left
+    }
     /// The scheduler splits device advancement at each event boundary.
     pub fn advance(&mut self, clocks: u32) -> Option<RasterEvent> {
         assert!(clocks <= self.clocks_to_event());
@@ -393,6 +412,63 @@ mod tests {
                 }
             }
         }
+    }
+    #[test]
+    fn an_unwaited_span_has_no_vram_wait_at_any_of_its_clocks() {
+        let (mut accepted, mut blank, mut granted) = (0u32, 0u32, 0u32);
+        for mode in [0, 1, 2, 3, 4, 5, 6, 7, 0x10, 0x20, 0xC0, 0xC3] {
+            for (fast, pal) in [(false, false), (true, false), (false, true)] {
+                let probe = Raster {
+                    mode,
+                    fast,
+                    pal,
+                    ..Raster::default()
+                };
+                let (display, field) = (probe.display_lines(), probe.field_lines());
+                for line in [
+                    0,
+                    1,
+                    display - 1,
+                    display,
+                    display + 1,
+                    field - 2,
+                    field - 1,
+                ] {
+                    for phase in (0..probe.line_clocks()).step_by(29) {
+                        let r = Raster {
+                            line,
+                            phase,
+                            ..probe.clone()
+                        };
+                        for slots in [0, 1, 0x0A, 0x0F, 0x55, 0xF0, 0xFE, 0xFF] {
+                            for span in [1, 2, 7, 49, 256, 700, 2000, 40000] {
+                                if !r.vram_unwaited(slots, span) {
+                                    continue;
+                                }
+                                accepted += 1;
+                                let all = if mode & 6 == 0 { 255 } else { 15 };
+                                if slots & all == all {
+                                    granted += 1;
+                                } else {
+                                    blank += 1;
+                                }
+                                for queued in 0..span {
+                                    assert_eq!(
+                                        r.vram_wait_clocks(slots, queued),
+                                        0,
+                                        "{mode:#x} {fast} {pal} {line} {phase} {slots:#x} {span} {queued}"
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            blank > 1000 && granted > 1000,
+            "{accepted} {blank} {granted}"
+        );
     }
     #[test]
     fn rotation_dot_deadlines_have_no_normal_prefetch_lead_and_stop_at_blank() {
