@@ -2133,7 +2133,10 @@ impl Bus {
             || (destination ^ (destination + 15)) & (1 << 18) != 0
             || self.onchip[i].external_bus_width(destination) != 4
             || self.onchip[i].external_little_endian(destination)
-            || (!to_vdp1 && self.vdp2.cpu_access_slots(destination) != 255)
+            || (!to_vdp1
+                && !self
+                    .raster
+                    .vram_unwaited(self.vdp2.cpu_access_slots(destination), limit))
         {
             return None;
         }
@@ -5437,6 +5440,114 @@ mod settled_dmac_grant_tests {
                 assert!(prefixes[1..7].iter().any(|&n| n > 0), "{prefixes:?}");
 
                 assert_eq!(candidate.read32(destination + 127 * 4), Ok(0x2400_007f));
+            }
+        }
+    }
+
+    /// A displayed bank grants the CPU only its own access timings, or
+    /// none before blanking. Whole units are taken where no write can wait
+    /// and equal the single beats everywhere.
+    #[test]
+    fn relaxed_vdp2_spans_follow_the_display_access_timings() {
+        use crate::devices::VDP2;
+        let destination = VRAM + 0x100;
+        // (TVMD, cycle pattern words of bank A0, a whole unit is expected)
+        for (mode, cycles, whole) in [
+            (0x8000, [0x0000, 0x0000], true),
+            (0x8002, [0x0000, 0x0000], true),
+            (0x8000, [0xEEEE, 0xEEEE], true),
+            (0x8002, [0xEEEE, 0x0000], true),
+            (0x8000, [0x0E0E, 0x00EE], true),
+            (0x8002, [0x0EE0, 0x0000], true),
+        ] {
+            for (line, burst) in [(0, false), (0, true), (221, false), (221, true)] {
+                let make = |single| {
+                    let mut bus = Bus::default();
+                    if burst {
+                        assert!(bus.enable_video_transport(true));
+                    }
+                    bus.set_fast_running(true);
+                    bus.transactions.single_dma_beat = single;
+                    bus.dmac_read_tail = true;
+                    bus.transactions.dmac_write_wait_enabled = true;
+                    bus.onchip[0].write32(0xFFFF_FFE4, 0xA55A_00BC).unwrap();
+                    bus.onchip[0].write32(0xFFFF_FFE8, 0xA55A_0000).unwrap();
+                    bus.write16(VDP2, mode).unwrap();
+                    bus.write16(VDP2 + 0x20, 1).unwrap();
+                    bus.write16(VDP2 + 0x10, cycles[0]).unwrap();
+                    bus.write16(VDP2 + 0x12, cycles[1]).unwrap();
+                    // Reach the chosen line with the display mode latched.
+                    while bus.raster.fields == 0 || bus.raster.line != line {
+                        bus.fast_advance(64).unwrap();
+                    }
+                    for j in 0..512 {
+                        bus.write32(LOW_WRAM + j * 4, 0x2400_0000 + j).unwrap();
+                    }
+                    for (offset, value) in [
+                        (0, LOW_WRAM),
+                        (4, destination),
+                        (8, 512),
+                        (12, 0x5E05 | if burst { 0x10 } else { 0 }),
+                        (0x30, 1),
+                    ] {
+                        bus.onchip[0].write32(DMAC + offset, value).unwrap();
+                    }
+                    bus
+                };
+                let (mut candidate, mut reference) = (make(false), make(true));
+                let before = candidate.transactions.dmac_prefixes;
+                for step in 0..6000 {
+                    let clocks = [1, 4, 11, 32, 128, 2, 7, 256][step % 8];
+                    for bus in [&mut candidate, &mut reference] {
+                        bus.fast_advance(clocks).unwrap();
+                    }
+                    if burst {
+                        for bus in [&mut candidate, &mut reference] {
+                            bus.take_video_chunks();
+                        }
+                    }
+                    assert_eq!(candidate.main_clocks, reference.main_clocks);
+                    assert_eq!(candidate.fast_writes, reference.fast_writes);
+                    assert_eq!(candidate.raster.counters(), reference.raster.counters());
+                    assert!(candidate.transactions.active == reference.transactions.active);
+                    assert!(candidate.transactions.internal == reference.transactions.internal);
+                    assert!(candidate.transactions.writes == reference.transactions.writes);
+                    assert!(
+                        *candidate.transactions.journals[2].borrow()
+                            == *reference.transactions.journals[2].borrow()
+                    );
+                    assert_eq!(
+                        candidate.sound_rendezvous.next_id,
+                        reference.sound_rendezvous.next_id
+                    );
+                    assert!(candidate.same_active_cpu_transfers(&reference));
+                    assert!(candidate.same_cpu_journals(&reference));
+                    assert_eq!(
+                        candidate.transactions.dmac_owner,
+                        reference.transactions.dmac_owner
+                    );
+                    assert_eq!(
+                        candidate.transactions.dmac_yield,
+                        reference.transactions.dmac_yield
+                    );
+                    for offset in [0, 4, 8, 12, 0x30] {
+                        assert_eq!(
+                            candidate.onchip[0].read32(DMAC + offset),
+                            reference.onchip[0].read32(DMAC + offset)
+                        );
+                    }
+                    if step % 16 == 0 {
+                        assert!(candidate.vdp2.vram[..0x1000] == reference.vdp2.vram[..0x1000]);
+                    }
+                }
+                assert!(candidate.vdp2.vram[..0x1000] == reference.vdp2.vram[..0x1000]);
+                assert_eq!(candidate.read32(destination + 511 * 4), Ok(0x2400_01ff));
+                let prefixes = candidate.transactions.dmac_prefixes;
+                assert_eq!(
+                    prefixes[8] > before[8],
+                    whole,
+                    "{mode:#x} {cycles:x?} {prefixes:?}"
+                );
             }
         }
     }

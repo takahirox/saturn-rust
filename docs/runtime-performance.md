@@ -8916,3 +8916,93 @@ confirm that the 640-dot and mosaic ones reached composition. Its
 findings were that the test did not cover the NBG2 and NBG3 ratios and
 that an untappable row was copied once more per field than on main; both
 are changed here.
+
+## Whole DMAC units into a displayed VDP2 bank (#359)
+
+Relaxed and lean playback take an SH-2 DMAC transfer of 16-byte units
+from low work RAM to VDP2 VRAM a whole unit at a time (`block_prefix` in
+`src/bus/transactions.rs`) instead of sixteen bus beats. That path was
+refused whenever the destination bank did not grant the CPU all eight
+access timings, and every beat then went through the ordinary grant.
+
+Sound Novel Machi uploads the picture of a transition into a bank whose
+timings the display owns. Such a transfer advances only during blanking,
+and it did so beat by beat for three consecutive fields.
+
+A write waits for an access timing only in the displayed part of a line
+(`Raster::vram_wait_clocks`). `Raster::vram_unwaited` now tells whether
+no write can wait at any clock of the span being granted: either the
+display mode's timings are all granted (four in high resolution, which
+the test for all eight also refused) or the span lies wholly inside one
+horizontal or vertical blanking interval. `block_prefix` takes whole
+units in those cases. Partly granted patterns inside the displayed part
+of a line stay on the ordinary path, as does a span that leaves the
+blanking interval it starts in. The exact scheduler does not use this
+path.
+
+The video transport then carries one VRAM command a unit instead of one
+a halfword for these transfers, so its byte stream differs while the
+frames replayed from it do not.
+
+### Measurements
+
+Machi story route, lean tier, M4 Max, board time per field, minimum of
+three runs:
+
+| Fields | What | Before | After |
+| --- | --- | ---: | ---: |
+| 8528–8530 | upload into a displayed bank | 5.42 ms | 2.86 ms |
+| 7493, 8314, 8421 | upload into a bank the CPU owns | 6.16 ms | 6.11 ms |
+| the other 1,237 of 7300–8539 | | 1.52 ms | 1.51 ms |
+
+The Wasm build in Node, one run, time of the emulator call per field
+without the Sound owner: fields 8528–8530 6.33 ms before and 3.30 ms
+after; fields 8314 and 8421 7.00 and 6.92 ms; fields 8388–8410 3.20 and
+3.21 ms.
+
+Chrome, one run each, the 30-field window from field 8530:
+
+| CPU slowdown | Longest board time before | After | Lowest stretch rate before | After |
+| ---: | ---: | ---: | ---: | ---: |
+| 5.5x | 34.8 ms | 18.9 ms | 0.94 | 1.00 |
+| 7x | 45.6 ms | 23.8 ms | 0.52 | 0.84 |
+
+At 5.5x every window of fields 7300–9100 then keeps a stretch rate of
+1.00 except one reading of 0.98 at field 8110, which the run before the
+change did not show; 36 fields took more than 20 ms against 47. At 7x
+the windows in which the game waits for the CD (from fields 8080, 8290,
+8380 and 8500) run the board at 18 to 22 ms a field and the rate falls
+to 0.75–0.87 with or without this change. No phone measurement was
+taken.
+
+The uploads into a bank the CPU owns already used whole units and are
+unchanged: about 9,700 units a field at roughly 300 ns each. The CD wait
+windows execute about 127,000 instructions a field against 51,000 in an
+ordinary one, with 3,700 device accesses against 1,000 and an SCU DMA
+from the CD block's data port that is granted beat by beat (about 4,000
+bus iterations a field). A trial that ran `LDC Rm,SR` and `MOVA` in the
+lean tier, which the game executes about 1,400 times a field there
+through the ordinary step, changed neither their board time (2.84 ms and
+2.87 ms, three runs each) and was not kept.
+
+### Compatibility
+
+Five local retail routes (Machi 9,100 fields, Chaos Seed 6,000, Virtua
+Fighter 2 3,300, Code R 8,200, Shining Force III 9,700) give the same
+per-field digest of CPU registers, framebuffer and PCM as main in every
+field. Only Machi was seen to reach the new cases. The Wasm build gives
+the same framebuffer in each of 8,600 Machi fields and the same PCM as
+main's, replaying the video transport into a renderer in Node.
+
+`relaxed_vdp2_spans_follow_the_display_access_timings` runs a 512-word
+transfer into a displayed bank under six cycle patterns and two display
+modes, starting in the displayed area and near vertical blanking, with
+and without the video transport, and compares clocks, bus state, DMAC
+registers and VRAM with single beats after every step; it requires whole
+units to have been taken. `an_unwaited_span_has_no_vram_wait_at_any_of_its_clocks`
+checks the predicate against `vram_wait_clocks` at every clock of each
+accepted span over twelve modes. Between them they fail under five
+deliberate faults: accepting any span, accepting a partly granted
+pattern, and a span two clocks, one line or one blanking line too long.
+The bus test alone does not see the span bound, because the caller never
+grants past the next raster event.
