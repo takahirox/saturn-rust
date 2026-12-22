@@ -8663,35 +8663,53 @@ what the stretcher needs, so one late field slowed playout at once. On a
 machine whose clock runs the other way the queue sits full and hides the
 effect.
 
-The Worklet now holds a reserve of 4,800 frames by slowing playout up to
-1.5% while the queue is below it. Arrivals are averaged over four rate
-intervals, so one late field barely moves the estimate, and while the
-estimate stays at 0.94 or above the queue depth counts six times as much
-as before. From 0.86 down the control is the earlier one: slow early and
-gently. A stronger pull throughout was tried and rejected: it shortened
-the slow time in sustained stretches but deepened the lowest rate from
-0.66 to 0.38.
+The Worklet now refills a reserve. When the queue falls below 3,600
+frames playout runs at 0.98 until 4,800 are queued, then returns to
+exactly unity. At a clock 0.3% fast that is an episode of under a second
+about every five seconds. Arrivals are averaged over four rate intervals,
+so one late field barely moves the estimate. A computed rate of 0.997 or
+more becomes exactly 1: the stretcher aligns grains only below 0.997 and
+continues the source only at unity, and a rate between the two joined
+grains unaligned.
+
+Two stronger designs were tried and rejected. A continuous refill of up
+to 1.5% kept the rate just under 1 in steady playback: review measured 93
+unaligned joins in 30 s on a two-tone signal and a residual of −27 dB
+against −46 dB before. Letting queue depth outweigh the arrival estimate
+shortened the slow time in sustained stretches but deepened the lowest
+rate from 0.66 to 0.38.
 
 The steady audio delay on a device with a fast clock rises from about
-55 ms to about 105 ms; the queue's 8,192-frame capacity, where it already
-sits on other devices, is unchanged. Picture and input delay are not
-affected.
+55–75 ms to about 75–110 ms; the queue's 8,192-frame capacity, where it
+already sits on other devices, is unchanged. Picture and input delay are
+not affected.
 
 Field arrival times were recorded from the player in Chrome on an M4 Max
 (Machi, fields 7300–9100, book selection into the first story pages) and
 replayed through both Worklets. "Fast clock" consumes 0.3% fast from a
-2,948-frame start; "full" starts from 7,400 frames with no drift.
+2,948-frame start; "full" starts from 7,400 frames with no drift. Time
+under 0.97 excludes the refill episodes, which run at 0.98.
 
 | Recording | Queue | Lowest rate before → after | Seconds under 0.97 before → after |
 | --- | --- | --- | --- |
-| 4x slowdown, run A | fast clock | 0.63 → 0.89 | 1.91 → 0.36 |
-| 4x slowdown, run B | fast clock | 0.72 → 0.92 | 1.61 → 0.28 |
-| 4x slowdown, run C | fast clock | 0.82 → 0.85 | 2.65 → 1.28 |
-| 4x slowdown, run C | full | 0.87 → 0.89 | 0.93 → 0.45 |
-| 5.5x slowdown | full | 0.77 → 0.71 | 3.43 → 3.34 |
-| 5.5x slowdown | fast clock | 0.52 → 0.63 | 4.21 → 3.61 |
+| 4x slowdown, run A | fast clock | 0.63 → 0.87 | 1.91 → 0.74 |
+| 4x slowdown, run B | fast clock | 0.72 → 0.93 | 1.61 → 0.54 |
+| 4x slowdown, run C | fast clock | 0.82 → 0.79 | 2.65 → 1.87 |
+| 4x slowdown, run C | full | 0.87 → 0.90 | 0.93 → 0.73 |
+| 5.5x slowdown | full | 0.77 → 0.76 | 3.43 → 3.53 |
+| 5.5x slowdown | fast clock | 0.52 → 0.65 | 4.21 → 3.93 |
 
-In the player itself, at 4x with the Worklet consuming 0.3% fast, the
-lowest rate over the same fields was 0.77 before and 0.95 after, in
-separate runs whose field times differ. No run underflowed. Not measured
-on a phone.
+Review measured one synthetic late field at 24 phases of the refill
+cycle with a 0.3% fast clock, lowest rate at the worst phase: late by
+17 ms 0.90 → 0.98, 30 ms 0.72 → 0.97, 40 ms 0.54 → 0.90, 50 ms
+0.37 → 0.66. On the two-tone signal the residual is −46.3 → −44.3 dB,
+no 256-frame window is worse than −30 dB (before: 0.7–1.8% of them),
+and the alignment search runs on 20% of blocks instead of 7%.
+
+One case is worse. After a complete stall of 240–400 ms from a full
+queue the averaged estimate reacts later and 30–45 ms more sound is
+missing (240 ms: none → 1,280 frames). Stalls up to 200 ms from a full
+queue, and every length from a drained one, are equal or better.
+
+Sustained slow stretches are unchanged, as the 5.5x rows show. Not
+measured on a phone and not judged by ear.
