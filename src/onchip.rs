@@ -116,6 +116,9 @@ impl Default for OnChip {
     }
 }
 
+/// A copy of the BSC taken by `OnChip::bus_protocol`.
+pub(crate) struct BusProtocol(bsc::Bsc);
+
 impl OnChip {
     pub(crate) fn sdram_mode_states(&self, address: u32) -> Result<u32, BusError> {
         self.bsc.mode_states(address)
@@ -199,6 +202,14 @@ impl OnChip {
             }
         }
         completed.map(|(at, n)| (at, n, times))
+    }
+    /// The bus protocol state that timing an external access changes, to
+    /// take back accesses that were timed and then not made.
+    pub(crate) fn bus_protocol(&self) -> BusProtocol {
+        BusProtocol(self.bsc.clone())
+    }
+    pub(crate) fn restore_bus_protocol(&self, saved: &BusProtocol) {
+        self.bsc.commit_read_protocol(&saved.0);
     }
     pub(crate) fn longword_sdram(&self, address: u32) -> bool {
         self.bsc.longword_sdram(address)

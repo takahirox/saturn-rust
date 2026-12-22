@@ -355,6 +355,31 @@ impl super::Scu {
         t.unwritten -= words * 4;
         Some(result)
     }
+    /// The highest pending channel, as prepare_dma_cycle picks it, stands
+    /// at a longword of a transfer from the CD block's data port to High
+    /// Work RAM: its index, destination and the longwords before the last
+    /// one. The last write, its interrupt and register updates stay with
+    /// the ordinary phases.
+    pub(crate) fn cd_words(&self) -> Option<(usize, u32, u32)> {
+        use crate::bus::{HIGH_WRAM, WRAM_SIZE};
+        let index = self.channels.iter().rposition(Channel::pending)?;
+        let channel = &self.channels[index];
+        let t = channel.active.as_ref()?;
+        if channel.table.is_some()
+            || channel.add & 0x107 != 2
+            || t.source != crate::cd::DATA
+            || !t.buffer.is_empty()
+            || t.write_unit != 0
+            || t.unread != t.unwritten
+            || t.unread <= 4
+            || t.destination & 3 != 0
+            || !(HIGH_WRAM..HIGH_WRAM + WRAM_SIZE as u32).contains(&t.destination)
+        {
+            return None;
+        }
+        let words = ((t.unread - 1) / 4).min((HIGH_WRAM + WRAM_SIZE as u32 - t.destination) / 4);
+        (words != 0).then_some((index, t.destination, words))
+    }
 }
 #[cfg(test)]
 mod tests {

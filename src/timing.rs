@@ -470,6 +470,54 @@ mod tests {
             "{accepted} {blank} {granted}"
         );
     }
+    /// The longest span accepted in blanking ends exactly where the first
+    /// waited clock begins, in both field parities of an interlaced mode.
+    #[test]
+    fn the_longest_unwaited_blanking_span_ends_at_the_first_waited_clock() {
+        let mut checked = 0;
+        for mode in [0, 1, 0xC0, 0xC3] {
+            for (pal, fields) in [(false, 0), (false, 1), (true, 0), (true, 1)] {
+                let probe = Raster {
+                    mode,
+                    pal,
+                    fields,
+                    ..Raster::default()
+                };
+                let (display, field) = (probe.display_lines(), probe.field_lines());
+                // The last displayed line's blanking is followed by vertical
+                // blanking, where the predicate is conservative.
+                for line in [0, display - 2, display, field - 1] {
+                    for phase in [
+                        probe.hblank_clock(),
+                        probe.hblank_clock() + 1,
+                        probe.line_clocks() - 1,
+                        0,
+                    ] {
+                        let r = Raster {
+                            line,
+                            phase,
+                            ..probe.clone()
+                        };
+                        if !r.vram_unwaited(0, 1) {
+                            continue;
+                        }
+                        let longest = (1..=u32::from(field) * r.line_clocks())
+                            .take_while(|&span| r.vram_unwaited(0, span))
+                            .last()
+                            .unwrap();
+                        assert_eq!(r.vram_wait_clocks(0, longest - 1), 0);
+                        assert_ne!(
+                            r.vram_wait_clocks(0, longest),
+                            0,
+                            "{mode:#x} {pal} {fields} {line} {phase} {longest}"
+                        );
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert!(checked >= 100, "{checked}");
+    }
     #[test]
     fn rotation_dot_deadlines_have_no_normal_prefetch_lead_and_stop_at_blank() {
         for (mode, fast, width, clocks, line_clocks) in [

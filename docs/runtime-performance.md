@@ -9006,3 +9006,65 @@ deliberate faults: accepting any span, accepting a partly granted
 pattern, and a span two clocks, one line or one blanking line too long.
 The bus test alone does not see the span bound, because the caller never
 grants past the next raster event.
+
+## Whole longwords of an SCU DMA from the CD data port (#361)
+
+In Machi's CD wait windows an SCU DMA copies sector data from the CD
+block's data port (0x05818000) to High Work RAM. A longword is two A-bus
+halfword reads and one RAM longword write, 11 clocks with the game's bus
+settings, and each of the three beats went through the ordinary arbiter.
+`fast_scu_cd_words` (`src/bus/transactions.rs`) now takes the longwords
+that complete strictly before the next device event in one step, when the
+bus is free, no CPU, DMAC, refresh or external monitor is waiting, and
+the channel is direct, has a fixed source at the data port, a longword
+aligned destination in High Work RAM and nothing buffered. Each beat
+asks the BSC and the A-bus for its timing in the order the ordinary grant
+does and moves the board clock before its read or write; a longword that
+does not fit is given back by restoring the two bus protocol states. The
+last longword of a transfer, with its interrupt, stays on the ordinary
+path.
+
+In a Machi CD wait field about 1,100 longwords are taken this way in
+about 140 steps. Board time, minimum of three native runs and of two
+Wasm runs in Node, Machi fields 7,300 to 8,540:
+
+| fields | main | this change |
+|---|---|---|
+| native, 123 fields above 200,000 master instructions | 2.79 ms | 2.64 ms |
+| native, other fields | 1.42 ms | 1.41 ms |
+| Wasm, CD wait windows at 8,283, 8,388 and 8,496 | 3.07, 3.05, 3.08 ms | 2.92, 2.88, 2.90 ms |
+| Wasm, fields 8,330 to 8,380 | 1.48 ms | 1.49 ms |
+
+In Chrome at seven times CPU throttling, one run each, the lowest audio
+rate in the four windows was 0.76, 0.99, 0.74 and 0.84 against 0.76,
+0.87, 0.75 and 0.84: within what one run can show. The remaining cost of
+these fields is the instructions the game executes. The single upload
+fields before each page (about 9,200 DMAC units, 6.4 ms native) were
+examined and left: a third of their units are cut by the refresh timer,
+which fires about every 238 clocks, or by the end of a 256-clock slice,
+and continue beat by beat.
+
+### Compatibility
+
+The five local retail routes of the previous section give the same
+per-field digests as main in every field, and the Wasm build gives the
+same framebuffer in each of 8,600 Machi fields and the same PCM.
+
+`relaxed_scu_cd_download_preserves_each_visible_bus_boundary` runs
+transfers of the disc's table of contents with three wait settings, with
+and without a refresh timer, with a channel that preempts, an odd length,
+a destination at the end of RAM and one that is not aligned, and compares
+clocks, bus and A-bus protocol state, SCU registers, the refresh
+counter, the FIFO position and RAM with single beats after every step. It
+fails when a longword is taken at a tie with the device event, when
+either protocol state is not given back, when the transfer runs past the
+end of RAM and when the beat count seen by Sound is wrong. It does not
+see the following, which are kept as guards: A-bus waits (none arise for
+the CD block in the test), a nonzero read-ahead credit, the alignment
+check (another condition already refuses that row) and taking the last
+longword in the batch (no compared value changed).
+
+`the_longest_unwaited_blanking_span_ends_at_the_first_waited_clock`
+closes a gap the review of #359 found: the predicate test there did not
+detect a span one clock too long. It checks the exact end of the longest
+accepted span in both field parities and fails under that fault.

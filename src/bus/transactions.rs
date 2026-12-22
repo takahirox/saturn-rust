@@ -2367,6 +2367,95 @@ impl Bus {
         }
         Some(words * 3)
     }
+    /// SCU DMA from the CD block's data port to High Work RAM: two A-bus
+    /// halfword reads and one longword write a unit. With no competitor,
+    /// external monitor or intervening event, take the longwords that
+    /// complete strictly before `limit`, each beat at its own clock and
+    /// with the timing the ordinary grant gives it. At a tie devices go
+    /// first.
+    fn fast_scu_cd_words(&mut self, limit: u32) -> Option<u32> {
+        if !self.fast_running
+            || !self.fast_bus_free()
+            || self.transactions.lock.is_some()
+            || self.external_owner.get().is_some()
+            || self.onchip[0].inhibits_external_bus()
+            || self.onchip[0].pending_wait_clocks() != 0
+            || self.transactions.scu_units.iter().any(Option::is_some)
+            || self.transactions.scu_read_ahead != [0; 3]
+            || !self.no_pipeline_wait()
+            || self.onchip.iter().any(|c| c.monitors_external_bus())
+            || self.scu.bus_width(crate::cd::DATA) != Some(2)
+        {
+            return None;
+        }
+        let (channel, mut destination, words) = self.scu.cd_words()?;
+        if self.scu.bus_width(destination).is_some()
+            || self.onchip[0].external_bus_width(destination) != 4
+        {
+            return None;
+        }
+        let mut elapsed = 0;
+        for _ in 0..words {
+            let (bsc, abus) = (self.onchip[0].bus_protocol(), self.scu.plan_cached_abus());
+            let mut clocks = [0; 3];
+            for (clocks, (address, width, write, first, last)) in clocks.iter_mut().zip([
+                (crate::cd::DATA, 2, false, true, false),
+                (crate::cd::DATA + 2, 2, false, false, true),
+                (destination, 4, true, true, true),
+            ]) {
+                let base = self.onchip[0].external_access(address, width, write, first, last);
+                let extra = self.scu.abus_access(address, width, write);
+                self.onchip[0].add_external_wait_clocks(extra);
+                *clocks = base
+                    .saturating_add(self.onchip[0].take_wait_clocks())
+                    .max(1);
+            }
+            if limit - elapsed <= clocks.iter().sum::<u32>() {
+                // The ordinary grant times this longword's beats itself.
+                self.onchip[0].restore_bus_protocol(&bsc);
+                self.scu.commit_cached_abus(&abus);
+                break;
+            }
+            let mut sampled = 0;
+            for (k, clocks) in clocks.into_iter().enumerate() {
+                self.main_clocks = self.main_clocks.wrapping_add(u64::from(clocks));
+                if k < 2 {
+                    let half = self
+                        .read::<2>(crate::cd::DATA + 2 * k as u32)
+                        .expect("the data port reads halfwords");
+                    sampled = sampled << 16 | u32::from(u16::from_be_bytes(half));
+                }
+                if k == 0 {
+                    continue;
+                }
+                let cycle = crate::scu::DmaCycle {
+                    channel,
+                    address: if k == 1 { crate::cd::DATA } else { destination },
+                    width: 4,
+                    value: (k == 2).then_some(sampled),
+                };
+                if k == 2 {
+                    self.write_from(Processor::Master, destination, sampled.to_be_bytes())
+                        .expect("High Work RAM stores longwords");
+                }
+                self.scu
+                    .complete_dma_cycle(cycle, Ok(sampled))
+                    .expect("a unit before the last raises nothing");
+            }
+            destination += 4;
+            elapsed += clocks.iter().sum::<u32>();
+            #[cfg(any(test, feature = "sound-worker"))]
+            {
+                self.sound_rendezvous.next_id += 3;
+                self.sound_rendezvous.active_id = self.sound_rendezvous.next_id;
+            }
+        }
+        #[cfg(test)]
+        {
+            self.transactions.fast_dma_clocks += u64::from(elapsed);
+        }
+        (elapsed != 0).then_some(elapsed)
+    }
     /// Continue an owned memory unit while no device or CPU can run.
     /// The owner precedes refresh and SCU DMA. Each grant still reserves
     /// the physical bus and each beat completes at its own clock.
@@ -2377,7 +2466,9 @@ impl Bus {
             return Ok(0);
         }
         if self.scu.dma_pending()
-            && let Some(clocks) = self.fast_scu_words(limit)
+            && let Some(clocks) = self
+                .fast_scu_words(limit)
+                .or_else(|| self.fast_scu_cd_words(limit))
         {
             self.grant_bus_transaction();
             return Ok(clocks);
@@ -5318,6 +5409,138 @@ mod settled_dmac_grant_tests {
             assert_eq!(candidate.read32(SCU + 0xa4).unwrap() & 0xa00, 0xa00);
             assert_eq!(candidate.transactions.fast_dma_clocks > 0, eligible);
         }
+    }
+    /// An SCU transfer from the CD block's data port takes whole longwords
+    /// before the next device edge and equals the single beats at every
+    /// cut: with BSC waits, a refresh timer, a channel that preempts it, a
+    /// transfer that outlasts the data, an odd tail and the end of RAM.
+    #[test]
+    fn relaxed_scu_cd_download_preserves_each_visible_bus_boundary() {
+        const BSC: u32 = 0xFFFF_FFE0;
+        let mut taken = 0;
+        for (widths, waits, refresh, bytes, room, preempt, eligible) in [
+            (0xfc, 0xaaff, None, 1024, 0x4000, false, true),
+            (0xfc, 0, None, 1024, 0x4000, false, true),
+            (0xbc, 0xaaff, None, 1024, 0x4000, false, false),
+            (0xfc, 0xaaff, Some(40), 1024, 0x4000, false, true),
+            (0xfc, 0, Some(7), 600, 0x4000, true, true),
+            (0xfc, 0xaaff, None, 1022, 0x4000, true, true),
+            (0xfc, 0, Some(40), 1024, 512, false, true),
+            (0xfc, 0xaaff, Some(19), 255, 0x4000, false, true),
+            (0xfc, 0xaaff, Some(40), 1024, 0x4002, false, false),
+        ] {
+            let destination = HIGH_WRAM + WRAM_SIZE as u32 - room;
+            let make = |single| {
+                let mut bus = Bus::default();
+                bus.cd.mount(
+                    crate::media::Media::iso(include_bytes!("../../web/star-collector.iso"))
+                        .unwrap(),
+                );
+                // Get TOC: 408 bytes wait at the data port.
+                for (offset, value) in [(0x18, 0x0200), (0x1C, 0), (0x20, 0), (0x24, 0)] {
+                    bus.cd
+                        .write16(crate::cd::REGISTERS + offset, value)
+                        .unwrap();
+                }
+                bus.advance_clocks(1075).unwrap();
+                bus.set_fast_running(true);
+                bus.transactions.single_dma_beat = single;
+                bus.onchip[0]
+                    .write32(BSC + 4, 0xA55A_0000 | widths)
+                    .unwrap();
+                bus.onchip[0].write32(BSC + 8, 0xA55A_0000 | waits).unwrap();
+                if let Some(compare) = refresh {
+                    bus.onchip[0]
+                        .write32(BSC + 24, 0xA55A_0000 | compare)
+                        .unwrap();
+                    bus.onchip[0].write32(BSC + 20, 0xA55A_0000).unwrap();
+                    bus.onchip[0].write32(BSC + 16, 0xA55A_0008).unwrap();
+                }
+                for k in 0..64 {
+                    bus.write32(HIGH_WRAM + 4 * k, 0x5a00_b100 + 0x10001 * k)
+                        .unwrap();
+                }
+                for (offset, value) in [
+                    (0, crate::cd::DATA),
+                    (4, destination),
+                    (8, bytes),
+                    (12, 2),
+                    (20, 0x10107),
+                    (16, 0x101),
+                ] {
+                    bus.write32(SCU + offset, value).unwrap();
+                }
+                bus
+            };
+            let (mut candidate, mut reference) = (make(false), make(true));
+            assert_eq!(candidate.cd.peek16(crate::cd::DATA), Ok(0x4100));
+            for step in 0..4096 {
+                let clocks = [1, 3, 4, 11, 17, 2, 64, 256, 9][step % 9];
+                for bus in [&mut candidate, &mut reference] {
+                    if preempt && step == 5 {
+                        // A new, higher-priority channel takes the bus.
+                        for (offset, value) in [
+                            (0, HIGH_WRAM),
+                            (4, vdp1::VRAM + 1024),
+                            (8, 32),
+                            (12, 0x101),
+                            (20, 7),
+                            (16, 0x101),
+                        ] {
+                            bus.write32(SCU + 0x40 + offset, value).unwrap();
+                        }
+                    }
+                    bus.fast_advance(clocks).unwrap();
+                }
+                assert_eq!(candidate.main_clocks, reference.main_clocks, "{step}");
+                assert!(candidate.same_active_cpu_transfers(&reference));
+                assert_eq!(candidate.external_owner, reference.external_owner);
+                candidate.onchip[0].assert_cached_read_bus_matches(&reference.onchip[0]);
+                assert_eq!(candidate.scu.abus_held(), reference.scu.abus_held());
+                assert_eq!(candidate.fast_writes, reference.fast_writes);
+                assert_eq!(
+                    candidate.cd.peek16(crate::cd::DATA),
+                    reference.cd.peek16(crate::cd::DATA)
+                );
+                assert_eq!(
+                    candidate.transactions.scu_read_ahead,
+                    reference.transactions.scu_read_ahead
+                );
+                assert_eq!(
+                    candidate.sound_rendezvous.next_id,
+                    reference.sound_rendezvous.next_id
+                );
+                for offset in [0, 4, 0x7c, 0xa4] {
+                    assert_eq!(
+                        candidate.read32(SCU + offset),
+                        reference.read32(SCU + offset)
+                    );
+                }
+                assert_eq!(
+                    candidate.onchip[0].read32(BSC + 16),
+                    reference.onchip[0].read32(BSC + 16)
+                );
+                if step % 8 == 0 || !reference.scu.dma_pending() {
+                    assert!(candidate.high == reference.high);
+                    assert!(candidate.vdp1.vram[..2048] == reference.vdp1.vram[..2048]);
+                }
+                if !reference.scu.dma_pending() {
+                    break;
+                }
+            }
+            assert!(!candidate.scu.dma_pending());
+            let at = (WRAM_SIZE as u32 - room) as usize;
+            if room & 3 == 0 {
+                assert_eq!(&candidate.high[at..at + 4], &[0x41, 0, 0, 150]);
+            }
+            assert_eq!(
+                candidate.transactions.fast_dma_clocks > 0,
+                eligible,
+                "{widths:#x} {waits:#x} {refresh:?} {bytes}"
+            );
+            taken += candidate.transactions.fast_dma_clocks;
+        }
+        assert!(taken > 10_000, "{taken}");
     }
     #[test]
     fn relaxed_memory_spans_keep_physical_dma_boundaries() {
