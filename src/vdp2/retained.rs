@@ -244,6 +244,8 @@ impl Vdp2 {
             *tapped &= !bit;
             return;
         }
+        // A row no tap describes waits for an identical observation.
+        let fading = fading && row.taps.len() == size.0;
         if same || fading {
             row.pixels.clear();
             row.pixels.extend_from_slice(&self.scanning[start..end]);
@@ -251,10 +253,8 @@ impl Vdp2 {
             row.words.clone_from(&self.display_fetch.words);
             row.registers = self.registers;
             *repeated |= bit;
-            if fading && row.taps.len() == size.0 {
+            if fading {
                 *tapped |= bit;
-            } else if fading {
-                *tapped &= !bit;
             }
         } else {
             row.registers = self.registers;
@@ -326,9 +326,10 @@ mod tests {
         assert!(!rows.enabled);
     }
 
-    /// Two 32,768-color cell screens, sprites and a line color screen over
-    /// seeded memory, as a renderer with retained rows and as one without.
-    fn faded(control: u16, line_color: u16) -> [Vdp2; 2] {
+    /// Two 32,768-color cell screens, or with `four` those and two
+    /// 16-color ones, sprites and a line color screen over seeded memory,
+    /// as a renderer with retained rows and as one without.
+    fn faded(control: u16, line_color: u16, four: bool) -> [Vdp2; 2] {
         std::array::from_fn(|_| {
             let mut video = Vdp2::default();
             for (at, value) in [
@@ -342,7 +343,8 @@ mod tests {
                 (0x1A, 0x4444),
                 (0x1C, 0x55EE),
                 (0x1E, 0x4444),
-                (0x20, 0x0003),
+                (0x20, if four { 0x000F } else { 0x0003 }),
+                (0xFA, 0x0706),
                 (0x28, 0x1030),
                 (0x30, 0xC000),
                 (0x32, 0xC000),
@@ -369,6 +371,14 @@ mod tests {
                 (0x112, 0x0041),
             ] {
                 video.write16(VDP2 + at, value).unwrap();
+            }
+            if four {
+                // 16-color screens, each with its accesses in every bank.
+                for at in (0x10..0x20).step_by(4) {
+                    video.write16(VDP2 + at, 0x0123).unwrap();
+                    video.write16(VDP2 + at + 2, 0x4567).unwrap();
+                }
+                video.write16(VDP2 + 0x28, 0).unwrap();
             }
             let mut seed = 0x2545_F491u32;
             let mut next = || {
@@ -400,19 +410,21 @@ mod tests {
             sprites.write_front(dot * 2, &data.to_be_bytes());
         }
         let mut sources = [false; 16];
-        // (CCCTL, LNCLEN, rows are composed from taps)
-        for (control, line_color, tapped) in [
-            (0x0023, 0, true),
-            (0x007F, 0, true),
-            (0x027F, 0x003F, true),
-            (0x027F, 0, true),
-            (0x0263, 0x0001, true),
-            (0x017F, 0x0021, true),
-            (0x0040, 0, true),
-            (0x0000, 0, true),
-            (0x047F, 0x003F, false),
+        // (CCCTL, LNCLEN, four normal screens, rows are composed from taps)
+        for (control, line_color, four, tapped) in [
+            (0x0023, 0, false, true),
+            (0x007F, 0, false, true),
+            (0x027F, 0x003F, false, true),
+            (0x027F, 0, false, true),
+            (0x0263, 0x0001, false, true),
+            (0x017F, 0x0021, false, true),
+            (0x0040, 0, false, true),
+            (0x0000, 0, false, true),
+            (0x007F, 0, true, true),
+            (0x027F, 0, true, true),
+            (0x047F, 0x003F, false, false),
         ] {
-            let [mut video, mut reference] = faded(control, line_color);
+            let [mut video, mut reference] = faded(control, line_color, four);
             let mut rows = RetainedRows::default();
             rows.warm();
             let mut field = |video: &mut Vdp2,
@@ -477,15 +489,19 @@ mod tests {
                 field(&mut video, &mut reference, &mut rows, &writes);
             }
             assert_eq!(rows.composed > composed, tapped);
-            // Unchanged fields copy the composed rows.
+            // An unchanged field copies the composed rows. Rows that were
+            // rendered wait for one identical observation first.
+            if !tapped {
+                field(&mut video, &mut reference, &mut rows, &[]);
+            }
             let hits = rows.hits;
             field(&mut video, &mut reference, &mut rows, &[]);
             assert!(rows.hits >= hits + kept);
         }
-        // Both normal screens, the back screen, the line color screen and
+        // Four normal screens, the back screen, the line color screen and
         // several sprite ratios supplied a ratio.
         assert!(
-            sources[0] && sources[1] && sources[5] && sources[7],
+            sources[..4].iter().all(|used| *used) && sources[5] && sources[7],
             "{sources:?}"
         );
         assert!(sources[8..].iter().filter(|used| **used).count() >= 3);

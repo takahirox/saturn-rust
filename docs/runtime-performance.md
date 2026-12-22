@@ -8840,7 +8840,8 @@ function the renderer uses.
   not pay for them. The first changed field renders in full and later
   ones compose.
 - Rows with gradation or extended color calculation are not composed:
-  those take more than two images.
+  those take more than two images. They render in full every field of a
+  fade, as before. Rows with a rotation screen are not retained at all.
 - Any other difference (another register, color RAM, VRAM, line tables,
   the sprite row) renders the row in full as before, and taps are then
   taken again at the next fade.
@@ -8876,6 +8877,13 @@ Rates above 60 are the player catching up on fields it owed. Windows
 board-limited fields, which this change does not touch, so their lowest
 rate is unchanged. No phone measurement was taken.
 
+With the counted polling loops as well (this change on top of #354, one
+run), every 30-field window of the transition from field 8260 to 8620
+keeps a stretch rate of 1.00; the slowest windows run at 56.5 to 57.8
+fields per second with the board at 15 to 18 ms, and the picture-upload
+fields still take 36 to 39 ms each. Over the 1,800 fields, 29 took more
+than 20 ms against 99 before both changes.
+
 Scenes that never fade share the renderer's per-dot code. Code R, fields
 5000–8200, native render time, minimum of two runs: main 4.05 ms, another
 build with an unchanged renderer 4.07 ms, this change 4.13 ms; the
@@ -8892,9 +8900,19 @@ Fighter 2 3,300, Code R 8,200, Shining Force III 9,700) give the same
 per-field digest of CPU registers, framebuffer and PCM as main in every
 field. Of these only Machi was seen to compose rows; the others exercise
 the unchanged outcome. A unit test composes rows over seeded memory with
-sprites, two normal screens, the back screen and the line color screen
-while the ratios and offsets change, under nine color calculation
-settings, and compares every field with a full render; it fails under
-each of five deliberate faults (stale sprite, line color, back or normal
-screen ratio; a priority register treated as last-stage). RBG0 as the
-source of a ratio is not covered by a test.
+sprites, two or four normal screens, the back screen and the line color
+screen while the ratios and offsets change, under eleven settings, and
+compares every field with a full render; it fails under each of six
+deliberate faults (a stale sprite, line color, back, NBG0/NBG1 or
+NBG2/NBG3 ratio; a priority register treated as last-stage).
+
+Independent review found no difference between composed and rendered
+rows in a random comparison of 15,000 configurations (sprite types,
+special priority and color calculation modes, windows, mosaic, color RAM
+modes, color offsets, VRAM, color RAM and sprite changes between fields)
+with about 147,000 composed rows per seed. About a tenth of its
+configurations were rejected by the renderer and skipped, and it did not
+confirm that the 640-dot and mosaic ones reached composition. Its
+findings were that the test did not cover the NBG2 and NBG3 ratios and
+that an untappable row was copied once more per field than on main; both
+are changed here.

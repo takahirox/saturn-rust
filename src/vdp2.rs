@@ -149,7 +149,8 @@ pub(crate) struct Tap {
     id: u8,
     /// The ratio the calculation uses, and where it comes from: a screen
     /// (0 to 3 NBG0 to NBG3, 4 RBG0, 5 back, 7 line color) or, from 8,
-    /// one of the eight sprite ratios.
+    /// one of the eight sprite ratios. Rows with a rotation screen are
+    /// not retained today, so 4 does not occur.
     source: u8,
     ratio: u8,
     calculate: bool,
@@ -1262,9 +1263,9 @@ impl Vdp2 {
             4
         };
         // Gradation and extended calculation take more than two images,
-        // and gradation gives the second one the top's ratio.
-        let mut taps = taps
-            .filter(|_| ranks < 4 && self.word(0xEC) & 0x400 == 0 && self.word(0) & 0x8000 != 0);
+        // and gradation gives the second one the top's ratio. Limited
+        // stacks have neither.
+        let mut taps = taps.filter(|_| ranks < 4);
         let mut candidates = [(0u16, 0u8); 6];
         if ranks < 4 {
             let enabled = self.word(0x20);
