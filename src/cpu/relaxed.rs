@@ -79,6 +79,19 @@ impl Cpu {
         self.load_pipeline.shift_clock(clocks);
     }
 
+    /// Apply iterations of a counted polling loop that change one register
+    /// by `step` in total and retire `instructions` in `clocks` SH-2 clocks.
+    pub(crate) fn repeat_poll_iterations(
+        &mut self,
+        register: usize,
+        step: u32,
+        instructions: u64,
+        clocks: u64,
+    ) {
+        self.state.r[register] = self.state.r[register].wrapping_add(step);
+        self.repeat_idle_iteration(instructions, clocks);
+    }
+
     /// Retire one instruction directly, returning its execution states and
     /// whether it accessed a device or on-chip register, or decline with no
     /// side effect. A device access fails as in the ordinary step. The caller

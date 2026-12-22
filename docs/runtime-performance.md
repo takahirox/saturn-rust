@@ -8713,3 +8713,104 @@ queue, and every length from a drained one, are equal or better.
 
 Sustained slow stretches are unchanged, as the 5.5x rows show. Not
 measured on a phone and not judged by ear.
+
+## Counted polling loops in lean playback (#354)
+
+A picture transition of Sound Novel Machi runs about 34 fields in which
+the master SH-2 retires 180,000 to 215,000 instructions instead of 50,000
+to 65,000. A trace of executed program counters showed where they go: the
+game's CD driver issues about 364 CD commands in such a field and waits
+for each one's completion bit in a nine-instruction loop that reads the CD
+block's interrupt register, masks it and counts towards a time-out. The
+loop runs about 11,000 iterations a field.
+
+Devices advance only between slices in relaxed playback, so the iterations
+within one slice read the same value and take the same path; only the
+counter differs. The idle rule does not apply to them because the counter
+changes, and every register read ends a lean run.
+
+The lean tier now learns such a loop and applies the iterations a slice
+still holds without executing them (`src/fast/poll.rs`).
+
+- **Learning.** When two successive heads of a short backward branch
+  differ in one register, the next iteration is traced one instruction per
+  run. The trace accepts only instructions whose effects it can account
+  for: register arithmetic, loads from Work RAM or from the CD block's
+  interrupt registers, and branches. The counter may reach only its own
+  `ADD #imm` or `DT` and comparisons. A comparison is recorded with the
+  outcome it had if a branch reads it or if it decides the T bit an
+  iteration ends with. A store, an untracked use of the counter, or any other
+  instruction ends the trace, and a head that keeps failing is not traced
+  again.
+- **Applying.** At the loop's head, if SR, the registers the iteration
+  uses, its instruction words and its operands are as traced, and the bus state
+  that decides an access's clocks is as the traced iteration left it, the
+  iterations that fit before the slice end are applied up to the first
+  whose counter comparison would change: the counter, the instruction and
+  SH-2 clock counts, the CPU's time, the count of uncached reads and the
+  occupancy the accesses leave on the SH-2 bus and the A-bus advance by
+  the traced iteration's amounts. The loop's own instructions then run
+  again.
+
+The result is meant to equal execution exactly, and the checks below
+compare against it field by field. Independent review compared random
+loop bodies slice by slice, with and without interrupts, and found two
+defects, both fixed with tests that fail without the fix: the T bit was
+not left as execution leaves it when the last comparison of an iteration
+is a counter comparison no branch reads, or when a known loop is entered
+with another T; and a count of unsettled arrivals overflowed in builds
+with overflow checks. With the fixes its 80,000 random cases, and about
+560,000 in a second review of the fixes, show no difference. The slave CPU, loops containing calls and the hand-over
+between tiers were reasoned through, not tested by that comparison.
+
+### Measurements
+
+Machi story route, fields 7300–9100, lean tier with the remote Sound
+owner, M4 Max, minimum of three runs per field. "Heavy" are the 144 fields
+in which the master retires more than 150,000 instructions. Main time per
+field:
+
+| Fields | Native before | Native after | Change | Wasm (Node) before | Wasm after | Change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Heavy (144) | 3.24 ms | 2.63 ms | −19% | 3.62 ms | 3.11 ms | −14% |
+| Others (1,656) | 1.42 ms | 1.35 ms | −5% | 1.66 ms | 1.64 ms | −1% |
+
+About 640 iterations a field are applied in story fields, and 2,100 to
+2,500 a field averaged over each 100-field window of the transition.
+
+Chrome at a 5.5x CPU slowdown, one run each, 30-field windows of the
+transition in which the board is the limit:
+
+| Window from field | Fields/s before | After | Board time before | After | Lowest stretch rate before | After |
+| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| 8290 | 44.8 | 53.1 | 22.2 ms | 18.8 ms | 0.70 | 1.00 |
+| 8380 | 47.3 | 56.2 | 19.0 ms | 15.4 ms | 0.91 | 1.00 |
+| 8500 | 45.1 | 55.7 | 22.2 ms | 17.9 ms | 0.76 | 1.00 |
+
+These windows still miss 60 fields per second. The windows in which the
+picture fades in (from field 8440: 54 fields per second before and after)
+and the three picture uploads (single fields of 37 to 42 ms) are not
+changed: their limits are the renderer and the upload, not this loop. No
+phone measurement was taken.
+
+The first version checked on every instruction whether a trace was
+running, and called the learning code inline. Natively that cost nothing,
+but in Wasm the other fields became 12% slower and the heavy ones gained
+1%. Tracing through one-instruction runs and keeping the learning code
+out of the run loop removed that.
+
+### Compatibility
+
+Five local retail routes (Machi 9,100 fields, Chaos Seed 6,000, Virtua
+Fighter 2 3,300, Code R 8,200, Shining Force III 9,700; lean tier, remote
+Sound owner) retire the same number of instructions on each CPU in every
+field as main and give the same per-field digest of both CPUs' registers,
+the framebuffer and the PCM. The Wasm build's digest of the video journal
+and the audio over 9,100 fields of the Machi route equals main's.
+
+Three defects found by that comparison were fixed before it passed, each
+with a test that fails without the fix: the closing branch's own clocks
+(a branch that starts an instruction line the tier does not hold pays for
+its refill once), the idle rule's record of the last loop head, and the
+bus occupancy, which the next slice's turnaround and the slave's accesses
+see.

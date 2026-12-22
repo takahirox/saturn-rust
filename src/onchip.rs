@@ -44,6 +44,8 @@ pub struct OnChip {
     wake_remaining: Option<u32>,
     division: RefCell<Division>,
     instruction_epoch: Cell<u64>,
+    /// Register writes so far: any may have changed the bus configuration.
+    register_writes: u32,
     peripheral_deadline: Cell<Option<u32>>,
     division_write_epoch: Cell<Option<u64>>,
     pub(super) dma: Dma,
@@ -83,6 +85,7 @@ impl Default for OnChip {
             wake_remaining: None,
             division: RefCell::new(Division::default()),
             instruction_epoch: Cell::new(0),
+            register_writes: 0,
             peripheral_deadline: Cell::new(None),
             division_write_epoch: Cell::new(None),
             dma: Dma::default(),
@@ -222,6 +225,15 @@ impl OnChip {
             .set(self.wait_clocks.get().saturating_add(waits));
         base
     }
+    pub(crate) fn external_held(&self) -> Option<([u32; 4], u32)> {
+        self.bsc.held()
+    }
+    pub(crate) fn hold_external(&self, access: [u32; 4], busy: u32) {
+        self.bsc.hold(access, busy);
+    }
+    pub(crate) fn external_settling(&self, physical_address: u32) -> u32 {
+        self.bsc.settling(physical_address)
+    }
     pub(crate) fn add_external_wait_clocks(&self, clocks: u32) {
         self.bsc.extend_access(clocks);
         self.add_wait_clocks(clocks);
@@ -335,7 +347,12 @@ impl OnChip {
         self.divider = 0;
     }
 
+    pub(crate) fn register_writes(&self) -> u32 {
+        self.register_writes
+    }
+
     pub fn write8(&mut self, address: u32, value: u8) -> Result<(), BusError> {
+        self.register_writes = self.register_writes.wrapping_add(1);
         self.peripheral_deadline.set(None);
         if address == SBYCR {
             let rising = value & !self.module_stop;
@@ -417,6 +434,7 @@ impl OnChip {
     }
 
     pub fn write16(&mut self, address: u32, value: u16) -> Result<(), BusError> {
+        self.register_writes = self.register_writes.wrapping_add(1);
         self.peripheral_deadline.set(None);
         if address & 1 != 0 {
             return Err(BusError::Unaligned { address, width: 2 });
@@ -785,6 +803,7 @@ impl OnChip {
     }
 
     pub fn write32(&mut self, address: u32, value: u32) -> Result<(), BusError> {
+        self.register_writes = self.register_writes.wrapping_add(1);
         self.peripheral_deadline.set(None);
         if address & 3 != 0 {
             return Err(BusError::Unaligned { address, width: 4 });
