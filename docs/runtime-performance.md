@@ -8644,3 +8644,72 @@ with `?cpu=timed`. `?cpu=lean` is no longer needed and is ignored.
 `scripts/benchmark-player.mjs` opens the player as a user does and so
 measures the lean tier from this change on; pass `--cpu timed` to compare
 with earlier baselines.
+
+## Audio reserve against late fields (#352)
+
+BIOS-boot playback time-stretches the sound when PCM arrives late. On a
+Pixel 7a the sound of Sound Novel Machi slowed for a moment around screen
+changes while the picture kept its pace. Two things cause it.
+
+The first is real: a picture transition runs about 34 heavy fields and
+three picture uploads, which a 5.5x CPU slowdown cannot produce at 60
+fields per second. Audio control does not remove that; see the last
+table row.
+
+The second is in the rate control. When the output device's clock runs a
+little faster than the producer's, the queue drains over minutes to the
+depth where the control holds it. That depth was 2,400 frames, just above
+what the stretcher needs, so one late field slowed playout at once. On a
+machine whose clock runs the other way the queue sits full and hides the
+effect.
+
+The Worklet now refills a reserve. When the queue falls below 3,600
+frames playout runs at 0.98 until 4,800 are queued, then returns to
+exactly unity. At a clock 0.3% fast that is an episode of under a second
+about every five seconds. Arrivals are averaged over four rate intervals,
+so one late field barely moves the estimate. A computed rate of 0.997 or
+more becomes exactly 1: the stretcher aligns grains only below 0.997 and
+continues the source only at unity, and a rate between the two joined
+grains unaligned.
+
+Two stronger designs were tried and rejected. A continuous refill of up
+to 1.5% kept the rate just under 1 in steady playback: review measured 93
+unaligned joins in 30 s on a two-tone signal and a residual of −27 dB
+against −46 dB before. Letting queue depth outweigh the arrival estimate
+shortened the slow time in sustained stretches but deepened the lowest
+rate from 0.66 to 0.38.
+
+The steady audio delay on a device with a fast clock rises from about
+55–75 ms to about 75–110 ms; the queue's 8,192-frame capacity, where it
+already sits on other devices, is unchanged. Picture and input delay are
+not affected.
+
+Field arrival times were recorded from the player in Chrome on an M4 Max
+(Machi, fields 7300–9100, book selection into the first story pages) and
+replayed through both Worklets. "Fast clock" consumes 0.3% fast from a
+2,948-frame start; "full" starts from 7,400 frames with no drift. Time
+under 0.97 excludes the refill episodes, which run at 0.98.
+
+| Recording | Queue | Lowest rate before → after | Seconds under 0.97 before → after |
+| --- | --- | --- | --- |
+| 4x slowdown, run A | fast clock | 0.63 → 0.87 | 1.91 → 0.74 |
+| 4x slowdown, run B | fast clock | 0.72 → 0.93 | 1.61 → 0.54 |
+| 4x slowdown, run C | fast clock | 0.82 → 0.79 | 2.65 → 1.87 |
+| 4x slowdown, run C | full | 0.87 → 0.90 | 0.93 → 0.73 |
+| 5.5x slowdown | full | 0.77 → 0.76 | 3.43 → 3.53 |
+| 5.5x slowdown | fast clock | 0.52 → 0.65 | 4.21 → 3.93 |
+
+Review measured one synthetic late field at 24 phases of the refill
+cycle with a 0.3% fast clock, lowest rate at the worst phase: late by
+17 ms 0.90 → 0.98, 30 ms 0.72 → 0.97, 40 ms 0.54 → 0.90, 50 ms
+0.37 → 0.66. On the two-tone signal the residual is −46.3 → −44.3 dB,
+no 256-frame window is worse than −30 dB (before: 0.7–1.8% of them),
+and the alignment search runs on 20% of blocks instead of 7%.
+
+One case is worse. After a complete stall of 240–400 ms from a full
+queue the averaged estimate reacts later and 30–45 ms more sound is
+missing (240 ms: none → 1,280 frames). Stalls up to 200 ms from a full
+queue, and every length from a drained one, are equal or better.
+
+Sustained slow stretches are unchanged, as the 5.5x rows show. Not
+measured on a phone and not judged by ear.
