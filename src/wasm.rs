@@ -223,6 +223,12 @@ impl Emulator {
             .import_cartridge_backup_ram(bytes)
             .map_err(js_error)
     }
+    pub fn smpc_rtc_snapshot(&self, fields: &[u32]) -> Result<Vec<u8>, JsValue> {
+        self.machine
+            .smpc_rtc_snapshot(fields)
+            .map(|snapshot| snapshot.to_vec())
+            .map_err(JsValue::from_str)
+    }
     pub fn export_smpc_battery(&self) -> Vec<u8> {
         self.machine.export_smpc_battery().to_vec()
     }

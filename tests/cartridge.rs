@@ -153,6 +153,48 @@ fn reset_vectors_cover_a_bus_widths_banks_aliases_dma_and_slave_access() {
 }
 
 #[test]
+fn staged_local_time_is_visible_to_first_bios_intback() {
+    let mut bios = rom();
+    let mut machine = Machine::new();
+    machine.set_region(saturn_rust::smpc::Region::EuropePal);
+    machine.set_cartridge(Cartridge::Backup).unwrap();
+    machine.reset(Boot::ExternalBios(&bios)).unwrap();
+    run(&mut machine, TRACE + DONE * 4);
+    let before = machine.export_smpc_battery();
+    let internal = machine.backup_ram().to_vec();
+    let external = machine.cartridge_backup_ram().unwrap().to_vec();
+    let fields = [2000, 2, 29, 2, 23, 59, 59, 500];
+    for (offset, value) in [
+        (0, 1900),
+        (0, 10000),
+        (1, 257),
+        (2, 30),
+        (3, 7),
+        (4, 24),
+        (5, 60),
+        (6, 60),
+        (7, 1000),
+    ] {
+        let mut bad = fields;
+        bad[offset] = value;
+        assert!(machine.smpc_rtc_snapshot(&bad).is_err());
+    }
+    let staged = machine.smpc_rtc_snapshot(&fields).unwrap();
+    assert_eq!(machine.export_smpc_battery(), before);
+    assert_eq!(&staged[12..], &13_437_050_u32.to_be_bytes());
+    bios[..4].copy_from_slice(&0x1400_u32.to_be_bytes());
+    machine.reset(Boot::ExternalBios(&bios)).unwrap();
+    machine.restore_smpc_battery(&staged, 0).unwrap();
+    run(&mut machine, TRACE + 21 * 4);
+    let report = words(&machine, TRACE + 5 * 4, 16);
+    assert_eq!(&report[..8], &[0xC0, 0x20, 0, 0x22, 0x29, 0x23, 0x59, 0x59]);
+    assert_eq!(report[9], 12);
+    assert_eq!(&report[12..], &[0x12, 0x34, 0x56, 0x78]);
+    assert_eq!(machine.backup_ram(), internal);
+    assert_eq!(machine.cartridge_backup_ram().unwrap(), external);
+}
+
+#[test]
 fn guest_clock_and_settings_survive_restore_and_calendar_rollovers() {
     let mut bios = rom();
     let mut source = Machine::new();

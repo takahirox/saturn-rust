@@ -127,13 +127,25 @@ before loading again. Session-only mode cannot commit a restore.
 Automatic restore requires the retained library selections, timing and
 cartridge, a matching console revision, both backup images and the saved
 clock image before offline advancement. Successful restore continues
-emulated time at capture. Normal boot keeps the existing offline clock
-policy. A timestamp-only reanchor of unchanged data updates the matching
-checkpoint token atomically. Another writer, missing media, changed
-configuration, storage denial or a damaged state leaves the normal boot
-and selection controls available. Export current console data before
-reloading after a conflict. For quota errors export and delete unneeded
-states, then retry. Clearing site data removes all local copies.
+emulated time at capture. The player tries this before applying the
+**Date & Time** preference. Cold boot with sync off keeps the usual
+offline advancement. With sync on, the player samples local time once
+before executing the first guest instruction.
+
+The Worker defers save polling while publishing a checkpoint. If only
+emulated time advances or a pause changes the offline time anchor, the
+same session can update its checkpoint token in the battery transaction.
+It keeps both the captured and newer battery images for exact comparisons
+against the state and stored console respectively. Guest clock or settings
+writes and backup changes break that link. **Sync now** checks the console
+revision and session generation, then saves the staged clock and retires
+the old resume point in one transaction. A new checkpoint can follow.
+
+If another writer, missing media, changed configuration, storage denial or
+a damaged state prevents resume, the normal boot and selection controls
+remain available. Export current console data before reloading after a
+conflict. For quota errors export and delete unneeded states, then retry.
+Clearing site data removes all local copies.
 
 ## Reproducing the checks
 
@@ -149,8 +161,10 @@ compatible Wasm build without tail calls and check rejection of a resident
 lean state from the tail-call build. Run `npm run test:browser -- --group=pwa`
 for the state picker, interrupted transactions, cross-tab conflicts,
 configuration and media mismatches, and offline Play and Pause.
-The full browser suite also checks raw save management, local libraries,
-live disc exchange and playback.
+Run `npm run test:browser -- --group=consoleSaves` for the Tokyo local
+clock, original INTBACK and SETTIME guests, interrupted checkpoint,
+storage failure and raw save management checks. The full browser suite
+also checks local libraries, live disc exchange and playback.
 
 Run `BROWSER_CHANNEL=chrome node scripts/benchmark-player.mjs --scsp-checkpoints`
 to exercise the original scsp-clock guest through startup, two scheduled

@@ -227,6 +227,7 @@ export async function saveStates(browser, base) {
   const errors = [];
   page.on("pageerror", e => errors.push(e.message));
   const ready = () => page.waitForFunction(() => !document.querySelector("#backup-controls").disabled);
+  const rtc = () => page.evaluate(async () => [...await (await import("./app.js")).emulator.export_smpc_battery()]);
   const clocks = () => page.evaluate(async () => (await import("./app.js")).emulator.state.clocks);
   const idle = () => page.waitForFunction(() => !document.querySelector("#state-close").disabled &&
     document.querySelector("#main").getAttribute("aria-busy") === "false");
@@ -243,6 +244,8 @@ export async function saveStates(browser, base) {
     await click("play");
     await saved();
     const at = await clocks();
+    const manualClock = await rtc();
+    assert.equal(manualClock[7], 1, "HLE cold boot set the clock");
     await click("states");
     await click("state-save");
     assert.equal(await rows.count(), 1, await page.locator("#state-message").textContent());
@@ -376,6 +379,7 @@ export async function saveStates(browser, base) {
     assert(await page.locator("#state-picker").isHidden());
     assert.equal(await epoch(), previousEpoch + 1);
     assert.equal(await clocks(), at, await page.locator("#state-message").textContent());
+    assert.deepEqual(await rtc(), manualClock, "Load restored the exact captured RTC");
     assert(await screen() === savedScreen, "Load did not present the captured frame");
     await click("states");
     assert(await page.locator("#state-recovery").isVisible());
@@ -391,12 +395,15 @@ export async function saveStates(browser, base) {
     await waitForGuest(page, async at => (await import("./app.js")).emulator.state.clocks > at, at);
     await click("play");
     const later = await clocks();
+    const resumeClock = await rtc();
     await page.waitForFunction(() => document.querySelector("#offline-status").textContent === "Ready for offline use.");
     await context.setOffline(true);
     await page.reload();
     await ready();
     assert.equal(await clocks(), later, await page.locator("#state-status").textContent());
     assert.equal(await page.locator("#play").textContent(), "Resume");
+    assert(await page.locator("#sync-startup").isChecked());
+    assert.deepEqual(await rtc(), resumeClock, "Offline automatic resume retained the captured RTC");
     await click("states");
     assert(await page.locator("#state-list label").last().locator("input").isChecked());
     await click("state-close");

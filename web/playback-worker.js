@@ -410,7 +410,7 @@ async function restorePoint({ action, target: id, file }) {
     machine = next;
     sound.remoteOn = false;
     sound.machine = machine;
-    states.installed(machine);
+    states.installed(machine, automatic);
     input = {};
     epoch++;
     lastSize = [picture.width, picture.height];
@@ -433,13 +433,20 @@ async function stateCommand(data) {
         const { blob, ...metadata } = session;
         return metadata;
       }
+      case "sync-clock":
+        await stop();
+        return await states.syncClock();
       case "forget": return await states.writeSession({});
       case "list": return await states.list(data.manageOnly ? null : identity());
       case "delete": return await states.update(null, data.target, null);
       case "export": return await states.read("manual/" + data.target);
       case "recovery": return await states.read("recovery");
       case "checkpoint": case "save":
-        return await savePoint(data);
+        // Do not let the save poll commit a later field between capture and
+        // publication of the checkpoint's matching console token.
+        saves.capturingState = true;
+        try { return await savePoint(data); }
+        finally { saves.capturingState = false; }
       case "resume": case "load": case "import":
         await stop();
         return await restorePoint(data);

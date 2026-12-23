@@ -343,6 +343,140 @@ async function importDuringGuestFormat(browser, url) {
   } finally { await context.close(); }
 }
 
+async function localClock(browser, url) {
+  const context = await browser.newContext({ timezoneId: "Asia/Tokyo", serviceWorkers: "block" });
+  let now = Date.UTC(2024, 1, 28, 15, 0, 0, 500); // Thursday, leap day at 00:00:00.500 locally.
+  try {
+    await useHostClock(context, url, () => now);
+    const page = await context.newPage();
+    const startup = page.locator("#sync-startup");
+    const worker = () => page.workers().find(w => w.url() === url + "playback-worker.js");
+    const setTime = async value => {
+      now = value;
+      await worker().evaluate(time => { self.testHostTime = time; }, value);
+    };
+    const battery = () => page.evaluate(async () => [...await (await import("./app.js")).emulator.export_smpc_battery()]);
+    const reload = async () => { await page.reload(); await ready(page); };
+    const click = async id => { await page.locator("#" + id).click(); await standby(page); };
+    const open = async () => { await settings(page).click(); await standby(page); };
+    const select = async rom => {
+      await page.locator("#bios").setInputFiles(filename("clock-probe.bin", rom));
+      await page.waitForFunction(() => !document.querySelector("#play").disabled);
+    };
+    await page.goto(url);
+    await ready(page);
+    assert(await startup.isChecked());
+    const probe = await bios();
+    probe.writeUInt32BE(0x1400);
+    // Keep executing after INTBACK so the paused guest can resume.
+    assert.equal(probe.readUInt16BE(0x162A), 0x001B);
+    probe.writeUInt32BE(0xAFFE0009, 0x162A);
+    await select(probe);
+    assert.equal((await battery())[7], 0, "Selecting firmware alone must not set the clock");
+    await playUntil(page, BIOS_TRACE + 21 * 4);
+    await standby(page);
+    assert.deepEqual(await guestWords(page, BIOS_TRACE + 5 * 4, 10),
+      [0xC0, 0x20, 0x24, 0x42, 0x29, 0, 0, 0, 0, 1]);
+    const captured = await battery();
+    // #377: commit another field of ordinary RTC progression, then lose
+    // the newer gameplay checkpoint. The previous complete one remains safe.
+    await page.evaluate(async () => (await import("./app.js")).emulator.advanceField());
+    assert.notDeepEqual(await battery(), captured);
+    now = Date.UTC(2030, 11, 31, 14, 59, 59);
+    await reload();
+    assert(await startup.isChecked());
+    assert.deepEqual(await battery(), captured, await text(page, "state-status"));
+    // Neither entering fullscreen nor a visibility pause/resume may use
+    // the new host year. The reset-vector guest never executes SETTIME.
+    await click("play");
+    await click("fullscreen");
+    await page.waitForFunction(() => document.fullscreenElement);
+    await click("exit-fullscreen");
+    for (const hidden of [true, false]) {
+      await page.evaluate(hidden => {
+        Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
+        document.dispatchEvent(new Event("visibilitychange"));
+        if (!hidden) delete document.hidden;
+      }, hidden);
+      await standby(page);
+    }
+    await page.waitForFunction(() => document.querySelector("#play").textContent === "Pause");
+    await click("play");
+    const paused = await battery();
+    assert.deepEqual(paused.slice(0, 4), captured.slice(0, 4));
+    await open();
+    await startup.uncheck();
+    assert.deepEqual(await battery(), paused);
+    await click("sync-now");
+    const synced = await battery();
+    assert.deepEqual(synced.slice(0, 8), [0x20, 0x30, 0x2C, 0x31, 0x23, 0x59, 0x59, 1]);
+    assert.match(await text(page, "clock-status"), /Clock synced/);
+    assert.equal(await text(page, "play"), "Resume");
+    now += 1000;
+    await reload();
+    assert.equal(await startup.isChecked(), false);
+    assert.deepEqual(await battery(), synced, "Sync now replaced the paused checkpoint");
+    await open();
+    await startup.check();
+    await click("view-debug");
+    await click("reset");
+    assert.deepEqual((await battery()).slice(0, 8), [0x20, 0x31, 0x31, 1, 0, 0, 0, 1]);
+    await setTime(Date.UTC(2032, 1, 28, 15, 0, 0, 500));
+    await click("frame");
+    assert.deepEqual((await battery()).slice(0, 2), [0x20, 0x31], "Reset already synced this boot");
+    await click("sync-now");
+    const leap = await battery();
+    assert.deepEqual(leap.slice(0, 8), [0x20, 0x32, 0x02, 0x29, 0, 0, 0, 1]);
+    assert.equal(Buffer.from(leap).readUInt32BE(12), 13437050);
+    await setTime(Date.UTC(10000, 0));
+    await click("sync-now");
+    assert.match(await text(page, "clock-status"), /Clock unchanged/);
+    assert.deepEqual(await battery(), leap);
+
+    // Upgrade an existing guest-set console without a player preference.
+    await setTime(Date.UTC(2032, 2, 1));
+    await startup.uncheck();
+    await select(await bios());
+    await playUntil(page, BIOS_TRACE + 42 * 4);
+    await standby(page);
+    await click("reset");
+    const manual = await battery();
+    assert.deepEqual(manual.slice(0, 4), [0x20, 0x24, 0x32, 0x29]);
+    await page.evaluate(() => localStorage.removeItem("saturn-rust-player"));
+    now += 2000;
+    await reload();
+    assert.equal(await startup.isChecked(), false);
+    assert.deepEqual((await battery()).slice(0, 6), [0x20, 0x24, 0x43, 1, 0, 0]);
+    await open();
+    await startup.check();
+    await select(probe);
+    await page.locator("#disc").setInputFiles("web/star-collector.iso");
+    await page.waitForFunction(() => document.querySelector("#disc-state").textContent === "Loaded locally"
+      && !document.querySelector("#play").disabled);
+    await playUntil(page, BIOS_TRACE + 21 * 4);
+    await standby(page);
+    const report = await guestWords(page, BIOS_TRACE + 5 * 4, 16);
+    assert.deepEqual(report.slice(0, 8), [0xC0, 0x20, 0x32, 0x13, 1, 9, 0, 2]);
+    assert.deepEqual(report.slice(12), [0x12, 0x34, 0x56, 0x78]);
+    await setTime(Date.UTC(2040, 0, 1));
+    await click("play");
+    await click("sync-now");
+    assert.equal(await text(page, "play"), "Pause", "Sync now preserved running intent");
+    await click("play");
+    assert.deepEqual((await battery()).slice(0, 2), [0x20, 0x40]);
+
+    // Mismatched timing rejects automatic resume. Only Play starts a new timeline.
+    await page.goto(url + "?timing=exact");
+    await ready(page);
+    assert.match(await text(page, "state-status"), /timing changed/);
+    assert.equal(await text(page, "clock-status"), "");
+    assert.deepEqual((await battery()).slice(0, 2), [0x20, 0x40]);
+    await setTime(Date.UTC(2041, 0, 1));
+    await playUntil(page, BIOS_TRACE + 21 * 4);
+    assert.deepEqual(await guestWords(page, BIOS_TRACE + 6 * 4, 2), [0x20, 0x41]);
+  } finally { await context.close(); }
+}
+
 async function pausedClockReload(browser, url) {
   const context = await browser.newContext();
   try {
@@ -622,6 +756,15 @@ async function compactSaveWarning(browser, url) {
     assert(await recovery.evaluate(unobstructed), "The entire recovery button is reachable below the media actions");
     await recovery.tap();
     await page.waitForFunction(() => document.activeElement.id === "backup-controls");
+    await page.evaluate(() => {
+      Storage.prototype.setItem = () => { throw new DOMException("Denied", "SecurityError"); };
+    });
+    await page.locator("#sync-startup").click();
+    assert.match(await text(page, "clock-preference"), /Allow site storage/);
+    await page.locator("#sync-now").click();
+    await standby(page);
+    assert.match(await text(page, "clock-status"), /Clock unchanged.*Reload/);
+    assert.equal((await clockSettings(page))[2], 0);
   } finally { await context.close(); }
 }
 
@@ -878,6 +1021,8 @@ async function production(browser, url) {
     assert.equal(await page.getByRole("group", { name: "Internal memory · 32 KiB" }).count(), 1);
     assert.equal(await page.getByRole("group", { name: "Backup cartridge · 512 KiB" }).count(), 1);
     await status(page, "Local storage is available.");
+    // Keep the guest calendar for the cartridge and recovery checks below.
+    await page.locator("#sync-startup").uncheck();
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth), 360);
     await settings(page).click();
 
@@ -896,6 +1041,7 @@ async function production(browser, url) {
     await page.locator("#play").click();
     await waitForDone(page, TRACE + (expected.length - 1) * 4);
     await status(page, "Changes are unsaved.");
+    assert.equal((await clockSettings(page))[2], 0, "OFF left the fresh HLE clock unset");
     assert.match(await text(page, "player-status"), /^Running/);
     await openRecovery(page, /Changes are unsaved/);
     await worker.evaluate(() => self.removeQuotaFailure());
@@ -923,7 +1069,7 @@ async function production(browser, url) {
       });
       db.close();
       return [dbs.map(db => db.name), values, [...Object.keys(localStorage)].sort()];
-    }), [["saturn-rust-bios", "saturn-rust-console", "saturn-rust-discs"], [["cartridge", "head", "internal", "smpc"], [524288, 0, 32768, 16]], ["saturn-rust-cartridge"]]);
+    }), [["saturn-rust-bios", "saturn-rust-console", "saturn-rust-discs"], [["cartridge", "head", "internal", "smpc"], [524288, 0, 32768, 16]], ["saturn-rust-cartridge", "saturn-rust-player"]]);
 
     await page.locator("#play").click();
     await standby(page);
@@ -1032,6 +1178,11 @@ async function production(browser, url) {
     const cleared = [original[0], checksum(Buffer.alloc(524288))];
     assert.deepEqual(await digests(page), cleared);
     const newerSettings = await clockSettings(page);
+    const previous = await clockSettings(other);
+    await other.locator("#sync-now").click();
+    await standby(other);
+    assert.match(await text(other, "clock-status"), /Local saves changed/);
+    assert.deepEqual(await clockSettings(other), previous);
     const picker = other.locator("#cartridge-backup-import");
     await picker.setInputFiles(filename("bad-size.bin", Buffer.alloc(524287)));
     await other.waitForFunction(() => document.getElementById("cartridge-backup-status").textContent.includes("received 524287"));
@@ -1116,6 +1267,7 @@ async function production(browser, url) {
 
     // A firmware reset-vector guest also writes saves and SMPC battery fields.
     await settings(page).click();
+    await page.locator("#sync-startup").uncheck();
     await selector.selectOption("1");
     await standby(page);
     await settings(page).click();
@@ -1345,6 +1497,7 @@ async function storageFailures(browser, url) {
 }
 
 export async function consoleSaves(browser, url) {
+  await localClock(browser, url);
   await compactSaveWarning(browser, url);
   await cartridgeAfterSoundFailure(browser, url);
   await clockCheckpointAfterRollback(browser, url);

@@ -108,6 +108,10 @@ export async function biosLibrary(browser, url) {
     await ready();
     await control("disc").setInputFiles(disc);
     await ready();
+    // Keep the deliberately injected calendar through all subsequent cold boots.
+    await page.locator("#settings > summary").click();
+    await control("sync-startup").uncheck();
+    await page.locator("#settings > summary").click();
     const consoleData = await page.evaluate(async () => {
       const { emulator } = await import("./app.js");
       const battery = Uint8Array.of(0x20, 0x24, 0x11, 1, 0, 0, 0x10, 1, 0x12, 0x34, 0x56, 0x78, 0, 0, 0, 0);
