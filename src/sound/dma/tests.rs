@@ -22,6 +22,42 @@ fn setup(address: u32, register: u16, control: u16) -> Sound {
     s
 }
 #[test]
+fn restore_rejects_invalid_accepted_dma_words_and_progress() {
+    let pending = |bus: &mut crate::bus::Bus| {
+        bus.sound = setup(0x1000, 0x10, 0x1008);
+        until(&mut bus.sound, 1, 1);
+        assert_eq!(bus.sound.scsp.dma_word.as_ref().unwrap().register, 0x10);
+    };
+    crate::state::assert_rejected_progress(pending, |bus| {
+        bus.sound.scsp.dma_word.as_mut().unwrap().register = 0x11;
+    });
+    crate::state::assert_rejected_progress(pending, |bus| bus.sound.scsp.dma_remaining = 0);
+
+    let mut sound = setup(0x1000, 0x10, 0x1008);
+    sound.advance_fast(5, None).unwrap();
+    assert!(sound.state_valid());
+    let reject = |corrupt: fn(&mut Scsp)| {
+        let mut scsp = sound.scsp.clone();
+        corrupt(&mut scsp);
+        assert!(!scsp.dma_state_valid());
+    };
+    reject(|s| s.dma_word.as_mut().unwrap().register = 0x414);
+    reject(|s| s.dma_word.as_mut().unwrap().register = 0x1000);
+    reject(|s| s.dma_word.as_mut().unwrap().address = 1);
+    reject(|s| s.dma_word.as_mut().unwrap().address = 0x10_0000);
+    reject(|s| s.dma_remaining = 3);
+    reject(|s| s.dma_remaining = 0x1000);
+    reject(|s| s.common[11] &= !0x1000);
+
+    // A gated fill can cross unmapped register space without reading it.
+    let mut fill = setup(0x1000, 0xFFE, 0x7002);
+    until(&mut fill, 1, 1);
+    assert!(fill.state_valid());
+    until(&mut fill, 2, 1);
+    assert_eq!(fill.scsp.dma_remaining, 0);
+}
+
+#[test]
 fn dma_words_and_completion_interrupts_publish_at_memory_cycle_boundaries() {
     for chunk in [1, 3, 17, 10000] {
         let mut s = setup(0x1000, 0x10, 0x1008);
@@ -69,6 +105,7 @@ fn dma_retains_accepted_word_direction_address_gate_and_geometry_until_completio
             s.scsp.write16(0x416, 4).unwrap(); // DEXE=0 preserves busy
             s.scsp.write16(0x400, 15).unwrap(); // switch to 1-Mbit geometry
             s.scsp.write16(0x700, 0x3450).unwrap();
+            assert!(s.state_valid());
             until(&mut s, 2, chunk);
             assert_eq!(&s.ram[0x7FFFE..], &if gate { [0, 0] } else { [0x34, 0x50] });
             assert_eq!(s.scsp.dma_remaining, 2);

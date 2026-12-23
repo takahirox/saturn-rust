@@ -119,18 +119,7 @@ impl Battery {
         let hour = Self::binary(bytes[4])?;
         let minute = Self::binary(bytes[5])?;
         let second = Self::binary(bytes[6])?;
-        if month == 0
-            || month > 12
-            || weekday > 6
-            || day == 0
-            || day > Self::days(year, month)
-            || hour > 23
-            || minute > 59
-            || second > 59
-        {
-            return None;
-        }
-        Some(Self {
+        let battery = Self {
             year,
             month,
             weekday,
@@ -140,7 +129,18 @@ impl Battery {
             second,
             set: true,
             ..Self::default()
-        })
+        };
+        battery.calendar_valid().then_some(battery)
+    }
+
+    fn calendar_valid(&self) -> bool {
+        self.year < 10000
+            && (1..=12).contains(&self.month)
+            && self.weekday <= 6
+            && (1..=Self::days(self.year, self.month)).contains(&self.day)
+            && self.hour <= 23
+            && self.minute <= 59
+            && self.second <= 59
     }
 
     fn snapshot(&self) -> [u8; BATTERY_SNAPSHOT_SIZE] {
@@ -315,9 +315,8 @@ impl Smpc {
                 .deferred_control
                 .is_none_or(|command| Self::control_clocks(command).is_some())
             && self.battery.phase < REFERENCE_HZ
-            && self.battery.year < 10000
+            && self.battery.calendar_valid()
             && self.quiet_interval.is_none_or(|i| i.elapsed < i.deadline)
-            && Battery::from_snapshot(&self.battery.snapshot(), 0).is_ok()
     }
 
     // ST-169 §2.3: 30 µs at the fixed NTSC 320 reference clock, rounded up.

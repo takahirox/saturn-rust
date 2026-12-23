@@ -420,7 +420,7 @@ function checkpoint(intent = playing) {
   return checkpointWrite;
 }
 
-async function forgetSession({ keepTarget = false, explicitReset = false } = {}) {
+async function forgetSession({ keepTarget = false, action } = {}) {
   if (restoringSession) return;
   clearTimeout(checkpointTimer);
   checkpointIntent = null;
@@ -432,10 +432,10 @@ async function forgetSession({ keepTarget = false, explicitReset = false } = {})
     return true;
   }
   const cancel = error => {
-    stateStatus("Reset cancelled. Retry when local storage is available. " + error.message);
+    stateStatus(action + " cancelled. Retry when local storage is available. " + error.message);
     return false;
   };
-  if (explicitReset && sessionReadPending && !checkpointGeneration) {
+  if (action && sessionReadPending && !checkpointGeneration) {
     try { await readSession(); }
     catch (error) { return cancel(error); }
   }
@@ -459,7 +459,7 @@ async function forgetSession({ keepTarget = false, explicitReset = false } = {})
   } catch (error) {
     if (discarded && !marked) {
       // Keep the generation pinned so a retry can retire the same record.
-      if (explicitReset) return cancel(error);
+      if (action) return cancel(error);
       stateError(error);
       return false;
     }
@@ -1005,7 +1005,7 @@ async function resetFromControl(restart) {
   resetPending = true;
   try {
     await act(async () => {
-      if (!await forgetSession({ explicitReset: true }) || previous !== bootGeneration) return;
+      if (!await forgetSession({ action: "Reset" }) || previous !== bootGeneration) return;
       if (deferredDisc && !loadingDisc && !loadingBios && !selectionError()) {
         cancelBackupReadForBoot();
         await selectDisc({ entry: deferredDisc, sessionForgotten: true });
@@ -1329,14 +1329,25 @@ async function changeLiveDisc(operation, failure) {
   }
   liveDiscError = "";
   const previousDisc = discId;
-  try { await operation(); await forgetSession({ keepTarget: previousDisc === discId }); }
-  catch (error) {
+  let retired = false;
+  try {
+    // Retire the old drive state before the Worker can change it. A storage
+    // failure must not mark a retained disc as unreadable.
+    retired = await forgetSession({ keepTarget: true, action: "Disc change" });
+    if (!retired) {
+      liveDiscError = "Disc unchanged. Retry when local storage is available.";
+      return;
+    }
+    await operation();
+    if (previousDisc !== discId) stateTarget = "";
+  } catch (error) {
     liveDiscError = failure ? failure(error.message) :
       `Could not change the disc: ${error.message}. Try again with a complete local image.`;
   } finally {
     changingLiveDisc = false;
     render();
-    if (!liveDiscError) void checkpoint();
+    // A rejected image leaves the original disc mounted. Save that state too.
+    if (retired) void checkpoint();
   }
 }
 

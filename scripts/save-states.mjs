@@ -71,6 +71,29 @@ async function storedProgress(page) {
   });
 }
 
+export async function denySessionDiscard(page) {
+  await page.evaluate(() => {
+    const set = Storage.prototype.setItem;
+    Storage.prototype.setItem = function (key, value) {
+      if (key === "saturn-rust-discarded-session") {
+        Storage.prototype.setItem = set;
+        throw new DOMException("Marker denied", "SecurityError");
+      }
+      return set.call(this, key, value);
+    };
+  });
+  await page.workers().find(w => w.url().endsWith("/playback-worker.js")).evaluate(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (value, key) {
+      if (this.name === "states" && key === "session" && !value.blob) {
+        IDBObjectStore.prototype.put = put;
+        throw new Error("Tombstone denied");
+      }
+      return put.call(this, value, key);
+    };
+  });
+}
+
 export async function saveStates(browser, base) {
   const context = await browser.newContext({ serviceWorkers: "allow" });
   const page = await context.newPage();
@@ -382,26 +405,7 @@ export async function saveStates(browser, base) {
     await saved();
     const beforeReset = await clocks();
     const durable = await storedProgress(page);
-    await page.evaluate(() => {
-      const set = Storage.prototype.setItem;
-      Storage.prototype.setItem = function (key, value) {
-        if (key === "saturn-rust-discarded-session") {
-          Storage.prototype.setItem = set;
-          throw new DOMException("Marker denied", "SecurityError");
-        }
-        return set.call(this, key, value);
-      };
-    });
-    await page.workers().find(w => w.url().endsWith("/playback-worker.js")).evaluate(() => {
-      const put = IDBObjectStore.prototype.put;
-      IDBObjectStore.prototype.put = function (value, key) {
-        if (this.name === "states" && key === "session" && !value.blob) {
-          IDBObjectStore.prototype.put = put;
-          throw new Error("Tombstone denied");
-        }
-        return put.call(this, value, key);
-      };
-    });
+    await denySessionDiscard(page);
     await click("restart");
     assert.match(await page.locator("#state-status").textContent(), /Reset cancelled.*Retry.*Tombstone denied/);
     assert.equal(await clocks(), beforeReset);
