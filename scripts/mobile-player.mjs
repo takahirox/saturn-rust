@@ -321,9 +321,27 @@ export async function mobilePlayer(browser, url) {
     await settleLayout();
     assert(await picture.evaluate(node => node.getBoundingClientRect().bottom <= 0),
       "Resizing after scrolling down to media leaves the player offscreen");
+    // Let the user select the validation error before session retirement triggers reset.
+    await page.evaluate(async () => {
+      const { emulator } = await import("./app.js");
+      const saveState = emulator.saveState;
+      emulator.saveState = async function (action, ...args) {
+        if (action === "forget") {
+          emulator.saveState = saveState;
+          await new Promise(resolve => { window.releaseForget = resolve; });
+        }
+        return saveState.call(this, action, ...args);
+      };
+    });
     await page.locator("#bios").setInputFiles({ name: "bad.bin", mimeType: "application/octet-stream", buffer: Buffer.alloc(1) });
+    await page.waitForFunction(() => Boolean(window.releaseForget));
     await page.locator("#error").waitFor();
-    assert.match(await selectText("#error"), /raw/);
+    const selectedError = await selectText("#error");
+    assert.match(selectedError, /raw/);
+    await page.evaluate(() => window.releaseForget());
+    await page.waitForFunction(() => document.getElementById("player-status").textContent === "Stopped");
+    assert.equal(await page.evaluate(() => getSelection().toString()), selectedError,
+      "Reset preserves the selected BIOS error text");
     await more.click();
     await page.locator("#open-help").press("Enter");
     const selectedHelp = await selectText("#help p");

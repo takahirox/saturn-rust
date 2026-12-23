@@ -1040,13 +1040,13 @@ playerLayout.observe(shell);
 
 async function act(operation, { current = () => true, clearError = true } = {}) {
   pendingActions++;
-  if (current() && clearError) $("error").textContent = selectionError();
+  if (current() && clearError) setText("error", selectionError());
   render();
   try { await operation(); }
   catch (error) {
     if (current()) {
       await pause().catch(() => {});
-      if (current()) $("error").textContent = selectionError() || String(error);
+      if (current()) setText("error", selectionError() || String(error));
     }
   } finally { pendingActions--; render(); }
 }
