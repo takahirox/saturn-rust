@@ -49,6 +49,30 @@ pub enum Processor {
 }
 
 /// A CPU-local view of shared external memory and independent on-chip devices.
+/// Lean playback: the master's stores and device accesses between two
+/// issues of a CD block query, recorded to tell whether the iteration left
+/// everything it can read as it found it (see `fast::wait`).
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+pub(crate) struct WaitLog {
+    /// The Work RAM longword each store changed, with its contents before
+    /// the store. Bit 31 selects High Work RAM.
+    cells: Vec<(u32, u32)>,
+    /// Functional writes recorded: stores and device writes.
+    writes: u64,
+    /// CD block accesses that count as host accesses there.
+    host: Cell<u32>,
+    /// The widest stores lean playback otherwise makes directly.
+    direct: [u8; 2],
+    /// A store or access the record cannot account for.
+    foreign: Cell<bool>,
+    /// The master read its free-running timer status.
+    timer: Cell<bool>,
+}
+impl WaitLog {
+    /// Longest recorded iteration, in stores.
+    const CELLS: usize = 4096;
+}
+
 pub struct CpuBus<'a> {
     bus: &'a mut Bus,
     processor: Processor,
@@ -592,6 +616,9 @@ pub struct Bus {
     /// Lean playback: the widest store each CPU makes straight to the low
     /// and high Work RAM arrays (see `CpuBus::lean_enter`).
     lean_stores: [[u8; 2]; 2],
+    /// Lean playback: what the master does while one iteration of a wait
+    /// for the CD block is checked (see `WaitLog`).
+    wait_log: Option<Box<WaitLog>>,
     /// Lean playback: see `Memory::lean_penalty`.
     lean_penalty: [u32; 2],
     /// Lean playback: see `CpuBus::lean_refill`. The last fetched line, the
@@ -851,6 +878,7 @@ impl Default for Bus {
             fast_vector: None,
             fast_writes: Cell::new(0),
             lean_stores: [[0; 2]; 2],
+            wait_log: None,
             lean_penalty: [0; 2],
             lean_line: [u32::MAX; 2],
             lean_purges: [0; 2],
@@ -1166,6 +1194,90 @@ impl Bus {
     }
     pub(crate) fn fast_writes(&self) -> u64 {
         self.fast_writes.get()
+    }
+    /// Lean playback: record the master's stores and device accesses from
+    /// its next run on.
+    pub(crate) fn begin_wait_log(&mut self) {
+        let log = self.wait_log.get_or_insert_default();
+        log.cells.clear();
+        log.writes = 0;
+        log.host.set(0);
+        log.foreign.set(false);
+        log.timer.set(false);
+    }
+    pub(crate) fn end_wait_log(&mut self) {
+        self.wait_log = None;
+    }
+    /// A restored record names only longwords of Work RAM, and exists
+    /// exactly while an iteration is being recorded.
+    pub(crate) fn wait_log_valid(&self, recording: bool) -> bool {
+        self.wait_log.as_ref().map_or(!recording, |log| {
+            recording
+                && log.cells.len() <= WaitLog::CELLS
+                && log
+                    .cells
+                    .iter()
+                    .all(|&(cell, _)| (cell & 0x7FFF_FFFF) as usize <= WRAM_SIZE - 4)
+        })
+    }
+    /// Tests: a record of a store to `cell`.
+    #[cfg(test)]
+    pub(crate) fn wait_log_for_test(&mut self, cell: u32) {
+        self.wait_log.get_or_insert_default().cells.push((cell, 0));
+    }
+    /// Whether everything written since `begin_wait_log`, `writes` stores
+    /// by any writer, was a recorded store, the device accesses were ones
+    /// a wait for the CD block may make (`host` of them changing the
+    /// block's host state), and Work RAM holds again what it held then.
+    pub(crate) fn wait_log_unchanged(&mut self, writes: u64, host: u32) -> bool {
+        let Some(log) = self.wait_log.as_mut() else {
+            return false;
+        };
+        if log.foreign.get() || log.writes != writes || log.host.get() != host {
+            return false;
+        }
+        // The first record of a longword holds its original contents.
+        log.cells.sort_by_key(|&(cell, _)| cell);
+        let mut last = None;
+        log.cells.iter().all(|&(cell, before)| {
+            if last.replace(cell) == Some(cell) {
+                return true;
+            }
+            let ram = if cell >> 31 != 0 {
+                &self.high
+            } else {
+                &self.low
+            };
+            let offset = (cell & 0x7FFF_FFFF) as usize;
+            ram[offset..offset + 4] == before.to_be_bytes()
+        })
+    }
+    /// Main clocks in which the CD block's next periodic report cannot
+    /// yet fall. The block runs on the reference clock, which the main
+    /// clock leads or trails with the TV standard and the dot clock.
+    pub(crate) fn wait_clocks_to_report(&mut self) -> u64 {
+        let reference = self.cd.clocks_to_report().min(u64::from(u32::MAX)) as u32;
+        u64::from(self.system_clock.main_span_limit(reference))
+    }
+    /// The master's free-running timer status, as it would read it.
+    pub(crate) fn wait_timer_status(&self) -> u8 {
+        self.onchip[0].ftcsr()
+    }
+    /// Neither CPU's DMA controller can move data: a transfer writes
+    /// memory without the count of writes a held wait watches.
+    pub(crate) fn wait_dma_quiet(&self) -> bool {
+        self.onchip
+            .iter()
+            .all(|chip| !chip.dma.active() && !chip.dma.in_progress())
+    }
+    /// The recorded iteration read that status.
+    pub(crate) fn wait_log_read_timer(&self) -> bool {
+        self.wait_log.as_ref().is_some_and(|log| log.timer.get())
+    }
+    /// The recorded iteration made an access the record cannot account for.
+    #[cfg(test)]
+    pub(crate) fn wait_log_foreign(&self) -> bool {
+        self.wait_log.as_ref().is_none_or(|log| log.foreign.get())
     }
     #[cfg(test)]
     pub(crate) fn cache_control(&self, processor: Processor) -> u8 {
@@ -2946,12 +3058,121 @@ impl CpuBus<'_> {
     #[cold]
     #[inline(never)]
     fn lean_write_bus(&mut self, address: u32, width: u32, value: u32) {
+        if self.bus.wait_log.is_some() && self.wait_store(address, width, value) {
+            return;
+        }
         match width {
             1 => self.write(address, [value as u8]),
             2 => self.write(address, (value as u16).to_be_bytes()),
             _ => self.write(address, value.to_be_bytes()),
         }
         .expect("RAM writes cannot fail");
+    }
+    /// Record the Work RAM longword that a store of the master is about to
+    /// change. Returns whether the address is Work RAM, and which.
+    fn wait_cell(&mut self, address: u32) -> Option<bool> {
+        let high = address & HIGH_MASK == HIGH_WRAM;
+        if !high && address & LOW_MASK != LOW_WRAM {
+            return None;
+        }
+        let log = self.bus.wait_log.as_mut().expect("checked by the caller");
+        log.writes += 1;
+        if log.cells.len() == WaitLog::CELLS {
+            log.foreign.set(true);
+            return Some(high);
+        }
+        let ram = if high { &self.bus.high } else { &self.bus.low };
+        let cell = (address & (WRAM_SIZE as u32 - 1)) as usize & !3;
+        let before = u32::from_be_bytes(ram[cell..cell + 4].try_into().expect("a longword"));
+        log.cells
+            .push((u32::from(high) << 31 | cell as u32, before));
+        Some(high)
+    }
+    /// A lean store of the master while its wait is recorded: record it,
+    /// and make it if lean playback would have made it directly.
+    fn wait_store(&mut self, address: u32, width: u32, value: u32) -> bool {
+        if self.processor != Processor::Master {
+            return false;
+        }
+        let Some(high) = self.wait_cell(address) else {
+            let log = self.bus.wait_log.as_mut().expect("checked by the caller");
+            log.writes += 1;
+            log.foreign.set(true);
+            return false;
+        };
+        let log = self.bus.wait_log.as_ref().expect("checked by the caller");
+        if u32::from(log.direct[usize::from(high)]) < width {
+            return false;
+        }
+        let offset = (address & (WRAM_SIZE as u32 - 1)) as usize;
+        let ram = if high {
+            &mut self.bus.high
+        } else {
+            &mut self.bus.low
+        };
+        match width {
+            1 => ram[offset] = value as u8,
+            2 => ram[offset..offset + 2].copy_from_slice(&(value as u16).to_be_bytes()),
+            _ => ram[offset..offset + 4].copy_from_slice(&value.to_be_bytes()),
+        }
+        true
+    }
+    /// An ordinary write of the master while its wait is recorded: a Work
+    /// RAM store, or a device write.
+    #[cold]
+    #[inline(never)]
+    fn wait_write(&mut self, address: u32, width: u32) {
+        if self.processor != Processor::Master {
+            return;
+        }
+        if self.wait_cell(address).is_none() {
+            let log = self.bus.wait_log.as_mut().expect("checked by the caller");
+            log.writes += 1;
+            self.wait_device(address, width, true);
+        }
+    }
+    /// An ordinary read of the master while its wait is recorded. Work RAM
+    /// and the BIOS need no account.
+    #[cold]
+    #[inline(never)]
+    fn wait_read(&self, address: u32, width: u32) {
+        let memory = address & HIGH_MASK == HIGH_WRAM
+            || address & LOW_MASK == LOW_WRAM
+            || (address < 0x4000_0000 && Bus::physical(address) < BIOS_SIZE as u32);
+        if self.processor == Processor::Master && !memory {
+            self.wait_device(address, width, false);
+        }
+    }
+    /// A wait for the CD block reads its interrupt factors and the
+    /// responses to its own commands, acknowledges factors, issues queries
+    /// that change nothing in the block, and reads the timer status.
+    fn wait_device(&self, address: u32, width: u32, write: bool) {
+        let register = Bus::physical(address).wrapping_sub(crate::cd::REGISTERS);
+        let allowed = if address >= 0x4000_0000 {
+            address == crate::onchip::FRT + 1 && width == 1 && !write
+        } else {
+            width == 2
+                && match register {
+                    8 => true,
+                    12 => !write,
+                    // A response is the block's answer to a command until
+                    // CR4 is read; after that a periodic report can
+                    // replace it at any time.
+                    0x18 | 0x1C | 0x20 => write || self.bus.cd.holds_response(),
+                    0x24 if write => self.bus.cd.requests_query(),
+                    0x24 => self.bus.cd.holds_response(),
+                    _ => false,
+                }
+        };
+        let log = self.bus.wait_log.as_ref().expect("checked by the caller");
+        if !allowed {
+            log.foreign.set(true);
+        } else if address >= 0x4000_0000 {
+            log.timer.set(true);
+        } else if write || register == 0x24 {
+            // As `CdBlock` counts them: every write, and the read of CR4.
+            log.host.set(log.host.get().wrapping_add(1));
+        }
     }
     /// The Work RAM behind a cacheable or cache-through address.
     #[inline(always)]
@@ -3761,11 +3982,19 @@ impl Memory for CpuBus<'_> {
     fn lean_enter(&mut self) {
         // Only an on-chip access, which ends a lean run, changes either.
         let i = self.processor as usize;
-        self.bus.lean_stores[i] = if self.bus.onchip[1 - i].monitors_external_bus() {
+        let stores = if self.bus.onchip[1 - i].monitors_external_bus() {
             [0; 2]
         } else {
             [LOW_WRAM, HIGH_WRAM]
                 .map(|area| self.bus.onchip[i].external_bus_width(area).min(4) as u8)
+        };
+        // A recorded iteration's stores take the path that records them.
+        self.bus.lean_stores[i] = match self.bus.wait_log.as_mut() {
+            Some(log) if i == 0 => {
+                log.direct = stores;
+                [0; 2]
+            }
+            _ => stores,
         };
         // A cycle-steal DMAC block takes the bus between the CPU's accesses.
         // The CPU must not outrun it: guest code reads a block it has just
@@ -3835,6 +4064,9 @@ impl Memory for CpuBus<'_> {
         self.bus.onchip[self.processor as usize].acknowledge_break();
     }
     fn read8(&self, address: u32) -> Result<u8, BusError> {
+        if self.bus.wait_log.is_some() {
+            self.wait_read(address, 1);
+        }
         if address == CCR && self.cached {
             return Ok(self.bus.cache[self.processor as usize].borrow().control());
         }
@@ -3857,6 +4089,9 @@ impl Memory for CpuBus<'_> {
         Ok(value)
     }
     fn read16(&self, address: u32) -> Result<u16, BusError> {
+        if self.bus.wait_log.is_some() {
+            self.wait_read(address, 2);
+        }
         if address == CCR && self.cached {
             let control = self.bus.cache[self.processor as usize].borrow().control();
             return Ok(ccr_word(control));
@@ -3888,6 +4123,9 @@ impl Memory for CpuBus<'_> {
         Ok(value)
     }
     fn read32(&self, address: u32) -> Result<u32, BusError> {
+        if self.bus.wait_log.is_some() {
+            self.wait_read(address, 4);
+        }
         if address >= 0xFFFF_FE00 {
             if !self.cached && address >= 0xFFFF_FF40 {
                 return Err(BusError::UnsupportedDevice { address, width: 4 });
@@ -3914,6 +4152,9 @@ impl Memory for CpuBus<'_> {
     }
     fn write8(&mut self, address: u32, value: u8) -> Result<(), BusError> {
         self.note_write();
+        if self.bus.wait_log.is_some() {
+            self.wait_write(address, 1);
+        }
         if address == CCR && self.cached {
             self.bus.cache[self.processor as usize]
                 .get_mut()
@@ -3940,6 +4181,9 @@ impl Memory for CpuBus<'_> {
     }
     fn write16(&mut self, address: u32, value: u16) -> Result<(), BusError> {
         self.note_write();
+        if self.bus.wait_log.is_some() {
+            self.wait_write(address, 2);
+        }
         if (0xFFFF8000..0xFFFFC000).contains(&address) {
             let i = self.processor as usize;
             let states = self.bus.onchip[i].sdram_mode_states(address)?;
@@ -3979,6 +4223,9 @@ impl Memory for CpuBus<'_> {
     }
     fn write32(&mut self, address: u32, value: u32) -> Result<(), BusError> {
         self.note_write();
+        if self.bus.wait_log.is_some() {
+            self.wait_write(address, 4);
+        }
         if address >= 0xFFFF_FE00 {
             if !self.cached && address >= 0xFFFF_FF40 {
                 return Err(BusError::UnsupportedDevice { address, width: 4 });

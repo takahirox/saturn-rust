@@ -9135,3 +9135,242 @@ operands the change also moves; there the existing tier tests are the
 evidence, and the independent review ran an original BIOS-resident
 program through both tiers in eight configurations and found the same
 CPU state, tier time, counters and Work RAM as with main's sources.
+
+## Held CD waits in lean playback (#370)
+
+After #354 and #361 the master SH-2 still retires 210,000 to 225,000
+instructions in each of the 20 to 25 fields in which Machi waits for the
+drive, against 50,000 to 65,000 in a story field. A trace of the CD
+block's commands showed what they are: the game's driver asks the block
+the same three questions about 45 times a field, Get Sector Number (0x51)
+and Get CD Status (0x00) twice. One round is about 2,720 instructions and
+9,200 clocks. It stores to Work RAM 370 times and writes the block's
+registers 15 times, and at the start of every round every register and
+all of Work RAM are as they were at the start of the one before. Between
+two sectors, which arrive about 190,000 clocks apart, the rounds can do
+nothing but repeat.
+
+Lean playback now holds the master through such rounds
+(`src/fast/wait.rs`).
+
+- **Recognising.** Each time a command is issued to the CD block, the
+  master's registers are noted. When they equal those at one of the last
+  16 issues, no more than 2^16 clocks ago, and no SCU DMA channel
+  waits for a start factor or has a transfer requested or running, the
+  SCU's DSP does not run and no on-chip DMA is enabled (a
+  transfer could write Work RAM and end before the iteration is
+  verified), the iteration from here is executed under a record: every
+  Work RAM store of the master is logged with the longword it replaced,
+  every write is counted, and every access outside Work RAM and the BIOS
+  is checked against what a wait may touch. That is the CD block's
+  interrupt factors and their mask, a write of CR1 to CR3, a write of CR4
+  that issues a query, a read of CR1 to CR4 while they hold the response
+  to a command, and a read of the master's free-running timer status.
+  Anything else marks the record as foreign, and so does a read of CR1 to
+  CR4 once a report of the block's own has replaced the response.
+- **Verifying.** At the next issue with the same registers and VBR, the
+  iteration counts as repeating if no exception was taken, the record is
+  not foreign, every counted write of the machine is in the record, the
+  CD block was accessed by nobody else, every logged longword holds what
+  it held at the start, and the block's interrupt factors other than
+  command completion, its count of events and, if the loop read it, the
+  timer status are unchanged. The command at the issue must be one of the
+  two queries that change nothing in the block (the set of
+  `sound_neutral_query`).
+- **Holding.** The master's time then moves to each slice's end without
+  executing. Devices, the slave CPU and the 68000 run on. The hold ends
+  at the first slice in which an interrupt at any level, NMI, a reset or
+  a bus hold awaits the master, an SCU DMA channel waits for a start
+  factor or has a transfer requested or running, the SCU's DSP runs, an
+  on-chip DMA is
+  enabled, a CPU wrote memory or a device, the CD block was accessed,
+  its event count or interrupt factors changed, or the timer status
+  changed for a loop that reads it. The block counts as an event
+  everything a query's answer can show: a sector read or buffered, a
+  sector of CD audio played, a seek, scan, pause or standby transition,
+  the cover, the medium, a recognition or authentication ending, and any
+  interrupt factor newly set. A wait that verifies while one of these
+  conditions stands is not recorded again at every issue; it backs off
+  as a wait that did not repeat does.
+- **Ending before a report.** One thing the block shows is transient.
+  Its periodic report replaces a released response only if it falls
+  between that release and the next response, and a master held at the
+  issue would meet every report there and never read one. A hold
+  therefore ends one iteration and a pseudo-random part of another
+  before the next report is due, and the loop executes through the
+  report at a phase execution could have had. The part is derived from
+  the guest's clock, so a run replays. The block counts the reference
+  clock; the time to its report is converted to the main clock, which
+  leads it under the 352-dot clock and trails it in PAL, rounding
+  early. A hold also ends after 2^18
+  clocks, about half a field, whatever else happens.
+- **Releasing.** The held master stands at the issue of its query. If
+  the query has completed meanwhile and no other host touched the block,
+  it is issued again, so the loop reads an answer with the command's
+  ordinary latency from now, as its next iteration would. The next
+  iteration is executed and recorded at once, and the wait is held again
+  if it repeats.
+
+Leaving lean playback and the hand-over to generated code release a
+hold first. A machine reset drops it without re-issuing the query.
+
+### What it changes
+
+A held wait is not a replay of the skipped iterations. An executed round
+is not a whole number of slices, so the released master is at another
+phase of its round than execution would have it, by up to one round, and
+what the loop does on seeing a change happens up to about 9,000 clocks
+(0.3 ms of guest time) earlier or later. The answers it reads are those
+the CD block gives at that moment; no answer is invented. Sound and the
+other CPU are not held and see the master's writes only when it executes
+them.
+
+A loop that leaves only when it reads a periodic report differs by
+more. Whether a report falls in the short interval in which such a loop
+can read one depends on the phase of its round, so the held and the
+executed loop catch different reports, whole report periods apart: in
+the tests' loops, up to a dozen fields earlier or later, in either
+direction.
+Neither misses reports the other sees.
+
+### Measurements
+
+Machi story route, lean tier. In the three CD wait windows (fields 8,283
+to 8,306, 8,388 to 8,411 and 8,496 to 8,518) the master retires 112,000
+to 136,000 instructions a field in place of 221,000: about half of each
+wait is held. An interrupt, the block's periodic report or a sector
+ends a hold, and each costs the iterations that react to it and the one
+that verifies the wait again. (Before the independent review's findings
+were corrected, with reports and armed SCU transfers not yet accounted
+for, the figure was 102,000 to 122,000.)
+
+Board time in those windows. The machine was under other load for all of
+these, so each pair ran at the same time and only the ratios are meant:
+
+| Build | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| Native, minimum of three runs | 2.42, 2.35, 2.40 ms | 1.86, 2.01, 1.86 ms | −23%, −14%, −23% |
+| Wasm (Node), remote Sound owner, minimum of three runs | 2.82, 2.80, 2.77 ms | 2.20, 2.39, 2.19 ms | −22%, −15%, −21% |
+| Chrome at seven times CPU throttling, median field, one run each | 19.5, 19.6, 19.6 ms | 14.7, 15.5, 16.0 ms | −25%, −21%, −18% |
+
+A second Chrome run after the change gave 15.9, 15.5 and 16.2 ms: the
+wait fields are within the 16.7 ms budget at that throttle, which they
+were not before. In the run before the change the audio rate fell to
+between 0.80 and 0.85 at each of the three waits. After it, it stayed at
+0.98 or above at the first and third, and fell to 0.98 and to 0.91 in
+the two runs for the half second after the single 47 to 50 ms picture
+upload field that follows the second wait. Both builds dip to about 0.84 at a
+scene change near field 8,090, which is not a CD wait. No phone
+measurement was taken. The Chrome runs were taken before save states
+(#364) were merged into this change; the native and Wasm rows and the
+route comparison below were repeated after it, against the build with
+save states, with the same instruction counts and digests.
+
+The checks themselves cost nothing measurable: with holds switched off
+for a whole run by a temporary switch, an earlier variant of the build
+ran every window within noise (3%) of the build without the change. The
+fields after a wait can still differ, by the game's own work. In this
+route the 50 story fields after the first wait retire 131 more master
+instructions a field and take 2% to 5% longer natively and in Wasm, and
+with the earlier variant they still did when holds were switched off
+from the end of that wait: the block's periodic report now falls just
+after the field boundary and not just before it, and the game does a
+little more a field in that state. With the page left open, both builds
+reach the same instruction counts and times.
+
+### Compatibility
+
+Five local retail routes, lean tier, remote Sound owner, against the
+previous section's build:
+
+| Route | Fields | Master instructions | Fields with other PCM | Fields with another picture |
+| --- | ---: | ---: | ---: | ---: |
+| Machi | 9,100 | −3.8% | 0 | 37 |
+| Chaos Seed | 6,000 | −0.3% | 0 | 0 |
+| Virtua Fighter 2 | 3,300 | −4.1% | 0 | 0 |
+| Code R | 8,200 | 0 | 0 | 0 |
+| Shining Force III | 9,700 | 0 | 0 | 0 |
+
+Code R and Shining Force III hold nothing and keep every per-field
+digest. Each of Machi's 37 fields shows the picture the baseline shows
+in the field before: an animation starts a field late. That is the phase
+shift described above crossing a field boundary; which fields it touches
+changes with any detail of the rule (other variants moved 11, 85 and 161
+fields, and one of them the start of a piece of music by a field). The
+Wasm build's PCM equals the previous build's in all 9,100 fields.
+
+The tests in `src/fast/wait_tests.rs` run original guest loops held
+beside the same loops executed, with the bound of 2^18 clocks and the
+end before each report switched off except where they are the subject,
+so that only the change under test can release. A held wait gives the
+same response with under 1% of the instructions, also with the block's
+clocks deferred between its events as production builds run it. A loop
+that counts
+after it has left shows when it left: within 0.1 ms of the executed
+loop when the cover opens, when a cleared interrupt factor is raised,
+when the other CPU stores to a longword the loop reads, when CD audio
+reaches a position and when it reaches the end of its range, at six
+phases of the drive. It leaves in the same field when the timer's
+overflow flag sets. A loop that leaves only when it reads a periodic
+report, at three lengths of the interval in which one can be read and
+under the NTSC and the PAL clock, does read one. A wait is not held
+while an SCU transfer waits for V-blank, and the longword it copies is
+seen in the same field. A transfer of the SCU's DSP or of the master's
+DMA controller that was started before the wait and stores to the
+longword the loop polls is seen within 0.1 ms, for 256 lengths of the
+DSP's program and 100 of the transfer. A loop whose registers alternate
+between two states, and which returns Work RAM only every other round,
+is executed. Every V-blank
+interrupt is taken. A loop that counts in Work RAM or in a register,
+touches another device or issues another command is executed in full,
+and an iteration in which the block had an event is not taken as
+repeating. The exact scheduler takes over a held master. `src/cd.rs`
+tests the two counts, the re-issue, and that whatever Get CD Status
+answers changes only with an event, through the end of a play and its
+repeat.
+
+The independent review of the first version found three ways a held
+loop could miss a change, each demonstrated with a guest loop: a
+periodic report (the response registers were readable at any time), the
+position and end of CD audio (they moved without an event), and an SCU
+transfer started by a factor (only a transfer already running was
+checked). The second review found a transfer of the SCU's DSP that ends
+inside the recorded iteration (only verification and the hold looked at
+the DSP), and that the bound on a restored hold compared a time of the
+main clock with the reference clock, which rejected every state saved
+during a hold once a 352-dot mode had been used. The tests above
+include those demonstrations.
+
+A saved state carries the wait (`docs/save-states.md`, board revision
+05): a machine restored from a state taken while a wait is recognised,
+recorded or held continues byte for byte as the saved one, also under
+the 352-dot clock and after a return from it, and a restored record or
+hold this build could not have left is rejected.
+
+Twenty-nine deliberate faults each make a test fail: skipping the Work
+RAM comparison; ignoring a foreign access, the write count or the host
+access count of the record; not comparing the registers at
+verification; not releasing on an interrupt, on a change of the
+devices, on a write by anyone or at the bound; not comparing the timer
+status, comparing it for a loop that does not read it, or not comparing
+the block's event count, while held or at verification; not re-issuing
+the query; leaving relaxed playback without releasing; accepting any
+command; raising no event at a sector of CD audio; beginning a record
+while a transfer is under way; accounting for a read of CR1 to CR3 or
+of CR4 at any time, or not marking the registers at a report of the
+block's; not ending a hold before a report, or ending it at a fixed
+phase before one; not saving the wait or its record; not validating a
+restored record's longwords, its start and length, or a restored hold;
+and bounding a restored hold by the reference clock. Nine are not shown
+to be needed by a test and are kept as conservative or redundant: the
+exception count, the interrupt factors (a factor newly set is also an
+event, one cleared a host access) and the timer status at verification,
+the check there that a query is awaited (the record already refuses the
+issue of any other command), the on-chip DMA guard and the SCU guard at
+verification and while held (a record does not begin during a transfer,
+and whatever starts one later is a counted write), not re-issuing after
+another host used the block, the conversion of the time to a report
+from the reference to the main clock (no loop was found that misses a
+report without it, under either clock), and the back-off of a wait that
+verifies while something awaits the master, which saves work and guards
+nothing.

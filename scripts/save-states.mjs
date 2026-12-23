@@ -20,7 +20,7 @@ function crc32(bytes) {
 function invalidPcmWork(bytes) {
   const copy = Buffer.from(bytes);
   const board = copy.subarray(12, 12 + copy.readUInt32BE(8));
-  assert.equal(board.toString("ascii", 0, 8), "SRMACH04");
+  assert.equal(board.toString("ascii", 0, 8), "SRMACH05");
   const matches = [];
   for (let i = 40; i + 36 < board.length - 4; i++) {
     if (board[i] !== 1 || board[i + 1] >= 32 || board[i + 36] !== 0) continue;

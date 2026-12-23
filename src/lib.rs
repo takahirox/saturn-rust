@@ -929,6 +929,7 @@ impl Machine {
         self.bus.reset_volatile();
         self.bus.set_fast_video(self.fast.enabled);
         self.fast.reset();
+        self.bus.end_wait_log();
     }
 
     /// Restart the retained immutable medium without copying its stored bytes.

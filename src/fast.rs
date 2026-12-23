@@ -157,6 +157,8 @@ pub(crate) struct Fast {
     /// Each CPU's counted polling loop (see `poll`).
     #[serde(skip)]
     poll: [poll::Poll; 2],
+    /// The master's wait for the CD block (see `wait`).
+    wait: wait::Wait,
     /// A loop head whose iteration was found unrepeatable twice in a row,
     /// and the count so far: probing it again would only cost a CPU copy
     /// per slice.
@@ -251,6 +253,12 @@ impl Fast {
     pub(crate) fn between_fields(&self) -> bool {
         self.resume.is_none() && self.held_irq_check == [None, None]
     }
+    /// A restored wait for the CD block is one this build could have left
+    /// at `clocks` of the main clock, and whether it records an iteration
+    /// (see `Bus::wait_log_valid`).
+    pub(crate) fn wait_state_valid(&self, clocks: u64) -> Option<bool> {
+        self.wait.state_valid(clocks).then(|| self.wait.tracking())
+    }
 
     pub(crate) fn reset(&mut self) {
         #[cfg(all(target_arch = "wasm32", feature = "sound-worker"))]
@@ -263,6 +271,7 @@ impl Fast {
         self.idle_skip = [const { None }; 2];
         self.unrepeatable = [None; 2];
         self.poll.iter_mut().for_each(poll::Poll::clear);
+        self.wait = wait::Wait::default();
         self.held_irq_check = [None; 2];
         self.resume = None;
     }
@@ -356,6 +365,7 @@ impl Machine {
                 self.fast.idle_skip = [const { None }; 2];
                 self.fast.unrepeatable = [None; 2];
                 self.fast.poll.iter_mut().for_each(poll::Poll::clear);
+                self.wait_release();
             }
         }
         // A reset rebuilt the caches, or the exact scheduler restored them.
@@ -407,6 +417,7 @@ impl Machine {
     /// The exact scheduler is about to run: finish a part-way relaxed field
     /// as at a field end, and take Sound back from a remote owner.
     pub(crate) fn enter_exact(&mut self) {
+        self.wait_release();
         if self.fast.resume.take().is_some() {
             self.end_fast_run();
         }
@@ -495,6 +506,9 @@ impl Machine {
         let mut first = true;
         while self.fast.time[i] < end {
             if !slave && self.bus.slave_strobed() {
+                return Ok(());
+            }
+            if !slave && self.fast.lean_now && self.wait_hold(end) {
                 return Ok(());
             }
             if self.bus.cpu_reset_active(processor) {
@@ -980,6 +994,9 @@ mod poll_tests;
 mod remote_sound_tests;
 #[cfg(test)]
 mod tier_tests;
+mod wait;
+#[cfg(test)]
+mod wait_tests;
 
 /// Relaxed playback with Sound on a separate owner (`sound::remote`).
 #[cfg(any(test, feature = "sound-worker"))]

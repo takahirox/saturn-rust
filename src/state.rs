@@ -42,7 +42,7 @@ use bincode::Options;
 use sha2::{Digest, Sha256};
 
 const LIMIT: usize = 16 * 1024 * 1024;
-const MACHINE_TAG: &[u8; 8] = b"SRMACH04";
+const MACHINE_TAG: &[u8; 8] = b"SRMACH05";
 const CRC: crc::Crc<u32> = crc::Crc::<u32>::new(&crc::CRC_32_ISO_HDLC);
 const INVALID: &str = "Invalid or incompatible Saturn state";
 
@@ -180,6 +180,10 @@ impl Machine {
         if self.mode.is_none()
             || next.state_config() != self.state_config()
             || !next.fast.between_fields()
+            || next
+                .fast
+                .wait_state_valid(next.bus.main_clocks)
+                .is_none_or(|recording| !next.bus.wait_log_valid(recording))
             || !next.bus.state_memory_valid(next.clocks, next.fast_mode())
             || !next.cached_issue.iter().enumerate().all(|(i, issue)| {
                 issue.as_ref().is_none_or(|issue| {
