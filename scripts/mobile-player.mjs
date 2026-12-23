@@ -124,11 +124,29 @@ export async function mobilePlayer(browser, url) {
     assert.deepEqual(await settings(), defaults);
     assert.match(await status.textContent(), /unavailable/);
     // Opening the picker below the player leaves the page scrolled on short phones.
+    await page.setViewportSize({ width: 844, height: 390 });
+    await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { left: 59, right: 59, bottom: 21 } });
     await page.locator("#disc-choose").tap();
     const [picker] = await Promise.all([page.waitForEvent("filechooser"), page.locator("#disc-open-local").tap()]);
     await picker.setFiles("web/prism-courier.iso");
     await page.locator("#play").tap();
     await page.waitForFunction(() => document.getElementById("empty-state").hidden);
+    assert(await page.evaluate(() => scrollY > 0), "Rotate from scrolled landscape playback");
+    await page.setViewportSize({ width: 390, height: 844 });
+    const settleLayout = () => page.evaluate(() => new Promise(resolve =>
+      requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    // The top inset can arrive after the viewport and side insets have settled.
+    await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: {} });
+    await settleLayout();
+    await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 59, bottom: 34 } });
+    await settleLayout();
+    for (const selector of ["#screen", ".touch-left", ".touch-right", ".player-toolbar"]) {
+      const box = await page.locator(selector).evaluate(node => node.getBoundingClientRect().toJSON());
+      assert(box.width > 0 && box.height > 0 && box.left >= 0 && box.right <= 390 &&
+        box.top >= 59 && box.bottom <= 844 - 34, `Rotated ${selector} stays inside safe bounds: ${JSON.stringify(box)}`);
+    }
+    await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: {} });
+    await page.setViewportSize({ width: 568, height: 320 });
     for (const fallback of [false, true]) {
       assert(await page.evaluate(() => scrollY > 0), "Start fullscreen from scrolled playback");
       await enterFullscreen(fallback);
@@ -175,6 +193,10 @@ export async function mobilePlayer(browser, url) {
     const beforeWheel = await page.evaluate(() => scrollY);
     await page.mouse.wheel(0, 300);
     await page.waitForFunction(before => scrollY > before, beforeWheel);
+    await page.setViewportSize({ width: 600, height: 320 });
+    await settleLayout();
+    assert(await picture.evaluate(node => node.getBoundingClientRect().bottom <= 0),
+      "Resizing after scrolling down to media leaves the player offscreen");
     await page.locator("#bios").setInputFiles({ name: "bad.bin", mimeType: "application/octet-stream", buffer: Buffer.alloc(1) });
     await page.locator("#error").waitFor();
     assert.match(await selectText("#error"), /raw/);
