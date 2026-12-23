@@ -278,12 +278,12 @@ try {
       assert(Math.abs(layout.width / layout.height - 4 / 3) < 0.005);
       assert.deepEqual(layout.native, [320, 224]);
       assert.equal(layout.pixels, "pixelated");
-      const controls = isPlay ? ["view-debug", "play", "more", "fullscreen"] : ["view-play", "step", "run", "reset", "frame", "count"];
+      const controls = isPlay ? ["view-debug", "play", "more", "mute", "volume", "fullscreen"] : ["view-play", "step", "run", "reset", "frame", "count"];
       if (isPlay) {
         if (width >= 1100) controls.push("restart");
         else {
           await page.locator("#more").click();
-          for (const id of ["restart", "volume", "display-filter", "direction", "toggle-pads"]) {
+          for (const id of ["restart", "display-filter", "direction", "toggle-pads"]) {
             assert(await page.locator(`#player-options #${id}`).isVisible(), `Missing ${id} in More at ${width}`);
           }
           await page.keyboard.press("Escape");
