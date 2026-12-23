@@ -9016,8 +9016,10 @@ settings, and each of the three beats went through the ordinary arbiter.
 `fast_scu_cd_words` (`src/bus/transactions.rs`) now takes the longwords
 that complete strictly before the next device event in one step, when the
 bus is free, no CPU, DMAC, refresh or external monitor is waiting, and
-the channel is direct, has a fixed source at the data port, a longword
-aligned destination in High Work RAM and nothing buffered. Each beat
+the channel is not fetching a table entry, has a fixed source at the data
+port, a longword aligned destination in High Work RAM and nothing
+buffered. The data transfers of an indirect channel qualify like direct
+ones. Each beat
 asks the BSC and the A-bus for its timing in the order the ordinary grant
 does and moves the board clock before its read or write; a longword that
 does not fit is given back by restoring the two bus protocol states. The
@@ -9052,17 +9054,31 @@ same framebuffer in each of 8,600 Machi fields and the same PCM.
 
 `relaxed_scu_cd_download_preserves_each_visible_bus_boundary` runs
 transfers of the disc's table of contents with three wait settings, with
-and without a refresh timer, with a channel that preempts, an odd length,
-a destination at the end of RAM and one that is not aligned, and compares
-clocks, bus and A-bus protocol state, SCU registers, the refresh
-counter, the FIFO position and RAM with single beats after every step. It
-fails when a longword is taken at a tie with the device event, when
-either protocol state is not given back, when the transfer runs past the
-end of RAM and when the beat count seen by Sound is wrong. It does not
-see the following, which are kept as guards: A-bus waits (none arise for
-the CD block in the test), a nonzero read-ahead credit, the alignment
-check (another condition already refuses that row) and taking the last
-longword in the batch (no compared value changed).
+and without refresh requests between the beats, with a channel that
+preempts, an odd length, a destination at the end of RAM and one that is
+not aligned, and compares clocks, bus and A-bus protocol state, SCU
+registers, the refresh counter, the FIFO position and RAM with single
+beats after every step. It fails when a longword is taken at a tie with
+the device event, when either protocol state is not given back, when the
+transfer runs past the end of RAM and when the beat count seen by Sound
+is wrong. Most eligibility conditions are not exercised by it: the test
+has no CPU request, lock, external monitor, pipeline wait, A-bus wait or
+other CS2 width, so removing those checks leaves it passing.
+
+The independent review of the change compared the batch with single
+beats in about 15,500 random cases that do vary those (BSC and SCU bus
+registers, real and self refresh, up to three channels started by writes
+or by blanking and timer events, CPU requests and locks between slices,
+external monitors, DMAC channels, indirect tables, steps of 1 to 20,000
+clocks) and found no difference. Its test fails when any of the bus-free,
+owner, inhibit, pending-wait, unit, width, alignment or source checks is
+removed, and a directed case shows the external monitor check is needed.
+Three guards were not shown to be needed and are kept as conservative:
+the bus lock, the read-ahead credit and leaving the last longword to the
+ordinary path. The batch does not expose a Sound rendezvous boundary as
+the ordinary grant can; relaxed playback does not enable the rendezvous,
+and the same holds for the two older batches. That test is not in the
+tree.
 
 `the_longest_unwaited_blanking_span_ends_at_the_first_waited_clock`
 closes a gap the review of #359 found: the predicate test there did not

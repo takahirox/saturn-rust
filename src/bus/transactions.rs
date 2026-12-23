@@ -5417,7 +5417,7 @@ mod settled_dmac_grant_tests {
     #[test]
     fn relaxed_scu_cd_download_preserves_each_visible_bus_boundary() {
         const BSC: u32 = 0xFFFF_FFE0;
-        let mut taken = 0;
+        let (mut taken, mut refreshes) = (0, 0);
         for (widths, waits, refresh, bytes, room, preempt, eligible) in [
             (0xfc, 0xaaff, None, 1024, 0x4000, false, true),
             (0xfc, 0, None, 1024, 0x4000, false, true),
@@ -5450,6 +5450,10 @@ mod settled_dmac_grant_tests {
                     .unwrap();
                 bus.onchip[0].write32(BSC + 8, 0xA55A_0000 | waits).unwrap();
                 if let Some(compare) = refresh {
+                    // Normal refresh on a DRAM-class area, so that requests
+                    // are latched and granted between the beats.
+                    bus.onchip[0].write32(BSC, 0xA55A_0004).unwrap();
+                    bus.onchip[0].write32(BSC + 12, 0xA55A_0048).unwrap();
                     bus.onchip[0]
                         .write32(BSC + 24, 0xA55A_0000 | compare)
                         .unwrap();
@@ -5520,6 +5524,7 @@ mod settled_dmac_grant_tests {
                     candidate.onchip[0].read32(BSC + 16),
                     reference.onchip[0].read32(BSC + 16)
                 );
+                refreshes += u32::from(reference.onchip[0].refresh_pending());
                 if step % 8 == 0 || !reference.scu.dma_pending() {
                     assert!(candidate.high == reference.high);
                     assert!(candidate.vdp1.vram[..2048] == reference.vdp1.vram[..2048]);
@@ -5541,6 +5546,9 @@ mod settled_dmac_grant_tests {
             taken += candidate.transactions.fast_dma_clocks;
         }
         assert!(taken > 10_000, "{taken}");
+        // Requests seen waiting at the end of a step; more are granted
+        // inside steps.
+        assert!(refreshes > 5, "{refreshes}");
     }
     #[test]
     fn relaxed_memory_spans_keep_physical_dma_boundaries() {
