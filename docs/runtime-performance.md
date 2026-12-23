@@ -9095,7 +9095,9 @@ size of this function, and every field pays for it.
 
 The loop is now `fast_tier_run::<LEAN>`, one copy a tier, and those paths
 are cold functions outside the step (`lean_fetch_bios`, `lean_read_bios`,
-`lean_write_bus`, `device_read`, `device_write`). Nothing else changes.
+`lean_write_bus`, `device_read`, `device_write`). `lean_ram`, the Work
+RAM lookup they were split from, is always inlined. Behaviour does not
+change.
 
 Board time in Wasm (Node), Machi story route, lean tier with the remote
 Sound owner, minimum of four runs per field:
@@ -9109,7 +9111,10 @@ Sound owner, minimum of four runs per field:
 | CD wait windows at 8,283, 8,388 and 8,496 | 2.88, 2.88, 2.86 ms | 2.77, 2.78, 2.81 ms | −3.8%, −3.7%, −1.8% |
 | 300–8,600 | 2.05 ms | 1.99 ms | −3.1% |
 
-No browser or phone measurement was taken for this change alone.
+Code that runs from the BIOS ROM now pays a call for every fetch. The
+first 100 fields after power-on, in which the BIOS itself runs, are 3.6%
+slower in the same runs (3.23 ms to 3.35 ms); fields 100 to 300 are 0.8%
+faster. No browser or phone measurement was taken for this change alone.
 
 Two neighbouring ideas were measured and left out. Refreshing the
 profile the tail-call package is optimised with from a current run made
@@ -9122,6 +9127,11 @@ loop, showed no gain.
 The five local retail routes (Machi 9,100 fields, Chaos Seed 6,000,
 Virtua Fighter 2 3,300, Code R 8,200, Shining Force III 9,700; lean tier,
 remote Sound owner) retire the same number of instructions on each CPU in
-every field and give the same per-field digest of both CPUs' registers,
-the framebuffer and the PCM. The Wasm build gives the same video journal
-and the same PCM in each of 9,100 Machi fields.
+every field as main and give the same per-field digest of both CPUs'
+registers, the framebuffer and the PCM. The Wasm build gives the same
+video journal and the same PCM as main's in each of 9,100 Machi fields.
+The routes were not run in the relaxed tier, whose loop and device
+operands the change also moves; there the existing tier tests are the
+evidence, and the independent review ran an original BIOS-resident
+program through both tiers in eight configurations and found the same
+CPU state, tier time, counters and Work RAM as with main's sources.
