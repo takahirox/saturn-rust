@@ -76,7 +76,13 @@ packet. Live buttons, axes and triggers return to neutral.
 The identity binds boot mode, cartridge,
 fast and lean switches, video transport, TV standard, region, target and
 build features to the SHA-256 digests of the BIOS and mounted medium when
-present. A resolved track layout includes timing, indices, modes, flags,
+present. For lean playback the identity also distinguishes the tail-call
+and compatible Wasm builds. A missing tail-call instruction can force a
+resident loop back to lean timing on a later field. Each build rejects
+lean states from the other build and older lean states that omit the
+variant. Timed playback remains compatible across these builds.
+
+A resolved track layout includes timing, indices, modes, flags,
 offsets and strides. Hash each referenced file, the CHD container or ISO,
 and any SRW1 data. Cache the digest with the immutable medium. File names
 alone cannot establish a match. Reattachment preserves cover, recognition,
@@ -126,7 +132,8 @@ mid-transfer DMA and 68000 output, mixed data and audio, mid-sector
 de-emphasis, open cover and ejection, and media and format rejection.
 After the [web build](setup.md), run `node --test scripts/sh2-regions.test.mjs`
 to compare uninterrupted and restored ROM and writable loops on the
-compatible Wasm build without tail calls. Run `npm run test:browser -- --group=pwa`
+compatible Wasm build without tail calls and check rejection of a resident
+lean state from the tail-call build. Run `npm run test:browser -- --group=pwa`
 for the state picker, interrupted transactions, cross-tab conflicts,
 configuration and media mismatches, and offline Play and Pause.
 The full browser suite also checks raw save management, local libraries,
