@@ -312,7 +312,7 @@ pub(super) struct Domain {
 }
 
 // The paired renderer snapshot already includes the flushed commands. Keep
-// SRMACH03's native queue slot empty and discard chunks from older saves.
+// the native queue slot empty and discard any chunks on restore.
 #[cfg(not(target_arch = "wasm32"))]
 mod outgoing_state {
     use super::VecDeque;

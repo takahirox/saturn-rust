@@ -141,7 +141,6 @@ pub(crate) struct Fast {
     #[cfg(test)]
     pub(crate) handover: bool,
     #[cfg(all(target_arch = "wasm32", feature = "sound-worker"))]
-    #[serde(skip)]
     regions: Box<graph::Graph>,
     #[cfg(all(target_arch = "wasm32", feature = "sound-worker"))]
     use_regions: bool,

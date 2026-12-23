@@ -42,6 +42,7 @@ use bincode::Options;
 use sha2::{Digest, Sha256};
 
 const LIMIT: usize = 16 * 1024 * 1024;
+const MACHINE_TAG: &[u8; 8] = b"SRMACH04";
 const CRC: crc::Crc<u32> = crc::Crc::<u32>::new(&crc::CRC_32_ISO_HDLC);
 const INVALID: &str = "Invalid or incompatible Saturn state";
 
@@ -160,12 +161,12 @@ impl Machine {
             }
             self.flush_video_output();
         }
-        encode(b"SRMACH03", &self.state_identity(), self)
+        encode(MACHINE_TAG, &self.state_identity(), self)
     }
 
     /// Prepare a replacement without touching the running board or remounting media.
     pub fn prepare_state(&self, bytes: &[u8]) -> Result<Self, &'static str> {
-        let mut next: Self = decode(b"SRMACH03", &self.state_identity(), bytes)?;
+        let mut next: Self = decode(MACHINE_TAG, &self.state_identity(), bytes)?;
         // Validate pending drive work against the retained medium. Only the
         // candidate gets a reference, without mounting or resetting the drive.
         next.bus.cd.reattach(self.bus.cd.media());
