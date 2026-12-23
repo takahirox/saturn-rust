@@ -9135,3 +9135,160 @@ operands the change also moves; there the existing tier tests are the
 evidence, and the independent review ran an original BIOS-resident
 program through both tiers in eight configurations and found the same
 CPU state, tier time, counters and Work RAM as with main's sources.
+
+## Held CD waits in lean playback (#370)
+
+After #354 and #361 the master SH-2 still retires 210,000 to 225,000
+instructions in each of the 20 to 25 fields in which Machi waits for the
+drive, against 50,000 to 65,000 in a story field. A trace of the CD
+block's commands showed what they are: the game's driver asks the block
+the same three questions about 45 times a field, Get Sector Number (0x51)
+and Get CD Status (0x00) twice. One round is about 2,720 instructions and
+9,200 clocks. It stores to Work RAM 370 times and writes the block's
+registers 15 times, and at the start of every round every register and
+all of Work RAM are as they were at the start of the one before. Between
+two sectors, which arrive about 190,000 clocks apart, the rounds can do
+nothing but repeat.
+
+Lean playback now holds the master through such rounds
+(`src/fast/wait.rs`).
+
+- **Recognising.** Each time a command is issued to the CD block, the
+  master's registers are noted. When they equal those at one of the last
+  16 issues, no more than 2^16 clocks ago, the iteration from here is
+  executed under a record: every
+  Work RAM store of the master is logged with the longword it replaced,
+  every write is counted, and every access outside Work RAM and the BIOS
+  is checked against what a wait may touch. That is the CD block's
+  interrupt factors and their mask, CR1 to CR3, CR4 for a query, and a
+  read of the master's free-running timer status. Anything else marks the
+  record as foreign.
+- **Verifying.** At the next issue with the same registers and VBR, the
+  iteration counts as repeating if no exception was taken, the record is
+  not foreign, every counted write of the machine is in the record, the
+  CD block was accessed by nobody else, every logged longword holds what
+  it held at the start, and the block's interrupt factors other than
+  command completion, its count of events and, if the loop read it, the
+  timer status are unchanged. The command at the issue must be one of the
+  two queries that change nothing in the block (the set of
+  `sound_neutral_query`).
+- **Holding.** The master's time then moves to each slice's end without
+  executing. Devices, the slave CPU and the 68000 run on. The hold ends
+  at the first slice in which an interrupt at any level, NMI, a reset or
+  a bus hold awaits the master, an SCU or on-chip DMA is pending or
+  enabled, a CPU wrote memory or a device, the CD block was accessed,
+  its event count or interrupt factors changed, or the timer status
+  changed for a loop that reads it; and in any case after 2^18 clocks,
+  about half a field. The block counts as an event
+  everything a query's answer can show: a sector read or buffered, a
+  seek, scan, pause or standby transition, the cover, the medium, a
+  recognition or authentication ending, and any interrupt factor newly
+  set.
+- **Releasing.** The held master stands at the issue of its query. If
+  the query has completed meanwhile and no other host touched the block,
+  it is issued again, so the loop reads an answer with the command's
+  ordinary latency from now, as its next iteration would. The next
+  iteration is executed and recorded at once, and the wait is held again
+  if it repeats.
+
+Leaving lean playback, the hand-over to generated code and a machine
+reset release a hold first.
+
+### What it changes
+
+A held wait is not a replay of the skipped iterations. An executed round
+is not a whole number of slices, so the released master is at another
+phase of its round than execution would have it, by up to one round, and
+what the loop does on seeing a change happens up to about 9,000 clocks
+(0.3 ms of guest time) earlier or later. The answers it reads are those
+the CD block gives at that moment; no answer is invented. Sound and the
+other CPU are not held and see the master's writes only when it executes
+them.
+
+### Measurements
+
+Machi story route, lean tier. In the three CD wait windows (fields 8,283
+to 8,306, 8,388 to 8,411 and 8,496 to 8,518) the master retires about
+107,000 instructions a field in place of 221,000: about half of each
+wait is held. An interrupt, the block's periodic report or a sector
+ends a hold, and each costs the iteration that reacts to it and the one
+that verifies the wait again.
+
+Board time in those windows. The machine was under other load for all of
+these, so each pair ran at the same time and only the ratios are meant:
+
+| Build | Before | After | Change |
+| --- | ---: | ---: | ---: |
+| Native, minimum of three runs | 3.56, 3.64, 3.58 ms | 2.94, 3.09, 3.16 ms | −17%, −15%, −12% |
+| Wasm (Node), remote Sound owner, minimum of three runs | 3.51, 3.49, 3.45 ms | 2.72, 2.77, 2.81 ms | −22%, −20%, −19% |
+| Chrome at seven times CPU throttling, median field, one run | 20.3, 20.2, 20.8 ms | 17.6, 17.5, 17.3 ms | −13%, −13%, −17% |
+
+In that Chrome run the audio rate fell below 0.97 from the middle of the
+first wait and through the third before the change. After it, it fell
+only after the single 50 ms picture upload fields that follow the first
+two waits (8,316 and 8,423), for about 15 fields each; a second run after
+the change also dipped after the third wait. The wait fields are still
+above the 16.7 ms budget at that throttle. No phone measurement was
+taken.
+
+The checks themselves cost nothing measurable: with holds switched off
+for a whole run by a temporary switch, the build ran every window
+within noise (3%) of the build without the change. The fields after a
+wait can still differ, by the game's own work. In this route the 50
+story fields after the first wait retire 131 more master instructions a
+field and take 5% to 8% longer natively and in Wasm, and they still do
+when holds are switched off from the end of that wait: the block's
+periodic report now falls just after the field boundary and not just
+before it, and the game does a little more a field in that state. With
+the page left open, both builds reach the same instruction counts and
+times.
+
+### Compatibility
+
+Five local retail routes, lean tier, remote Sound owner, against the
+previous section's build:
+
+| Route | Fields | Master instructions | Fields with other PCM | Fields with another picture |
+| --- | ---: | ---: | ---: | ---: |
+| Machi | 9,100 | −4.1% | 1 | 85 |
+| Chaos Seed | 6,000 | −0.4% | 0 | 0 |
+| Virtua Fighter 2 | 3,300 | −4.5% | 0 | 0 |
+| Code R | 8,200 | 0 | 0 | 0 |
+| Shining Force III | 9,700 | 0 | 0 | 0 |
+
+Code R and Shining Force III hold nothing and keep every per-field
+digest. Of Machi's 85 fields, 82 show the picture the baseline shows one
+field earlier or later: two animations of 30 and 39 fields start a field
+late, and single fields of others move. Three show a picture between two
+of the baseline's. The one field with other PCM lies between identical
+neighbours. These are the phase shifts described above crossing a field
+boundary; which fields they touch changes with any detail of the rule
+(an earlier variant moved 11 fields and no PCM). The Wasm build differs
+from the previous one's PCM in the same single field of 9,100.
+
+The tests in `src/fast/wait_tests.rs` run original guest loops held
+beside the same loops executed. A held wait gives the same response with
+under 1% of the instructions. It leaves in the same field as the executed
+loop when the cover opens, when a cleared interrupt factor is raised,
+when the timer's overflow flag sets and when the other CPU stores to a
+longword the loop reads. Every V-blank interrupt is taken. A loop that
+counts in Work RAM or in a register, touches another device or issues
+another command is executed in full, and an iteration in which the block
+had an event is not taken as repeating. The exact scheduler takes over a
+held master. `src/cd.rs` tests the two counts and the re-issue.
+
+Fifteen deliberate faults each make a test fail: skipping the Work RAM
+comparison; ignoring a foreign access, the write count or the host
+access count of the record; not releasing on an interrupt, on a change
+of the devices, on a write by anyone or at the bound; not comparing the
+timer status, comparing it for a loop that does not read it, or not
+comparing the block's event count, while held or at verification; not
+re-issuing the query; leaving relaxed playback without releasing; and
+accepting any command. Seven guards are not shown to be needed by a
+test and are kept as conservative or redundant: the comparison of
+registers at verification (the 16-issue filter before it compares the
+same registers), the exception count, the interrupt factors (a factor
+newly set is also an event, one cleared a host access) and the timer
+status at verification, the check there that a query is awaited (the
+record already refuses the issue of any other command), the DMA guard,
+and not re-issuing after another host used the block.
