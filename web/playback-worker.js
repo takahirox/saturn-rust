@@ -8,6 +8,9 @@ import { ConsoleSaves, StateStore } from "./console-saves.js";
 const REFERENCE_HZ = 26874100;
 const MAX_PACING_LAG_FIELDS = 16;
 const RESET_PACING_GAP_FIELDS = 16;
+// Half the Worklet ring leaves room for the stretcher's two-grain
+// lookahead and for PCM already collected during startup.
+const PCM_PACKET_FRAMES = 4096;
 let machine, video, sound, epoch = 0, sequence = 0, playing = false, input = {};
 let lastSize = [320, 224], peakPendingFrames = 0;
 let run = Promise.resolve(), failed = false;
@@ -94,6 +97,20 @@ function applyInput() {
 async function drain() {
   await Promise.all([...pending.values()].map(item => item.done));
 }
+// Settlement can replay more than one ring of delayed Sound output. Send
+// it before advancing Sound again, or fresh samples can evict the oldest
+// ones. stop() has drained all fields, so only one packet needs credit.
+async function drainSettledAudio() {
+  while (playing) {
+    const pcm = machine.audio_samples(PCM_PACKET_FRAMES);
+    if (!pcm.length) break;
+    const { port1, port2 } = new MessageChannel();
+    const accepted = new Promise(resolve => { port1.onmessage = resolve; });
+    self.postMessage({ type: "audio-backlog", epoch, pcm, port: port2 }, [pcm.buffer, port2]);
+    await accepted;
+    port1.close();
+  }
+}
 // Start replay while the board finishes an expensive field. The previous
 // receipt estimates the cost of replay. Allow one millisecond for the next
 // Sound yield and transport. At most one extra chunk leaves the producer.
@@ -135,7 +152,7 @@ async function produce(automatic = false, deadline = Infinity) {
   const fields = Number(machine.frames());
   if (fields !== beforeField + 1) throw new Error("Producer did not complete exactly one field");
   const clocks = Number(machine.peripheral_clocks());
-  const pcm = machine.audio_samples(8192);
+  const pcm = machine.audio_samples(PCM_PACKET_FRAMES);
   const id = sequence++, fieldEpoch = epoch;
   let acknowledge;
   const presented = new Promise(resolve => { acknowledge = resolve; });
@@ -437,6 +454,7 @@ async function start({ paced = true } = {}) {
   await stop();
   playing = playWanted;
   run = (async () => {
+    await drainSettledAudio();
     let due = performance.now();
     let previousCompletion = due, previousPeriod = 0;
     while (playing) {

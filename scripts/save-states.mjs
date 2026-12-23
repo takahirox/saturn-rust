@@ -154,7 +154,73 @@ async function rotationStates(browser, base) {
   }
 }
 
+async function delayedSound(browser, base, manual) {
+  const context = await browser.newContext({ serviceWorkers: "block" });
+  try {
+    const page = await context.newPage();
+    await page.goto(base);
+    await page.waitForFunction(() => !document.querySelector("#backup-controls").disabled);
+    await page.locator("#bios").setInputFiles({
+      name: "clock.bin", mimeType: "application/octet-stream", buffer: await bios("scsp-clock"),
+    });
+    await page.locator("#play").click();
+    await waitForGuest(page, async () => (await import("./app.js")).audio.stats.rendered > 0);
+    // Withhold only remote PCM until Main has recomputed the outstanding
+    // interval. Release the stale replies and let later intervals run normally.
+    const worker = page.workers().find(w => w.url().endsWith("/playback-worker.js"));
+    await worker.evaluate(async () => {
+      const { SoundClient } = await import(new URL("./sound-client.js", location.href));
+      const held = [];
+      const { remoteMessage, waitForSettlement } = SoundClient.prototype;
+      SoundClient.prototype.remoteMessage = function (data) {
+        if (data.type === "remote-pcm") held.push(data);
+        else remoteMessage.call(this, data);
+      };
+      SoundClient.prototype.waitForSettlement = async function () {
+        await waitForSettlement.call(this);
+        Object.assign(SoundClient.prototype, { remoteMessage, waitForSettlement });
+        self.delayedFrames = held.reduce((n, data) => n + data.pcm.length / 2, 0);
+        for (const data of held) remoteMessage.call(this, data);
+      };
+    });
+    const start = await page.evaluate(async () => {
+      const { emulator, audio } = await import("./app.js");
+      return { fields: emulator.state.frames, received: audio.stats.received };
+    });
+    if (manual) {
+      await waitForGuest(page, async fields => (await import("./app.js")).emulator.state.frames >= fields + 36, start.fields);
+      await page.locator("#states").click();
+      await page.locator("#state-save").click();
+      await page.locator("#state-list canvas").waitFor();
+      page.once("dialog", dialog => dialog.accept());
+      await page.locator("#state-load").click();
+      await page.locator("#state-close").waitFor({ state: "hidden" });
+    } else {
+      // Wait for the player's scheduled checkpoint without pausing playback.
+      await waitForGuest(page, async () => {
+        const { emulator } = await import("./app.js");
+        return (await emulator.saveState("session"))?.playing;
+      });
+    }
+    const delayed = await worker.evaluate(() => self.delayedFrames);
+    assert(delayed > 2 * 8192, `Expected multiple rings of delayed PCM, got ${delayed}`);
+    const before = await page.evaluate(async () => {
+      const { emulator, audio } = await import("./app.js");
+      return { fields: emulator.state.frames, rendered: audio.stats.rendered };
+    });
+    // Require a further ring of fresh PCM beyond the delayed interval.
+    await waitForGuest(page, async ({ fields, rendered, received }) => {
+      const { emulator, audio } = await import("./app.js");
+      return emulator.state.frames >= fields + 24 && audio.stats.received >= received &&
+        audio.stats.rendered >= rendered + 16384;
+    }, { ...before, received: start.received + delayed + 8192 });
+    assert.equal(await page.evaluate(async () => (await import("./app.js")).audio.stats.dropped), 0);
+  } finally { await context.close(); }
+}
+
 export async function saveStates(browser, base) {
+  await delayedSound(browser, base, true);
+  await delayedSound(browser, base, false);
   await rotationStates(browser, base);
   const context = await browser.newContext({ serviceWorkers: "allow" });
   const page = await context.newPage();
