@@ -2,8 +2,11 @@
 
 A save state belongs to one console configuration and its mounted media.
 The browser retains up to 16 manual entries across all games, one automatic
-checkpoint and one set of pre-load recovery files per origin. Open the game
-to see its entries. The picker pauses playback and restores the prior Play
+checkpoint and one set of pre-load recovery files per origin. To free a slot
+without the original media, open **Save state → Other games and configurations**.
+Use the preview and date to choose a state, export it and confirm deletion.
+Only entries matching the active game and configuration can be loaded or
+overwritten. The picker pauses playback and restores the prior Play
 or Pause intent on close. Selecting a preview only chooses the destination.
 Save overwrites that destination or creates an entry for **New state**.
 Import always creates another entry after checking both owners and rendering

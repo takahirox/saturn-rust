@@ -290,17 +290,25 @@
         <form method="dialog"><button id="state-close" autofocus>Close</button></form>
       </div>
       <fieldset>
-        <div id="state-list"></div>
-        <div class="backup-actions">
-          <button id="state-save" class="primary" disabled>Save</button>
-          <button id="state-retry" hidden>Retry list</button>
-          <fieldset id="state-existing" class="backup-actions" disabled>
-            <button id="state-load">Load</button>
-            <button id="state-export">Export</button>
-            <button id="state-delete">Delete</button>
-          </fieldset>
+        <div id="state-current">
+          <div id="state-list"></div>
+          <div class="backup-actions">
+            <button id="state-save" class="primary" disabled>Save</button>
+            <fieldset id="state-existing" class="backup-actions" disabled>
+              <button id="state-load">Load</button>
+              <button id="state-export">Export</button>
+              <button id="state-delete">Delete</button>
+            </fieldset>
+          </div>
+          <p><label>Import state <input type="file" id="state-import" accept=".srs"></label></p>
         </div>
-        <p><label>Import state <input type="file" id="state-import" accept=".srs"></label></p>
+        <p id="state-no-game" hidden>Open a game to save, load or import states.</p>
+        <button id="state-retry" hidden>Retry list</button>
+        <details id="state-other" hidden>
+          <summary>Other games and configurations (<span id="state-other-count"></span>)</summary>
+          <p>All games share 16 slots. You can export or delete these states without opening the matching media.</p>
+          <div id="state-other-list"></div>
+        </details>
         <details id="state-recovery" hidden>
           <summary>Recovery from last load</summary>
           <p>Download these files and import them in Advanced → Save management to recover shared console data.</p>
