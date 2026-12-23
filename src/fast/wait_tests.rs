@@ -86,7 +86,8 @@ fn machine_from(code: &[u16], entry: u32, held: bool) -> Machine {
     m.cpu = crate::cpu::Cpu::power_on(&m.bus.for_cpu(Processor::Master)).unwrap();
     m.cpu_reset_vectors = [None, None];
     m.fast.wait.disabled = !held;
-    // Only a change releases: the periodic check would hide a missed one.
+    // Only a change releases: the periodic check and the end of a hold
+    // before each report of the block's would hide a missed one.
     m.fast.wait.unlimited = true;
     m
 }
@@ -120,7 +121,7 @@ fn run_from(
             event(field, m);
             m.advance_frame().unwrap();
             assert!(m.lean_tier(), "field {field}");
-            if found.is_none() && (FOUND..FOUND + 4).contains(&m.cpu_state().pc) {
+            if found.is_none() && (FOUND..=FOUND + 4).contains(&m.cpu_state().pc) {
                 *found = Some(field);
             }
         }
@@ -181,32 +182,35 @@ fn the_periodic_check_executes_an_iteration_and_holds_again() {
 fn a_held_wait_leaves_when_the_answer_changes() {
     // The cover opens: Get CD Status reports it and the loop leaves, in
     // the field in which the executed loop leaves.
-    let code = wait_loop(0x00, STACK, until_status(6));
-    let ([held, executed], found) = run(&code, 8, |field, m| {
+    let code = counting(wait_loop(0x00, STACK, until_status(6)));
+    let (machines, found) = run(&code, 8, |field, m| {
         if field == 5 {
             m.bus.cd.set_cover_open(true);
         }
     });
+    let [held, executed] = &machines;
     assert_eq!(found, [Some(5); 2]);
     assert_eq!(held.fast.wait.holds, 2);
     assert!(!held.fast.wait.holding());
-    assert_eq!(response(&held), response(&executed));
-    assert_eq!(response(&held)[0] >> 8, 6);
+    assert_eq!(response(held), response(executed));
+    assert_eq!(response(held)[0] >> 8, 6);
+    assert_prompt(machines);
 }
 
 #[test]
 fn a_held_wait_sees_a_new_interrupt_factor() {
     // The loop leaves when the CD block raises a factor it had cleared.
     // MOV.W @(8,R8),R0; TST #0x40,R0; NOP; BT loop
-    let mut code = wait_loop(0x00, STACK, [0xC840, 0x0009, 0x89E5]);
+    let mut code = counting(wait_loop(0x00, STACK, [0xC840, 0x0009, 0x89E5]));
     code[24 + 2] = 0x8584;
-    let ([held, _], found) = run(&code, 8, |field, m| match field {
+    let (machines, found) = run(&code, 8, |field, m| match field {
         0 => m.bus.cd.write16(crate::cd::REGISTERS + 8, 0).unwrap(),
         5 => m.bus.cd.raise_for_test(0x40),
         _ => (),
     });
     assert_eq!(found, [Some(5); 2]);
-    assert!(held.fast.wait.holds >= 1);
+    assert!(machines[0].fast.wait.holds >= 1);
+    assert_prompt(machines);
 }
 
 #[test]
@@ -235,15 +239,16 @@ fn an_iteration_in_which_the_block_changed_is_not_taken_as_repeating() {
 fn a_held_wait_sees_a_store_by_the_other_cpu() {
     // The loop leaves when a longword of Work RAM it reads is set.
     // MOV.L @(8,R10),R0; TST R0,R0; BT loop
-    let code = wait_loop(0x00, STACK, [0x50A2, 0x2008, 0x89E5]);
-    let ([held, _], found) = run(&code, 8, |field, m| {
+    let code = counting(wait_loop(0x00, STACK, [0x50A2, 0x2008, 0x89E5]));
+    let (machines, found) = run(&code, 8, |field, m| {
         if field == 5 {
             let mut slave = m.bus.for_cpu(Processor::Slave);
             slave.write32(OUT + 8, 1).unwrap();
         }
     });
     assert_eq!(found, [Some(5); 2]);
-    assert!(held.fast.wait.holds >= 1);
+    assert!(machines[0].fast.wait.holds >= 1);
+    assert_prompt(machines);
 }
 
 #[test]
@@ -381,6 +386,24 @@ fn the_record_accounts_for_every_write() {
     assert!(m.bus.wait_log_unchanged(0, 0));
     m.bus.for_cpu(master).read8(0xFFFF_FE12).unwrap();
     assert!(!m.bus.wait_log_unchanged(0, 0));
+    // The response registers answer the loop's command only until a
+    // report of the block's own replaces a released response.
+    let read = |m: &mut Machine, register| {
+        m.bus.begin_wait_log();
+        m.bus.for_cpu(master).read16(CD + register).unwrap();
+        !m.bus.wait_log_foreign()
+    };
+    assert!(!read(&mut m, 0x18) && !read(&mut m, 0x24));
+    for register in [0x18, 0x1C, 0x20, 0x24] {
+        m.bus.for_cpu(master).write16(CD + register, 0).unwrap();
+    }
+    m.bus.cd.advance(2000);
+    assert!(read(&mut m, 0x18) && read(&mut m, 0x1C) && read(&mut m, 0x20));
+    assert!(read(&mut m, 0x24));
+    // Released, and still the response.
+    assert!(read(&mut m, 0x18) && read(&mut m, 0x24));
+    m.bus.cd.advance(1 << 19);
+    assert!(!read(&mut m, 0x18) && !read(&mut m, 0x24));
     m.bus.end_wait_log();
     assert!(!m.bus.wait_log_unchanged(0, 0));
 }
@@ -409,4 +432,144 @@ fn the_exact_scheduler_takes_over_a_held_wait() {
     assert!(m.fast.wait.holding());
     m.fast.reset();
     assert!(!m.fast.wait.holding());
+}
+
+/// The loop of `wait_loop`, counting in R1 once it has left: the count
+/// tells when it left to within two instructions.
+fn counting(mut code: Vec<u16>) -> Vec<u16> {
+    code[31] = 0x7101; // found: ADD #1,R1
+    code[32] = 0xAFFD; // BRA found
+    code[33] = 0x0009;
+    code
+}
+/// How much later the held loop left than the executed one, in
+/// milliseconds of guest time.
+fn lag([held, executed]: [Machine; 2]) -> f64 {
+    let count = |m: &Machine| f64::from(m.cpu_state().r[1]);
+    let before = count(&executed);
+    let mut probe = executed;
+    probe.advance_frame().unwrap();
+    (before - count(&held)) / (count(&probe) - before) * 1000.0 / 59.94
+}
+
+/// The held loop left within an iteration of the executed one: a change
+/// releases the hold at once, and the held master is a part of an
+/// iteration from where execution would be.
+fn assert_prompt(machines: [Machine; 2]) {
+    let lag = lag(machines);
+    assert!(lag.abs() < 0.1, "{lag} ms");
+}
+
+fn play_audio(m: &mut Machine, sectors: u16, phase: u32, factors: u16) {
+    let data = vec![0u8; 2352 * 600];
+    let media = crate::media::Media::cue(
+        "FILE \"a.bin\" BINARY\n  TRACK 01 AUDIO\n    INDEX 01 00:00:00\n",
+        &[("a.bin", &data)],
+    )
+    .unwrap();
+    m.mount_media(media);
+    m.bus.cd.advance(phase);
+    let registers = crate::cd::REGISTERS;
+    m.bus.cd.write16(registers + 8, 0).unwrap();
+    // Factors an earlier command left set and the guest never acknowledged.
+    m.bus.cd.raise_for_test(factors);
+    // Play from FAD 150.
+    for (offset, word) in [(0x18, 0x1080), (0x1C, 150), (0x20, 0x0080), (0x24, sectors)] {
+        m.bus.cd.write16(registers + offset, word).unwrap();
+    }
+    m.bus.cd.advance(1075);
+    m.bus.cd.read16(registers + 0x24).unwrap();
+}
+
+#[test]
+fn a_held_wait_follows_cd_audio_to_a_position_and_to_its_end() {
+    // Independent review of #372: the position of CD audio and the end of
+    // its range changed with no event, and a held wait saw them up to
+    // 12 ms late, or never without the periodic check.
+    for phase in [0, 60_000, 120_000, 180_000, 240_000, 300_000] {
+        // MOV.W @(6,R10),R0; ADD #-128,R0; CMP/EQ #42,R0; BF loop: leave at
+        // FAD 170.
+        let position = counting(wait_loop(
+            0x00,
+            [0x85A3, 0x7080, 0x0009, 0x0009],
+            [0x0009, 0x8800 | (170 - 128), 0x8BE5],
+        ));
+        // Leave when the drive pauses at the end of 20 sectors, with the
+        // end of play (PEND) clear before or left set.
+        let end = counting(wait_loop(0x00, STACK, until_status(1)));
+        for (code, sectors, factors) in [(&position, 400, 0), (&end, 20, 0), (&end, 20, 0x10)] {
+            let (machines, found) = run(code, 24, |field, m| {
+                if field == 0 {
+                    play_audio(m, sectors, phase, factors);
+                }
+            });
+            assert!(found[0].is_some() && found[0] == found[1], "{found:?}");
+            // Held between the sectors.
+            assert!(machines[0].fast.wait.holds >= 16);
+            assert_prompt(machines);
+        }
+    }
+}
+
+#[test]
+fn a_wait_is_not_held_while_an_scu_dma_can_start() {
+    // Independent review of #372: a transfer armed on a start factor
+    // writes Work RAM without the count of writes a held wait watches.
+    // V-blank in copies a VDP1 VRAM longword to the longword the loop
+    // polls; the slave sets the source in field 5.
+    let code = counting(wait_loop(0x00, STACK, [0x50A2, 0x2008, 0x89E5]));
+    let (machines, found) = run(&code, 8, |field, m| match field {
+        0 => {
+            for (register, value) in [
+                (0, 0x05C0_0000),
+                (4, OUT + 8),
+                (8, 4),
+                (12, 0x102),
+                (20, 0),
+                (16, 0x100),
+            ] {
+                m.bus.scu.write32(SCU + register, value).unwrap();
+            }
+        }
+        5 => {
+            let mut slave = m.bus.for_cpu(Processor::Slave);
+            slave.write32(0x25C0_0000, 1).unwrap();
+        }
+        _ => (),
+    });
+    assert_eq!(found, [Some(5); 2]);
+    assert_eq!(machines[0].fast.wait.holds, 0);
+    assert!(machines[0].cpu == machines[1].cpu);
+}
+
+#[test]
+fn a_held_wait_reads_the_periodic_report_it_waits_for() {
+    // Independent review of #372: the block writes a periodic report to
+    // CR1 to CR4 only between a response's release and the next command,
+    // where a master held at the issue never stands. The loop issues Get
+    // CD Status, reads the response, counts down and reads CR1 again, and
+    // leaves when it holds a periodic report (bit 5 of the status). A
+    // hold ends before a report is due, at an arbitrary phase of the
+    // loop, and the report falls in the countdown as it can for the
+    // executed loop.
+    // MOV #n,R1; DT R1; BF -1; MOV.W @(0,R9),R0; SWAP.B R0,R0; TST #0x20,R0; BT loop
+    let mut holds = 0;
+    for n in [100, 80, 60] {
+        let code = wait_loop(
+            0x00,
+            [0xE100 | n, 0x4110, 0x8BFD, 0x8590],
+            [0x6008, 0xC820, 0x89E5],
+        );
+        let ([held, _], found) = run(&code, 30, |field, m| {
+            if field == 0 {
+                m.fast.wait.unlimited = false;
+            }
+        });
+        assert!(
+            found[0].is_some() && found[1].is_some(),
+            "countdown {n}: {found:?}"
+        );
+        holds += held.fast.wait.holds;
+    }
+    assert!(holds > 0);
 }

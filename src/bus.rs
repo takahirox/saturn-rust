@@ -1206,6 +1206,11 @@ impl Bus {
     pub(crate) fn wait_log_read_timer(&self) -> bool {
         self.wait_log.as_ref().is_some_and(|log| log.timer.get())
     }
+    /// The recorded iteration made an access the record cannot account for.
+    #[cfg(test)]
+    pub(crate) fn wait_log_foreign(&self) -> bool {
+        self.wait_log.as_ref().is_none_or(|log| log.foreign.get())
+    }
     #[cfg(test)]
     pub(crate) fn cache_control(&self, processor: Processor) -> u8 {
         self.cache[processor as usize].borrow().control()
@@ -3068,9 +3073,9 @@ impl CpuBus<'_> {
             self.wait_device(address, width, false);
         }
     }
-    /// A wait for the CD block reads its interrupt factors and responses,
-    /// acknowledges factors, issues queries that change nothing in the
-    /// block, and reads the timer status.
+    /// A wait for the CD block reads its interrupt factors and the
+    /// responses to its own commands, acknowledges factors, issues queries
+    /// that change nothing in the block, and reads the timer status.
     fn wait_device(&self, address: u32, width: u32, write: bool) {
         let register = Bus::physical(address).wrapping_sub(crate::cd::REGISTERS);
         let allowed = if address >= 0x4000_0000 {
@@ -3078,9 +3083,14 @@ impl CpuBus<'_> {
         } else {
             width == 2
                 && match register {
-                    8 | 0x18 | 0x1C | 0x20 => true,
+                    8 => true,
                     12 => !write,
-                    0x24 => !write || self.bus.cd.requests_query(),
+                    // A response is the block's answer to a command until
+                    // CR4 is read; after that a periodic report can
+                    // replace it at any time.
+                    0x18 | 0x1C | 0x20 => write || self.bus.cd.holds_response(),
+                    0x24 if write => self.bus.cd.requests_query(),
+                    0x24 => self.bus.cd.holds_response(),
                     _ => false,
                 }
         };

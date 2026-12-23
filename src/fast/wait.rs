@@ -18,10 +18,16 @@
 //! continues as its next iteration would have, with a present response.
 //!
 //! Unlike an idle or counted loop, a held wait is not replayed clock for
-//! clock: an executed iteration's length varies by a few clocks with the
-//! slice it starts in, and the held master rejoins at a slice boundary.
-//! The guest sees its poll take a slightly different phase, never a
-//! different answer.
+//! clock: the held master rejoins at the issue, wherever in its iteration
+//! execution would be. The guest sees its poll take another phase, never
+//! a different answer.
+//!
+//! One thing the block shows is transient: its periodic report replaces
+//! a released response only if it falls between that release and the
+//! next response, so a master that met every report at the issue would
+//! never read one. A hold therefore ends before a report is due, a
+//! pseudo-random part of an iteration early, and the loop executes
+//! through the report at the phase execution could have had.
 use super::LoopHead;
 use crate::Machine;
 use crate::bus::Processor;
@@ -90,6 +96,8 @@ pub(super) struct Wait {
     /// issues still to pass over before recording again.
     failures: u8,
     skip: u8,
+    /// Main clocks the last verified iteration took.
+    round: u64,
     /// Tests compare with the wait executed, and count holds.
     #[cfg(test)]
     pub(super) disabled: bool,
@@ -101,7 +109,8 @@ pub(super) struct Wait {
     /// Tests: the commands issued when the wait was first held.
     #[cfg(test)]
     pub(super) first_hold: Option<u32>,
-    /// Tests hold without `LIMIT`, so that only a change releases.
+    /// Tests hold without `LIMIT` and through the block's periodic
+    /// reports, so that only a change releases.
     #[cfg(test)]
     pub(super) unlimited: bool,
 }
@@ -146,6 +155,12 @@ impl Machine {
         self.fast.wait.issued = self.bus.cd.issued();
     }
 
+    /// A pseudo-random part of the verified iteration's length. It
+    /// depends on the guest's clock alone, so a run replays.
+    fn wait_part(&self, now: u64) -> u64 {
+        (now.wrapping_mul(0x9E37_79B9_7F4A_7C15) >> 32) % self.fast.wait.round.max(1)
+    }
+
     fn wait_devices(&self) -> Devices {
         Devices {
             cd: self.bus.cd.wait_state(),
@@ -164,7 +179,7 @@ impl Machine {
             && self.bus.nmi_ready(master)
             && !self.nmi_pending
             && self.bus.fast_interrupt(master).is_none()
-            && !self.bus.scu.dma_pending()
+            && self.bus.scu.dma_idle()
             && self.bus.wait_dma_quiet()
             && !self.bus.fast_dmac_holds_bus(master)
             && matches!(self.cpu.state().status, CpuStatus::Running)
@@ -227,9 +242,9 @@ impl Machine {
                 devices.without_timer()
             };
             if now < held.until
+                && self.wait_undisturbed()
                 && self.bus.fast_writes() == held.writes
                 && devices == held.devices
-                && self.wait_undisturbed()
             {
                 self.bus.set_fast_cpu_time(master, now);
                 self.fast.time[0] = end;
@@ -263,24 +278,36 @@ impl Machine {
                     if !unchanged {
                         self.wait_failed(Some((head, now)));
                     } else if !self.wait_undisturbed() {
-                        // Verified, but something awaits the master.
-                        self.wait_record(head, now);
+                        // Verified, but something awaits the master or
+                        // can write behind it. If that lasts, look less
+                        // often.
+                        self.wait_failed(Some((head, now)));
                     } else {
                         let devices = if timer {
                             devices
                         } else {
                             devices.without_timer()
                         };
+                        self.fast.wait.failures = 0;
+                        self.fast.wait.round = (now - track.at).max(1);
+                        // Execute through the block's next periodic
+                        // report, from an iteration or two before it.
+                        let report = self.bus.main_clocks + self.bus.cd.clocks_to_report();
+                        let before = self.fast.wait.round + self.wait_part(now);
+                        let limit = now + LIMIT;
+                        #[cfg(test)]
+                        let (limit, report) = if self.fast.wait.unlimited {
+                            (u64::MAX, u64::MAX)
+                        } else {
+                            (limit, report)
+                        };
+                        let until = limit.min(report.saturating_sub(before));
+                        if until <= now {
+                            self.wait_record(head, now);
+                            return false;
+                        }
                         self.fast.wait.track = None;
                         self.bus.end_wait_log();
-                        self.fast.wait.failures = 0;
-                        let until = now + LIMIT;
-                        #[cfg(test)]
-                        let until = if self.fast.wait.unlimited {
-                            u64::MAX
-                        } else {
-                            until
-                        };
                         self.fast.wait.held = Some(Held {
                             devices,
                             timer,

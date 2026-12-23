@@ -149,6 +149,11 @@ impl Scu {
     pub(crate) fn dma_pending(&self) -> bool {
         self.dsp.dma_pending() || self.channels.iter().any(|c| c.pending())
     }
+    /// No channel can transfer, even on a start factor, and the DSP is
+    /// stopped: nothing here writes memory.
+    pub(crate) fn dma_idle(&self) -> bool {
+        !self.dsp.running() && !self.channels.iter().any(|c| c.armed())
+    }
     pub(crate) fn can_wake(&self) -> bool {
         self.interrupt().is_some()
             || self.dsp.running()

@@ -142,6 +142,9 @@ pub struct CdBlock {
     hirq: Cell<u16>,
     mask: u16,
     response_latched: Cell<bool>,
+    /// CR1 to CR4 hold a report the block wrote by itself, not the
+    /// response to a command.
+    reported: Cell<bool>,
     pending: Option<([u16; 4], u32)>,
     pending_cancelled: bool,
     /// Commands the host has issued, and its accesses that changed the
@@ -336,6 +339,7 @@ impl Default for CdBlock {
             hirq: Cell::new(0xBE1),
             mask: 0,
             response_latched: Cell::new(false),
+            reported: Cell::new(true),
             pending: None,
             pending_cancelled: false,
             status: 7,
@@ -660,6 +664,22 @@ impl CdBlock {
                 .pending
                 .is_some_and(|(command, _)| Self::plain_query(command))
     }
+    /// CR1 to CR4 hold the response to a command of the host's: one it
+    /// has yet to release by reading CR4, or one no report of the block's
+    /// own has replaced since.
+    pub(crate) fn holds_response(&self) -> bool {
+        self.response_latched.get() || !self.reported.get()
+    }
+    /// Clocks to the block's next periodic report, which replaces a
+    /// released response with no other sign.
+    pub(crate) fn clocks_to_report(&mut self) -> u64 {
+        self.settle_quiet_clocks();
+        if !self.enabled {
+            return u64::MAX;
+        }
+        let hz = self.report_hz(75 * u64::from(self.drive_speed()));
+        (HZ - self.report_phase).div_ceil(hz)
+    }
     /// The request registers hold such a query.
     pub(crate) fn requests_query(&self) -> bool {
         Self::plain_query(self.request)
@@ -780,6 +800,7 @@ impl CdBlock {
         if periodic && self.response_latched.get() {
             return;
         }
+        self.reported.set(true);
         // Invalid public bytes must never replace retained recovery state.
         // ST-162 §7.2.4(4), later manual §7.2.5(4).
         if self.invalid_report() {
@@ -1096,6 +1117,7 @@ impl CdBlock {
                         self.response.set(r);
                     }
                     self.response_latched.set(true);
+                    self.reported.set(false);
                     self.raise(CMOK);
                 } else {
                     self.pending = Some((cmd, left - delta));
@@ -1580,6 +1602,7 @@ impl CdBlock {
         if self.audio_index == 588 {
             self.audio_index = 0;
             if !scanning {
+                self.edge();
                 self.fad += 1;
                 self.finish_play();
             }
@@ -2792,6 +2815,32 @@ mod wait_tests {
         assert_eq!(host(&cd), before + 6);
         // The block's own count did not move.
         assert_eq!(cd.wait_state().1, CdBlock::default().wait_state().1);
+    }
+
+    #[test]
+    fn the_blocks_own_count_follows_the_position_and_the_end_of_play_and_its_repeat() {
+        // Whatever Get CD Status answers changes with an event, to the end
+        // of a play whose factor (PEND) the host had left set and through
+        // its repeat. (`fast::wait_tests` plays CD audio, whose position
+        // the sound clock moves.)
+        let answer = |cd: &CdBlock| (cd.status, cd.fad, cd.playing, cd.repeats);
+        for repeat in [0, 1] {
+            let mut cd = playing();
+            cd.repeat = repeat;
+            cd.write16(REGISTERS + 8, 0xFFFF).unwrap();
+            cd.raise(PEND);
+            let (mut changes, mut ended) = (0, false);
+            for _ in 0..40_000 {
+                let before = (answer(&cd), cd.wait_state().1);
+                cd.advance(200);
+                if answer(&cd) != before.0 {
+                    assert_ne!(cd.wait_state().1, before.1, "{:?}", answer(&cd));
+                    changes += 1;
+                }
+                ended |= !cd.playing || cd.repeats > 0;
+            }
+            assert!(ended && changes >= 8, "repeat {repeat}: {changes}");
+        }
     }
 
     #[test]
