@@ -11,6 +11,11 @@ const BATTERY_SIGNATURE = new TextEncoder().encode("SRSMPC01");
 export const BATTERY_RECOVERY_SIZE = 36;
 const conflict = () => new Error("Local saves changed in another tab or were cleared. Export this session’s saves and clock settings before reloading.");
 
+function randomToken() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)),
+    byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
 function checksum(bytes) {
   let hash = 2166136261;
   for (const byte of bytes) hash = Math.imul(hash ^ byte, 16777619);
@@ -281,10 +286,8 @@ export class ConsoleSaves {
 
   async commit(images, revisions, now, replacement) {
     try {
-      const token = Array.from(crypto.getRandomValues(new Uint8Array(16)),
-        byte => byte.toString(16).padStart(2, "0")).join("");
       const head = {
-        version: VERSION, token, anchor: Math.max(now, replacement?.anchor ?? 0, this.head?.anchor ?? 0),
+        version: VERSION, token: randomToken(), anchor: Math.max(now, replacement?.anchor ?? 0, this.head?.anchor ?? 0),
         hashes: images.map((bytes, i) => bytes ? checksum(bytes) : this.head?.hashes[i] ?? null),
       };
       // Every write still rotates the cross-tab token. Only this Worker's
@@ -452,7 +455,8 @@ export class StateStore {
     // baseline once, then compare it again inside the write transaction.
     if (!this.initialized) await this.session();
     const saves = this.console;
-    const generation = session.generation ?? crypto.randomUUID();
+    // Clock sync and checkpoint invalidation also run on HTTP, without randomUUID.
+    const generation = session.generation ?? randomToken();
     const resume = capture && { generation, token: capture.token, clock: capture.clock };
     // A poll may have committed a later RTC while packing. Link that
     // head to the new generation in the same transaction as the Blob.
