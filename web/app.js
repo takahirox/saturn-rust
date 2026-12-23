@@ -170,7 +170,7 @@ export const audio = new AudioOutput((stats) => {
   if (enable.hidden === blocked) {
     const restoreFocus = !blocked && document.activeElement === enable;
     enable.hidden = !blocked;
-    if (restoreFocus) (playing ? screen : options.contains($("mute")) ? $("more") : $("mute")).focus({ preventScroll: true });
+    if (restoreFocus) (playing ? screen : $("mute")).focus({ preventScroll: true });
   }
   setText("audio-warning", blocked ? "Audio is blocked." : "");
   setText("audio-diagnostics", `${stats.rendered} audio frames · ${stats.underflow} underflow · ${stats.dropped} dropped`);
@@ -254,6 +254,7 @@ direction.addEventListener("change", () => {
 $("toggle-pads").addEventListener("click", () => {
   padsVisible = touchControls.hidden;
   updatePads();
+  arrangeStage();
   rememberPlayer();
   options.close();
 });
@@ -427,11 +428,14 @@ function animate() {
   requestAnimationFrame(animate);
 }
 function revealPlayerStage() {
-  if (!document.fullscreenElement && !shell.classList.contains("full-window")) {
-    // Some browsers ignore the scroll margin with "nearest" if the stage itself is visible.
-    const clipped = stage.getBoundingClientRect().top < parseFloat(getComputedStyle(stage).scrollMarginTop);
-    stage.scrollIntoView({ block: clipped ? "start" : "nearest", inline: "nearest" });
+  if (document.fullscreenElement === shell || shell.classList.contains("full-window")) {
+    // The expanded shell scrolls independently when the controls stack below the picture.
+    shell.scrollTop = 0;
+    return;
   }
+  // Some browsers ignore the scroll margin with "nearest" if the stage itself is visible.
+  const clipped = stage.getBoundingClientRect().top < parseFloat(getComputedStyle(stage).scrollMarginTop);
+  stage.scrollIntoView({ block: clipped ? "start" : "nearest", inline: "nearest" });
 }
 async function startPlaying() {
   visibilityPause = null;
@@ -557,8 +561,11 @@ function render() {
   setText("player-status", state);
   const emptyTitle = playing ? "Starting…" : busy ? "Loading…" : playbackReady ? "Ready to play" :
     saveResetRequired ? "Reset to boot with the new console data" : hasError ? "Check the error below" :
-    bootMode === "fixture" ? "Debug fixture" : "Insert a disc or BIOS";
-  setText("empty-title", emptyTitle);
+    bootMode === "fixture" ? "Debug fixture" : "";
+  const offerMedia = !emptyTitle && !$("controls").disabled;
+  $("empty-actions").hidden = !offerMedia;
+  $("empty-title").hidden = offerMedia;
+  setText("empty-title", emptyTitle || "Loading…");
   $("recovery").hidden = !hasError || loadingFile() || (bootValid && !selectionError());
   if (!$("recovery").hidden) {
     setText("recovery", $("restart").disabled ? "Replace or clear a rejected image. See Debug for machine details." :
@@ -580,11 +587,14 @@ for (const nextView of ["play", "debug"]) {
     $(view === "debug" ? "view-play" : "view-debug").focus({ preventScroll: true });
   });
 }
-$("show-help").addEventListener("click", () => {
+function showHelp(event) {
+  if (options.open) options.close();
+  else event.currentTarget.focus({ preventScroll: true });
   void act(pause, { clearError: false });
-  $("show-help").focus({ preventScroll: true });
   $("help").showModal();
-});
+}
+$("show-help").addEventListener("click", showHelp);
+$("open-help").addEventListener("click", showHelp);
 $("settings").addEventListener("toggle", () => {
   if ($("settings").open) void act(pause, { clearError: false });
 });
@@ -596,28 +606,59 @@ $("open-save-management").addEventListener("click", () => void act(async () => {
 
 // Keep a single set of native controls, inline where the toolbar has room.
 const compact = matchMedia("(max-width: 1099px), (any-pointer: coarse)");
+const volumeControl = $("volume-control");
+const panelLinks = options.querySelector(".panel-links");
 function arrangeToolbar() {
-  if (compact.matches) options.append($("secondary"));
-  else $("more").before($("secondary"));
+  shell.classList.toggle("compact", compact.matches);
+  if (compact.matches) panelLinks.before($("secondary"));
+  else shell.querySelector(".player-toolbar").append($("secondary"));
+  arrangeStage();
+}
+function arrangeStage() {
+  const { width, height } = stage.getBoundingClientRect();
+  const side = getComputedStyle(stage).getPropertyValue("--side").trim() === "1";
+  // The volume row, padding and right thumb group fit at 320px of usable height.
+  const overflow = compact.matches && (side ? !touchControls.hidden && height < 320 : width < 340);
+  if (overflow !== options.contains(volumeControl)) {
+    if (overflow) $("toggle-pads").before(volumeControl);
+    else $("fullscreen").before(volumeControl);
+  }
 }
 compact.addEventListener("change", arrangeToolbar);
 arrangeToolbar();
 $("more").addEventListener("click", () => {
   releaseButtons();
+  $("more").focus({ preventScroll: true });
   options.showModal();
+  options.scrollTop = 0;
 });
 options.addEventListener("close", () => {
-  if (!playing) return;
+  if (!playing || ![document.body, $("more")].includes(document.activeElement)) return;
   screen.focus({ preventScroll: true });
   revealPlayerStage();
 });
 
+for (const panel of ["media", "advanced", "debug"]) {
+  $(`open-${panel}`).addEventListener("click", async () => {
+    options.close();
+    await exitPlayer();
+    const target = panel === "media" ? $("setup") : panel === "advanced" ? $("settings") : $("debug-view");
+    if (panel === "advanced" && !$("settings").open) $("settings").open = true;
+    else if (panel === "debug" && view !== "debug") $("view-debug").click();
+    else if (panel !== "media") void act(pause, { clearError: false });
+    target.focus({ preventScroll: true });
+    target.scrollIntoView({ block: "start" });
+  });
+}
+
 function fullscreenChanged() {
   releaseButtons();
   const expanded = document.fullscreenElement === shell || shell.classList.contains("full-window");
-  (expanded ? screen : $("fullscreen")).focus({ preventScroll: true });
+  if (!document.querySelector("dialog[open]") && (expanded || shell.contains(document.activeElement) || document.activeElement === document.body)) {
+    (expanded ? screen : $("fullscreen")).focus({ preventScroll: true });
+  }
   // Scroll anchoring can keep the media panel in view when the player returns to page flow.
-  if (!expanded) revealPlayerStage();
+  if (!expanded && document.activeElement === $("fullscreen")) revealPlayerStage();
 }
 
 function fullWindow(enabled) {
@@ -652,20 +693,24 @@ $("exit-fullscreen").addEventListener("click", () => {
 });
 document.addEventListener("fullscreenchange", fullscreenChanged);
 document.addEventListener("keydown", event => {
-  if (event.key === "Escape" && shell.classList.contains("full-window") && !options.open) fullWindow(false);
+  if (event.key === "Escape" && shell.classList.contains("full-window") && !document.querySelector("dialog[open]")) fullWindow(false);
 });
-matchMedia("(orientation: portrait)").addEventListener("change", releaseTouchInput);
 window.screen.orientation?.addEventListener("change", releaseTouchInput);
-// The header tracks viewport width and delayed top insets on rotation. The stage
-// also resizes when browser chrome collapses during a scroll toward the media.
-// Fullscreen exit returns focus to its button. Leave media focus and scrolling past the game alone.
+window.addEventListener("resize", releaseTouchInput);
+matchMedia("(orientation: portrait)").addEventListener("change", releaseTouchInput);
+// Follow rotation and delayed safe insets without snapping back when the
+// browser chrome changes height while the user scrolls down to Media.
+let lastWidth;
 const playerLayout = new ResizeObserver(() => {
+  arrangeStage();
+  const width = stage.clientWidth;
   const focused = document.activeElement;
-  if (playing && (focused === screen || focused === $("fullscreen")) && screen.getBoundingClientRect().bottom > 0) {
-    revealPlayerStage();
-  }
+  if (width !== lastWidth && (focused === screen || focused === $("fullscreen")) &&
+      screen.getBoundingClientRect().bottom > 0) revealPlayerStage();
+  lastWidth = width;
 });
-playerLayout.observe(document.querySelector(".site-header"), { box: "border-box" });
+playerLayout.observe(stage);
+playerLayout.observe(shell);
 
 async function act(operation, { current = () => true, clearError = true } = {}) {
   pendingActions++;
@@ -1478,13 +1523,15 @@ try {
     if (biosPicker.open) biosPicker.close();
     void selectBios({ file });
   });
-  $("bios-choose").addEventListener("click", () => {
-    $("bios-choose").focus({ preventScroll: true });
+  function openBiosPicker(event) {
+    event.currentTarget.focus({ preventScroll: true });
     updateBiosPickerSelection();
     biosPicker.showModal();
     render();
     void refreshBiosPicker();
-  });
+  }
+  $("bios-choose").addEventListener("click", openBiosPicker);
+  $("insert-bios").addEventListener("click", openBiosPicker);
   biosPicker.addEventListener("close", render);
   $("bios-open-local").addEventListener("click", () => {
     $("bios").value = ""; // Retry the same file without treating cancellation as a selection.
@@ -1511,13 +1558,15 @@ try {
       render();
     }
   });
-  $("disc-choose").addEventListener("click", () => {
-    $("disc-choose").focus({ preventScroll: true });
+  function openDiscPicker(event) {
+    event.currentTarget.focus({ preventScroll: true });
     updateDiscPickerSelection();
     discPicker.showModal();
     render();
     void refreshDiscPicker();
-  });
+  }
+  $("disc-choose").addEventListener("click", openDiscPicker);
+  $("insert-disc").addEventListener("click", openDiscPicker);
   discPicker.addEventListener("close", render);
   $("disc-open-local").addEventListener("click", () => {
     $("disc").value = ""; // Allow retrying the same files while preserving the active disc on cancel.

@@ -596,6 +596,35 @@ async function denyStorageOnStartup(page, url, now) {
   return worker;
 }
 
+async function compactSaveWarning(browser, url) {
+  const context = await browser.newContext({
+    viewport: { width: 480, height: 240 }, isMobile: true, hasTouch: true, serviceWorkers: "block",
+  });
+  try {
+    const page = await context.newPage();
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 14, left: 44, right: 44, bottom: 20 } });
+    await page.goto(url);
+    await denyStorageOnStartup(page, url);
+    assert(await page.locator("#dpad").isVisible());
+    assert.equal((await page.locator(".player-stage").boundingBox()).width, 392);
+    assert.match(await text(page, "save-warning"), /Could not restore local saves/);
+    const unobstructed = node => {
+      const { x, width, top, bottom } = node.getBoundingClientRect();
+      return [top + 2, (top + bottom) / 2, bottom - 2].every(y =>
+        document.elementFromPoint(x + width / 2, y) === node);
+    };
+    for (const id of ["insert-disc", "insert-bios", "save-warning"]) {
+      assert(await page.locator("#" + id).evaluate(unobstructed), `${id} is unobstructed on startup`);
+    }
+    const recovery = page.locator("#open-save-management");
+    await recovery.scrollIntoViewIfNeeded();
+    assert(await recovery.evaluate(unobstructed), "The entire recovery button is reachable below the media actions");
+    await recovery.tap();
+    await page.waitForFunction(() => document.activeElement.id === "backup-controls");
+  } finally { await context.close(); }
+}
+
 async function retryAfterGuestRead(browser, url) {
   const context = await browser.newContext();
   try {
@@ -1299,6 +1328,7 @@ async function storageFailures(browser, url) {
 }
 
 export async function consoleSaves(browser, url) {
+  await compactSaveWarning(browser, url);
   await cartridgeAfterSoundFailure(browser, url);
   await clockCheckpointAfterRollback(browser, url);
   await replacementAfterSoundFailure(browser, url);

@@ -155,8 +155,10 @@ operations; await their results. Independent reads can use `Promise.all` to shar
 an ordered batch. Input setters remain synchronous host updates. Pause waits for
 already committed fields to finish without resetting the Machine.
 
-The player opens with an idle screen. The Disc and BIOS slots sit beside it on
-wide desktop layouts and follow the display and toolbar on narrow screens.
+The idle screen offers **Insert Disc** and **Select BIOS**. The media slots
+sit beside the player on wide desktops and follow it on narrow screens.
+Use **More → Media** to reach them directly. See the
+[mobile player measurements](validation-issue-367.md).
 
 - **Insert/Change disc** opens **My discs**. Choose a saved copy or use
   **Open local disc…** to open a multi-file picker. You can also drop files on
@@ -179,9 +181,9 @@ wide desktop layouts and follow the display and toolbar on narrow screens.
   Replacing or clearing the disc preserves the firmware selection.
 - **Play** starts accepted media or loads and validates a saved disc selection.
   The same action becomes **Pause** while playing and **Resume** after pausing.
-  Toolbar **Reset**
-  cold-boots accepted media and resumes an existing session when the advanced
-  tools are closed. Play activates audio on the user gesture. If blocked,
+  **Reset** (under **More** on mobile) cold-boots accepted media and
+  resumes an existing session when the advanced tools are closed. Play
+  activates audio on the user gesture. If blocked,
   **Enable audio** retries activation. The **Mute** speaker button preserves the
   selected 0–100% volume. Audio queue, mute and underrun status are available in
   Advanced.
