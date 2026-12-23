@@ -445,12 +445,19 @@ export class StateStore {
         saves.checkRevision(battery, matches => {
           if (!matches) return cancel(conflict());
           try {
+            const next = { ...session, generation, token: head?.token ?? saves.head?.token };
             if (images) {
               store.put([...imagesOf(saves.machine).slice(0, 2), saves.exportBatteryRecovery()], "recovery");
               images.forEach((bytes, i) => battery.put(bytes, KEYS[i]));
               battery.put(head, "head");
+            } else if (session.blob && current?.capturedClock && current.generation === saves.resumeGeneration &&
+                current.token === next.token && equal(saves.battery, current.capturedClock)) {
+              // A paused resume can republish the captured clock while the
+              // battery store still holds a later field from the same session.
+              next.capturedClock = current.capturedClock;
+              next.storedClock = current.storedClock;
             }
-            store.put({ ...session, generation, token: head?.token ?? saves.head?.token }, "session");
+            store.put(next, "session");
           } catch (error) { cancel(error); }
         });
       });
