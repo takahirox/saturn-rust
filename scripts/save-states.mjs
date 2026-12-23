@@ -331,6 +331,9 @@ async function rtcResume(browser, base) {
     await context.addInitScript(() => {
       const post = Worker.prototype.postMessage;
       Worker.prototype.postMessage = function (data, ...args) {
+        if (data.command === "state" && data.action === "checkpoint") {
+          window.departureIntents?.push(data.session.playing);
+        }
         if (data.command === "state" && data.action === "resume") {
           this.addEventListener("message", ({ data: reply }) => {
             if (reply.id === data.id) window.restoredFrame = reply.result?.view.frames;
@@ -388,6 +391,29 @@ async function rtcResume(browser, base) {
     await restored(running);
     assert.deepEqual(await resumePair(page), running);
 
+    // A back/forward cache departure can deliver pagehide before the
+    // document becomes hidden. Both events describe one running session.
+    await page.evaluate(() => {
+      window.departureIntents = [];
+      window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+      Object.defineProperty(document, "hidden", { configurable: true, value: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await page.waitForFunction(() => document.querySelector("#main").getAttribute("aria-busy") === "false");
+    assert.deepEqual(await page.evaluate(() => window.departureIntents), [true]);
+    const departure = await resumePair(page);
+    assert(departure.playing && departure.generation !== running.generation);
+    await page.evaluate(() => {
+      delete document.hidden;
+      document.dispatchEvent(new Event("visibilitychange"));
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    });
+    await page.waitForFunction(() => document.querySelector("#play").textContent === "Pause");
+    // Keep the reload from committing another checkpoint over the one under test.
+    await page.evaluate(async () => (await import("./app.js")).emulator.free());
+    await page.reload();
+    await restored(departure);
+
     // A completed visibility checkpoint retains running intent. Importing
     // even our own clock file afterwards is an explicit replacement.
     await page.evaluate(() => {
@@ -397,9 +423,9 @@ async function rtcResume(browser, base) {
     await waitForGuest(page, async generation => {
       const { emulator } = await import("./app.js");
       return (await emulator.saveState("session")).generation !== generation;
-    }, running.generation);
+    }, departure.generation);
     const hidden = await resumePair(page);
-    assert(hidden.playing && hidden.frames >= running.frames);
+    assert(hidden.playing && hidden.frames >= departure.frames);
     await page.evaluate(async () => {
       const { emulator } = await import("./app.js");
       await emulator.import_battery_recovery(await emulator.export_battery_recovery());
