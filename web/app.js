@@ -656,7 +656,8 @@ document.addEventListener("keydown", event => {
 });
 matchMedia("(orientation: portrait)").addEventListener("change", releaseTouchInput);
 window.screen.orientation?.addEventListener("change", releaseTouchInput);
-// Safe-area padding on the header can settle after the stage reflows on rotation.
+// The header tracks viewport width and delayed top insets on rotation. The stage
+// also resizes when browser chrome collapses during a scroll toward the media.
 // Fullscreen exit returns focus to its button. Leave media focus and scrolling past the game alone.
 const playerLayout = new ResizeObserver(() => {
   const focused = document.activeElement;
@@ -664,7 +665,6 @@ const playerLayout = new ResizeObserver(() => {
     revealPlayerStage();
   }
 });
-playerLayout.observe(stage);
 playerLayout.observe(document.querySelector(".site-header"), { box: "border-box" });
 
 async function act(operation, { current = () => true, clearError = true } = {}) {
