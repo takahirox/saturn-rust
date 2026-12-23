@@ -821,19 +821,18 @@ async function playerLayouts(browser, desktop, url) {
     await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: topInset } });
     await mobile.goto(url);
     await mobile.waitForFunction(() => !document.getElementById("controls").disabled);
-    await mobile.locator("#more").tap();
     const mute = mobile.getByRole("button", { name: "Mute", exact: true });
     await mute.tap();
     await checkMuteIcon(mute, true);
     await mute.tap();
     await checkMuteIcon(mute, false);
-    await mobile.locator("#player-options button").first().tap();
+
     const cartridge = mobile.getByRole("complementary", { name: "Media" }).getByRole("combobox", { name: "Cartridge" });
     await cartridge.tap();
     assert(await cartridge.evaluate(select => select === document.activeElement));
     await mobile.keyboard.press("Escape");
     const longName = "long".repeat(56) + "-star-collector.iso";
-    await mobile.getByRole("button", { name: "Insert disc" }).tap();
+    await mobile.locator("#disc-choose").tap();
     assert(await mobile.evaluate(() => scrollY > 0), "Tapping Insert disc scrolls down to the media slot");
     const [chooser] = await Promise.all([
       mobile.waitForEvent("filechooser"),
@@ -876,6 +875,8 @@ async function playerLayouts(browser, desktop, url) {
     assert.equal(await play.textContent(), "Resume");
 
     const check = async (page, width, height, coarse, fullscreen = false, sideInset = 0) => {
+      // Let the volume control settle after resizing the usable stage.
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       const result = await page.evaluate(fullscreen => {
         const $ = id => document.getElementById(id);
         const rect = node => node.getBoundingClientRect().toJSON();
@@ -891,7 +892,7 @@ async function playerLayouts(browser, desktop, url) {
         return {
           picture, well, controls, dpad: rect($("dpad")), visible, dpr: devicePixelRatio, width: innerWidth, height: innerHeight,
           pointer: matchMedia("(pointer: coarse)").matches, overflow: document.documentElement.scrollWidth > innerWidth,
-          media: rect($("setup")), toolbar: rect(document.querySelector(".player-toolbar")),
+          media: rect($("setup")), stage: rect(document.querySelector(".player-stage")),
           exit: target($("exit-fullscreen")), screenNative: [$("screen").width, $("screen").height],
           scrollable: getComputedStyle(document.body).touchAction === "auto",
           fitsFullscreen: !fullscreen || ($("player-shell").scrollHeight <= innerHeight && $("player-shell").scrollWidth <= innerWidth),
@@ -948,12 +949,21 @@ async function playerLayouts(browser, desktop, url) {
         assert(exit.hit && exit.width >= 44 && exit.height >= 44 && exit.top >= 0 && exit.bottom <= height && exit.left >= 0 && exit.right <= width, JSON.stringify(exit));
         assert(Math.abs(picture.width - Math.min(well.width, well.height * aspect)) < 1);
         if (coarse) assert(controls.every(b => disjoint(result.exit, b)));
-      } else if (coarse) assert(result.media.top >= result.toolbar.bottom);
+      } else if (coarse) assert(result.media.top >= result.stage.bottom);
       else assert(result.media.left >= picture.right);
+      if (coarse) {
+        const start = controls.find(b => b.mask === 128);
+        assert(start.top >= controls.find(b => b.mask === 64).bottom + 8, "Start has a separate row");
+        if (width > height) {
+          assert.equal(well.top, 0, "Landscape has no header");
+          assert.equal(picture.left + picture.right, width, "Equal gutters center the picture");
+        }
+      }
+      return [picture, ...controls];
     };
     const fullscreenCheck = async (page, width, height, coarse, rotation, sideInset = 0) => {
       await enterFullscreen(page);
-      await check(page, width, height, coarse, true, sideInset);
+      const geometry = await check(page, width, height, coarse, true, sideInset);
       if (rotation) {
         const [width, height] = rotation;
         // Resize the emulated device without resizing the native fullscreen window.
@@ -967,6 +977,7 @@ async function playerLayouts(browser, desktop, url) {
       }
       await page.locator("#exit-fullscreen")[coarse ? "tap" : "click"]();
       await page.waitForFunction(() => !document.fullscreenElement && document.activeElement.id === "fullscreen");
+      return geometry;
     };
     for (const [width, height] of [[1280, 720], [1440, 900]]) {
       await desktop.setViewportSize({ width, height });
@@ -974,17 +985,17 @@ async function playerLayouts(browser, desktop, url) {
       await check(desktop, width, height, false);
       await fullscreenCheck(desktop, width, height, false);
     }
-    for (const [width, height] of [[320, 568], [390, 844], [768, 1024], [844, 390], [540, 320], [500, 320], [480, 320]]) {
+    for (const [width, height] of [[320, 568], [390, 844], [768, 1024], [844, 390], [640, 360], [568, 320], [480, 240], [540, 320], [500, 320], [480, 320]]) {
       await mobile.setViewportSize({ width, height });
       await mobile.evaluate(() => scrollTo(0, 0));
-      await check(mobile, width, height, true);
+      const normal = await check(mobile, width, height, true);
       const rotation = width === 320 ? [568, 320] : undefined;
       if (rotation) {
         await mobile.setViewportSize({ width: rotation[0], height: rotation[1] });
         await check(mobile, ...rotation, true);
         await mobile.setViewportSize({ width, height });
       }
-      await fullscreenCheck(mobile, width, height, true, rotation);
+      assert.deepEqual(await fullscreenCheck(mobile, width, height, true, rotation), normal, "Fullscreen preserves mobile geometry");
       assert.deepEqual(await machine(), paused);
     }
     await mobile.setViewportSize({ width: 568, height: 320 });
@@ -1149,7 +1160,7 @@ async function playerAudio(browser, url, failure = "resume") {
     await recovery.focus();
     await page.keyboard.press("Enter");
     await page.waitForFunction(() => document.getElementById("audio-enable").hidden);
-    assert.equal(await page.evaluate(() => document.activeElement.id), touch ? "more" : "screen");
+    assert.equal(await page.evaluate(() => document.activeElement.id), touch ? "mute" : "screen");
     await live("#audio-warning");
     const gestures = await page.evaluate(() => window.audioGestures);
     assert.equal(gestures.length, touch ? 2 : 3);
