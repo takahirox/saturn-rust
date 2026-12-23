@@ -306,7 +306,7 @@ body:has(.full-window, dialog[open]) { overflow: hidden; }
 }
 .player-shell:is(.compact, :fullscreen, .full-window) .player-stage {
   grid-template-areas: "picture picture" "toolbar toolbar";
-  grid-template-rows: minmax(108px, 1fr) auto;
+  grid-template-rows: minmax(min-content, 1fr) auto;
   height: var(--usable-height);
 }
 .player-shell.with-pads:is(.compact, :fullscreen, .full-window) .player-stage {
@@ -318,7 +318,7 @@ body:has(.full-window, dialog[open]) { overflow: hidden; }
   grid-template-columns: minmax(0, 1fr) max-content;
   align-items: stretch;
   /* Two 44px rows, two face rows with a 4px gap, three 8px gaps and the 60px toolbar. */
-  grid-template-rows: minmax(108px, min(75cqw, var(--usable-height) - 264px)) auto auto;
+  grid-template-rows: minmax(min-content, min(75cqw, var(--usable-height) - 264px)) auto auto;
 }
 .player-shell:is(.compact, :fullscreen, .full-window) .picture-stack {
   grid-area: picture;
@@ -329,6 +329,8 @@ body:has(.full-window, dialog[open]) { overflow: hidden; }
 }
 .player-shell:is(.compact, :fullscreen, .full-window) .display-well {
   flex: 1;
+  /* Keep both media buttons inside the picture. Feedback adds to the stacked row's minimum. */
+  min-height: 108px;
   container-type: size;
   padding: 0;
   border-radius: 0;
@@ -337,7 +339,7 @@ body:has(.full-window, dialog[open]) { overflow: hidden; }
   max-width: min(100cqw, calc(100cqh * (var(--display-ratio))));
 }
 .player-shell:is(.compact, :fullscreen, .full-window) .messages {
-  max-height: min(32dvh, 50%);
+  max-height: 32dvh;
   overflow: auto;
   overscroll-behavior: contain;
   padding-inline: 6px;
@@ -354,7 +356,7 @@ body:has(.full-window, dialog[open]) { overflow: hidden; }
 
 .player-shell.compact .player-stage {
   height: auto;
-  grid-template-rows: minmax(108px, min(75cqw, var(--usable-height) - 60px)) auto;
+  grid-template-rows: minmax(min-content, min(75cqw, var(--usable-height) - 60px)) auto;
 }
 .compact :is(.touch-left, .touch-right) { margin-inline: clamp(0px, 50cqw - 144px, 24px); }
 @container player (width < 280px) {
@@ -365,7 +367,7 @@ body:has(.full-window, dialog[open]) { overflow: hidden; }
 @container player (width < 240px) {
   .player-shell.compact.with-pads .player-stage {
     grid-template-areas: "picture picture" "left left" "right right" "toolbar toolbar";
-    grid-template-rows: 108px auto auto auto;
+    grid-template-rows: min-content auto auto auto;
   }
   .touch-left, .touch-right { justify-self: center; }
 }
