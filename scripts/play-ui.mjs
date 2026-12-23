@@ -740,10 +740,19 @@ async function framePacing(browser, url) {
       await page.waitForFunction(from => pacingMachine.state.frames >= from + 2,
         resumeFrom, {polling:10});
       const data = await page.evaluate(async ({hz, quantum, resumed, resumeFrom}) => {
-        // The Worker sets its first deadline before cold compilation. Give
-        // bounded catch-up one pacing budget (16 fields) to settle without
-        // RAF. Count startup from the click as well as testing steady state.
+        // Clearing the Worker's 16-field backlog can take longer than
+        // 270 ms. Starting mid-catch-up counts fields whose deadlines
+        // preceded the sample. Wait for the NTSC guest to come within two
+        // fields of wall time, with a limit for persistently slow hosts.
+        // The separate rate from the Play click still covers all startup.
         await new Promise(resolve => setTimeout(resolve, 270));
+        const fieldMs = 449204000 / 26874100;
+        const warmupDeadline = performance.now() + 1000;
+        while (performance.now() < warmupDeadline) {
+          const completed = pacingMachine.state.frames - resumeFrom;
+          if (performance.now() - resumed <= (completed + 2) * fieldMs) break;
+          await new Promise(resolve => setTimeout(resolve, fieldMs));
+        }
         const before = pacingMachine.state.frames, start = performance.now();
         // No RAF callback is delivered during this interval. Guest execution
         // must continue in its Worker even on a slow host or suspended display.
