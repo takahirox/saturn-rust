@@ -516,7 +516,7 @@ async function resumeSession() {
     stateTarget = session.target ?? "";
     stateStatus("Session restored.");
     if (session.playing) {
-      if (document.hidden) visibilityPause = Promise.resolve();
+      if (document.hidden) visibilityPause = Promise.resolve(true);
       else await startPlaying();
       // Keep the gesture prompt through temporary pauses until WebAudio starts.
       if (!audio.node || audio.context.state !== "running") audio.status("blocked");
@@ -2017,22 +2017,25 @@ try {
   }
   $("screen").addEventListener("blur", releaseButtons);
   window.addEventListener("blur", releaseButtons);
-  window.addEventListener("pagehide", () => { if (!visibilityPause) void pause({ checkpoint: true, intent: playing || pickerPlaying }).catch(() => {}); });
+  // Either event can arrive first. Keep one pause and its original Play
+  // intent until the page returns, even when playback was already paused.
+  function pauseForDeparture() {
+    if (visibilityPause) return;
+    const wasPlaying = playing;
+    const intent = wasPlaying || pickerPlaying;
+    visibilityPause = act(() => pause({ checkpoint: true, intent }), { clearError: false })
+      .then(() => wasPlaying);
+  }
+  window.addEventListener("pagehide", pauseForDeparture);
   document.addEventListener("visibilitychange", async () => {
-    if (document.hidden) {
-      if (visibilityPause) return;
-      const wasPlaying = playing;
-      const paused = act(() => pause({ checkpoint: true, intent: wasPlaying || pickerPlaying }), { clearError: false });
-      if (wasPlaying) visibilityPause = paused;
-      return;
-    }
+    if (document.hidden) return pauseForDeparture();
     const paused = visibilityPause;
     if (!paused) return;
     // Let the Worker finish pausing and checkpointing before checking readiness.
-    await paused;
+    const wasPlaying = await paused;
     if (document.hidden || visibilityPause !== paused) return;
     visibilityPause = null;
-    if ($("play").disabled) return;
+    if (!wasPlaying || $("play").disabled) return;
     enableAudio();
     void act(startPlaying, { clearError: false });
   });

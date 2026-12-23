@@ -125,15 +125,33 @@ Use the three **Recovery** downloads with the ordinary raw import controls
 before loading again. Session-only mode cannot commit a restore.
 
 Automatic restore requires the retained library selections, timing and
-cartridge, a matching console revision, both backup images and the saved
-clock image before offline advancement. Successful restore continues
-emulated time at capture. Normal boot keeps the existing offline clock
-policy. A timestamp-only reanchor of unchanged data updates the matching
-checkpoint token atomically. Another writer, missing media, changed
-configuration, storage denial or a damaged state leaves the normal boot
-and selection controls available. Export current console data before
-reloading after a conflict. For quota errors export and delete unneeded
-states, then retry. Clearing site data removes all local copies.
+cartridge, both matching backup images and a compatible console revision.
+Every native commit still replaces the console token. When only the RTC
+ticks or the host timestamp changes, the battery head can carry the
+generation, original token and 16-byte clock image of the checkpoint this
+Worker last committed or successfully restored. Simply reading a session
+does not grant that permission. A backup write, a change through SETTIME
+or SETSMEM, or an explicit import breaks the link. Older records without
+a link still need an exact token and clock match.
+
+The Worker takes the token, clock and device revisions after flushing
+native saves at the stopped board boundary. Native polling continues
+during hashing. Before publishing, the Worker waits for pending native
+writes and holds further polls through the strict transaction. A change
+to a committed device revision cancels publication. If only the RTC
+advanced, the new checkpoint and its link commit together. The transaction
+also checks the observed session generation and latest native token.
+An abort leaves the previous checkpoint in place. Native writes need
+no copy or rewrite of the checkpoint Blob.
+
+On reopen, a linked checkpoint must match the original clock image,
+including phase, and the current clock-set flag and settings. Gameplay
+continues at the captured field with the latest committed RTC, without
+adding offline time. Normal boot keeps its existing offline clock policy.
+If a newer shared save prevents resume, use **Play** to boot with that
+save. Export unsaved console data before reloading after a tab conflict.
+For quota errors export and delete unneeded states, then retry. Clearing
+site data removes all local copies.
 
 ## Reproducing the checks
 
@@ -157,6 +175,43 @@ to exercise the original scsp-clock guest through startup, two scheduled
 saves 30 seconds apart and Pause. The regression checks that Sound returns
 from the worker without local replay over the full interval. Timing is
 reported separately so a busy host does not set the performance target.
+
+### Interrupted automatic resume (#377)
+
+On `8dd1bdb`, the PWA regression ran Star Collector in one Chrome 159
+tab, waited for the scheduled running checkpoint and advanced several
+more fields. It dispatched pagehide and held the next checkpoint hash.
+IndexedDB showed a different RTC image and console token with the same
+checkpoint generation. Closing the page and reopening offline produced
+“Resume unavailable. Console saves changed since the last checkpoint.”
+The old timestamp exception required an identical clock image. Even
+ordinary subsecond progression broke that match. Separately, stamping
+a Blob at commit could associate it with writes made after capture.
+
+With the fix the same check restored the exact recorded field, disc and
+Play intent. The test also reloads a paused checkpoint, forces native
+polling during hashing, checks the restored RTC and exercises visibility
+loss. A looping original SH-2 guest writes internal memory during hashing
+to check refusal and preservation of the newer byte. Explicit clock
+replacement and a truncated automatic Blob also prevent restore.
+
+Local CI checks passed for fixtures, formatting, native and Wasm builds
+and Clippy, 1,722 native tests and 37 Node tests. The shared run in
+Chrome 159 timed out waiting for fullscreen focus. Both shards passed
+with the pinned Chromium 145 headless shell, including console saves
+and PWA. The aggregate verifier confirmed all 79 groups on the same
+web build.
+
+With Chrome 159, the scsp-clock check advanced 1,793 fields between
+the two periodic saves, with no local Sound replay, audio drops or
+underflows. The second periodic save took 16.7 ms to capture and
+26.1 ms through commit. The maximum overlapping presentation gap was
+29.9 ms. Timings depend on the host and workload.
+
+The original device sequence remains unknown. These local checks do not
+measure OS process kills or installed mobile PWAs. The merge-triggered
+Pages revision and published online and offline reopen still need
+post-merge verification.
 
 ## Local measurements
 

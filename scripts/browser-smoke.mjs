@@ -10,6 +10,7 @@ import { once } from "node:events";
 import { lstat, mkdtemp, readFile, readdir, rm, symlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { createInterface } from "node:readline";
 import { chromium } from "playwright";
 import { rawMode1 } from "./raw-media-fixture.mjs";
 import { videoTransactions } from "./video-transactions.mjs";
@@ -107,8 +108,9 @@ with BrowserServer(("127.0.0.1", 0), SimpleHTTPRequestHandler) as server:
     const timer = setTimeout(() => reject(new Error("Static server did not start")), 10000);
     server.once("error", (error) => { clearTimeout(timer); reject(error); });
     server.once("exit", (code) => { clearTimeout(timer); reject(new Error(`Static server exited: ${code}`)); });
-    server.stdout.on("data", (data) => {
-      const match = String(data).match(/port (\d+)/);
+    // Unbuffered Python can write the prefix, digits and newline separately.
+    createInterface({ input: server.stdout }).on("line", (line) => {
+      const match = line.match(/^port (\d+)$/);
       if (match) { clearTimeout(timer); resolve(`http://127.0.0.1:${match[1]}`); }
     });
   });

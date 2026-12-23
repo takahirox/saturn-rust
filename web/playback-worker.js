@@ -366,6 +366,7 @@ async function savePoint({ action, session, target: id }) {
   if (saves.error) throw saves.error;
   video.activate();
   machine.flush_video_output();
+  const native = automatic && states.capture();
   const rendering = video.state("capture", { boundary: machine.video_boundary(), preview: !automatic });
   let picture, board;
   try { board = machine.save_state(); }
@@ -374,7 +375,7 @@ async function savePoint({ action, session, target: id }) {
   // All bytes are now owned. Playback can overlap hashing and strict storage.
   if (playWanted) await start(playOptions);
   const blob = await packState(board, picture.bytes);
-  if (automatic) await states.writeSession({ ...session, blob });
+  if (automatic) await states.writeCheckpoint({ ...session, blob }, native);
   else id = await states.update(identity(), id, { blob, preview: thumbnail(picture) });
   return { id, size: blob.size, captureMs };
 }
@@ -391,10 +392,10 @@ async function restorePoint({ action, target: id, file }) {
     if (action === "import") {
       return { id: await states.update(identity(), "", { blob, preview: thumbnail(picture) }) };
     }
-    saves.restoringState = true;
+    saves.stateTransaction = true;
     while (saves.saving) await saves.saving;
     if (saves.error) throw saves.error;
-    if (automatic) await states.validateResume(session, next);
+    const resume = automatic ? await states.validateResume(session, next) : undefined;
     // Drain both Sound streams before switching the Machine they write to.
     await sound.reset();
     await video.state("swap");
@@ -410,13 +411,13 @@ async function restorePoint({ action, target: id, file }) {
     machine = next;
     sound.remoteOn = false;
     sound.machine = machine;
-    states.installed(machine);
+    states.installed(machine, resume);
     input = {};
     epoch++;
     lastSize = [picture.width, picture.height];
     return { ...picture, epoch, view: view(), coverOpen: machine.state_cover_open() };
   } finally {
-    saves.restoringState = false;
+    saves.stateTransaction = false;
     // Cleanup cannot veto a commit or mask an earlier transaction error.
     try { unused.free(); } catch (error) { console.warn("Machine cleanup failed", error); }
     try { video.discard(); } catch (error) { console.warn("Renderer cleanup failed", error); }
