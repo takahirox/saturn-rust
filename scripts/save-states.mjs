@@ -328,36 +328,46 @@ export async function saveStates(browser, base) {
     await ready();
     assert.equal(await clocks(), 0);
 
-    await click("play");
-    await waitForGuest(page, async () => (await import("./app.js")).emulator.state.frames > 2);
-    await click("play");
-    await saved();
-    assert(await clocks() > 0);
-    // Fail only the first startup session read. Reset must still retire the
-    // durable checkpoint even though this page fell back to normal boot.
-    await page.evaluate(() => { sessionStorage.holdState = "session"; });
-    await page.reload();
-    await page.waitForFunction(() => Boolean(window.releaseState));
-    await page.workers().find(w => w.url().endsWith("/playback-worker.js")).evaluate(() => {
-      const get = IDBObjectStore.prototype.get;
-      IDBObjectStore.prototype.get = function (key) {
-        if (this.name === "states" && key === "session") {
-          IDBObjectStore.prototype.get = get;
-          throw new Error("Interrupted session read");
-        }
-        return get.call(this, key);
-      };
-    });
-    await page.evaluate(() => window.releaseState());
-    await ready();
-    assert.match(await page.locator("#state-status").textContent(), /Interrupted session read/);
-    assert.equal(await clocks(), 0);
-    const discarded = await storedProgress(page);
-    await click("restart");
-    assert.notEqual((await storedProgress(page)).generation, discarded.generation);
-    await page.reload();
-    await ready();
-    assert.equal(await clocks(), 0);
+    // Interrupt the first session read, then both startup reads and Reset.
+    // In the latter case Reset must wait for an explicit retry after recovery.
+    for (const persistent of [false, true]) {
+      await click("play");
+      await waitForGuest(page, async () => (await import("./app.js")).emulator.state.frames > 2);
+      await click("play");
+      await saved();
+      assert(await clocks() > 0);
+      await page.evaluate(() => { sessionStorage.holdState = "session"; });
+      await page.reload();
+      await page.waitForFunction(() => Boolean(window.releaseState));
+      const playback = page.workers().find(w => w.url().endsWith("/playback-worker.js"));
+      await playback.evaluate(persistent => {
+        const get = IDBObjectStore.prototype.get;
+        self.restoreReads = () => { IDBObjectStore.prototype.get = get; };
+        IDBObjectStore.prototype.get = function (key) {
+          if (this.name === "states" && key === "session") {
+            if (!persistent) self.restoreReads();
+            throw new Error("Interrupted session read");
+          }
+          return get.call(this, key);
+        };
+      }, persistent);
+      await page.evaluate(() => window.releaseState());
+      await ready();
+      assert.match(await page.locator("#state-status").textContent(), /Interrupted session read/);
+      assert.equal(await clocks(), 0);
+      const discarded = await storedProgress(page);
+      await click("restart");
+      if (persistent) {
+        assert.match(await page.locator("#state-status").textContent(), /Reset cancelled.*Retry/);
+        assert.deepEqual(await storedProgress(page), discarded);
+        await playback.evaluate(() => self.restoreReads());
+        await click("restart");
+      }
+      assert.notEqual((await storedProgress(page)).generation, discarded.generation);
+      await page.reload();
+      await ready();
+      assert.equal(await clocks(), 0);
+    }
 
     // A second owner commits new native data while the manual picker is
     // open. Neither an explicit Load nor automatic resume can overwrite it.

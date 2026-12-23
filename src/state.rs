@@ -172,6 +172,14 @@ impl Machine {
             || next.state_config() != self.state_config()
             || !next.fast.between_fields()
             || !next.bus.state_memory_valid()
+            || !next.cached_issue.iter().enumerate().all(|(i, issue)| {
+                issue.as_ref().is_none_or(|issue| {
+                    let cpu = if i == 0 { &next.cpu } else { &next.slave };
+                    next.cpu_boundary[i].is_none()
+                        && next.cpu_reset_vectors[i].is_none()
+                        && next.bus.cached_issue_valid(i, cpu, issue)
+                })
+            })
         {
             return Err(INVALID);
         }
@@ -205,12 +213,17 @@ pub(crate) fn assert_rejected_progress(
     live.reset(crate::Boot::ExternalBios(&vec![0; crate::bus::BIOS_SIZE]))
         .unwrap();
     setup(&mut live.bus);
+    assert_rejected_machine(&live, |candidate| corrupt(&mut candidate.bus));
+}
+
+#[cfg(test)]
+pub(crate) fn assert_rejected_machine(live: &Machine, corrupt: impl FnOnce(&mut Machine)) {
     let before = live.save_state().unwrap();
     let mut candidate = live.prepare_state(&before).unwrap();
     candidate
         .import_backup_ram(&vec![42; crate::backup::BACKUP_SIZE])
         .unwrap();
-    corrupt(&mut candidate.bus);
+    corrupt(&mut candidate);
     let malformed = candidate.save_state().unwrap();
     assert_eq!(live.prepare_state(&malformed).err(), Some(INVALID));
     assert!(live.save_state().unwrap() == before);

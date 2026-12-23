@@ -179,6 +179,23 @@ impl Decoder {
         self.next = DECODE;
         self.packs = 0;
     }
+    pub(super) fn timing_valid(&self) -> bool {
+        // Both active counters are subtracted in clocks() before any advance.
+        self.input.as_ref().is_none_or(|i| {
+            i.frames <= u64::from(u32::MAX - i.first)
+                && i.origin <= u64::from(u32::MAX)
+                && i.next == i.origin + ((i.frames + 1) * HZ).div_ceil(75)
+                && i.elapsed < i.next
+                && i.next - i.elapsed <= u64::from(u32::MAX)
+        }) && self.stream.is_none_or(|(first, _)| {
+            self.input.is_some()
+                && self.packs / 4 <= u64::from(u32::MAX - first)
+                && self.next == DECODE + (self.packs * HZ).div_ceil(300)
+                && self.elapsed < self.next
+                && self.next - self.elapsed <= HZ.div_ceil(300)
+        })
+    }
+
     pub fn clocks(&self) -> u32 {
         let input = self
             .input
@@ -313,6 +330,7 @@ mod tests {
                     // Passive reads must not move either pointer.
                     let _ = (d.front(), d.bytes(0));
                 }
+                assert!(d.timing_valid());
                 assert_eq!(d.written, n);
                 d.advance(1, Some(&media));
                 assert_eq!(d.written, n + 1);

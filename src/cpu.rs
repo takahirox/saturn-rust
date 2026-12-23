@@ -380,6 +380,10 @@ impl Cpu {
         &self.state
     }
 
+    pub(crate) fn cached_pipeline_valid(&self) -> bool {
+        self.load_pipeline.state_valid()
+    }
+
     pub(crate) fn decoded_opcode(&self) -> Option<u16> {
         self.fetch.decoded_opcode(self.state.pc)
     }

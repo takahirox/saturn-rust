@@ -88,6 +88,7 @@ fn elapsed_barriers_match_literal_cycles_for_arithmetic_trace_fault_reset_and_dr
                         );
                     }
                     for s in [&mut fast, &mut literal] {
+                        assert!(s.transactions.request_valid(s));
                         match target {
                             257 => s.scsp.write16(0x41E, 0x20).unwrap(),
                             1021 => s.scsp.write16(0x420, 0x20).unwrap(),

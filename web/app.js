@@ -441,19 +441,28 @@ async function forgetSession({ keepTarget = false } = {}) {
   } catch (error) { stateError(error); }
 }
 
+// A successful empty read is different from never seeing the session store.
+// StateStore pins the observed generation and compares it again at commit.
+let sessionReadPending = true;
+async function readSession() {
+  const session = await emulator.saveState("session");
+  checkpointGeneration = session?.generation;
+  sessionReadPending = false;
+  return session;
+}
+
 async function resumeSession() {
   try {
     let session;
     try {
-      session = await emulator.saveState("session");
+      session = await readSession();
     } catch (error) {
       // Fall back to normal boot, but pin the generation for Reset before
       // enabling controls. A later write from another tab must still win.
-      checkpointGeneration = (await emulator.saveState("session"))?.generation;
+      await readSession();
       throw error;
     }
     if (!session) return;
-    checkpointGeneration = session.generation;
     const discarded = localStorage.getItem(discardedTimeline);
     if (!session.timeline || !session.generation || discarded === session.timeline ||
         discarded?.split(",").includes(session.generation)) {
@@ -1701,7 +1710,15 @@ try {
   });
   $("restart").addEventListener("click", async () => {
     if ($("restart").disabled) return;
-    if (options.open) options.close();
+    // Check before mounting a deferred disc or changing the running machine.
+    // Without a known generation even the local fallback cannot retire it.
+    if (sessionReadPending && !checkpointGeneration) {
+      await act(async () => {
+        try { await readSession(); }
+        catch (error) { stateStatus("Reset cancelled. Retry when local storage is available. " + error.message); }
+      });
+      if (sessionReadPending) return;
+    }
     if (deferredDisc) {
       await act(() => selectDisc({ entry: deferredDisc }));
       return;

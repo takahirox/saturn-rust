@@ -270,6 +270,10 @@ pub(super) struct LoadPipeline {
     pub issue_overlap: u32,
 }
 impl LoadPipeline {
+    pub(super) fn state_valid(&self) -> bool {
+        self.dependency <= 33 && self.next_ex != Some(u64::MAX)
+    }
+
     /// A split IF has already consumed the preceding load's WB interlock.
     /// A retained MA/EX clock still needs the ordinary issue path.
     pub fn scalar_ready(&self) -> bool {

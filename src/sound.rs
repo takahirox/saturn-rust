@@ -785,7 +785,7 @@ impl Sound {
             && self.scsp.output.len() <= BUFFER_FRAMES * 2
             && self.scsp.output.len().is_multiple_of(2)
             && self.scsp.pcm_state_valid(self.scsp_tick)
-            && self.transactions.request_valid()
+            && self.transactions.request_valid(self)
             && self
                 .memory
                 .state_valid(if self.first_cpu_request.is_some() {

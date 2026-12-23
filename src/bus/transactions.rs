@@ -2048,6 +2048,21 @@ impl Bus {
                 .completed,
         )
     }
+    // A private branch can only be suspended on its bounded IF wait.
+    pub(super) fn cached_branch_window(&self, index: usize) -> Option<(u64, u64)> {
+        let journal = self.transactions.journals[index].borrow();
+        let (wait, end) = if let Some(wait) = journal.pipeline_wait {
+            (wait.requested, wait.completes)
+        } else if let [(Operation::PipelineWait(wait), Ok(0))] = journal.operations.as_slice() {
+            (*wait, self.main_clocks)
+        } else {
+            return None;
+        };
+        let start = end.checked_sub(u64::from(wait))?;
+        ((1..=8).contains(&wait) && (start..=end).contains(&self.main_clocks))
+            .then_some((start, end))
+    }
+
     pub(super) fn queue_cached_pipeline_wait(&mut self, processor: Processor, clocks: u32) {
         let journal = self.transactions.journals[processor as usize].get_mut();
         debug_assert!(journal.pipeline_wait.is_none() && !journal.completed && clocks != 0);

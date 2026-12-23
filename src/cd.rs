@@ -16,6 +16,9 @@ fn data_port(address: u32) -> bool {
 const HZ: u64 = 26_874_100;
 // Three stopped report intervals allow the guest to observe BUSY and WAIT.
 const RECOGNITION_CLOCKS: u32 = (HZ / 20) as u32;
+const COMMAND_CLOCKS: u32 = 1075;
+const SEEK_CLOCKS: u32 = 26_875;
+const AUTH_CLOCKS: u32 = (HZ * 2 / 75) as u32;
 const CMOK: u16 = 1;
 const DRDY: u16 = 2;
 const CSCT: u16 = 4;
@@ -502,12 +505,42 @@ impl CdBlock {
         }
     }
 
+    fn timing_valid(&self) -> bool {
+        let standby = u64::from(self.standby_seconds) * HZ;
+        self.phase < HZ
+            && self.report_phase < HZ
+            && standby != 0
+            && self.pause_clocks <= standby
+            && self.seeking <= SEEK_CLOCKS + crate::cd_rw::PREROLL
+            && self
+                .authentication
+                .is_none_or(|(left, _)| (1..=AUTH_CLOCKS).contains(&left))
+            && self
+                .pending
+                .is_none_or(|(_, left)| self.enabled && (1..=COMMAND_CLOCKS).contains(&left))
+            && (!self.pending_cancelled || self.pending.is_some())
+            && self.rw.timing_valid()
+            && self.quiet_clocks.is_none_or(|quiet| {
+                // Deferred clocks must stop strictly before the first real edge.
+                self.enabled
+                    && self.can_defer_clocks()
+                    && quiet.elapsed > 0
+                    && quiet.elapsed < quiet.next_event
+                    && quiet.next_event
+                        == self.phase_deadline(
+                            self.command_deadline(u32::MAX),
+                            75 * u64::from(self.drive_speed()),
+                        )
+            })
+    }
+
     pub(crate) fn state_valid(&self) -> bool {
         let length = |n| matches!(n, 2048 | 2336 | 2340 | 2352);
         let connector = |n| n == 255 || usize::from(n) < SELECTORS;
         self.drive_work_valid()
             && self.audio_index < 588
             && matches!(self.speed, 1 | 2)
+            && self.timing_valid()
             && length(self.get_length)
             && length(self.put_length)
             && self.filters.iter().all(|f| connector(f.yes) && connector(f.no))
@@ -969,7 +1002,7 @@ impl CdBlock {
                     self.hirq.set(self.hirq.get() & !CMOK);
                     // Bounded functional command latency within the documented
                     // command response envelope; no instantaneous host callback.
-                    self.pending = Some((self.request, 1075));
+                    self.pending = Some((self.request, COMMAND_CLOCKS));
                 }
             }
             _ => return Err(Self::error(address, 2)),
@@ -1793,9 +1826,9 @@ impl CdBlock {
                     .and_then(|m| m.track(start))
                     .is_some_and(|t| t.mode == TrackMode::Audio)
             {
-                crate::cd_rw::PREROLL + 26_875
+                crate::cd_rw::PREROLL + SEEK_CLOCKS
             } else {
-                26_875
+                SEEK_CLOCKS
             }
         };
         if self.init_flags & 2 != 0 && self.seeking > crate::cd_rw::PREROLL {
@@ -2332,7 +2365,7 @@ impl CdBlock {
                 self.repeat = 0;
                 self.repeats = 0;
                 self.phase = 0;
-                self.seeking = 26_875;
+                self.seeking = SEEK_CLOCKS;
                 self.playing = true;
                 self.retry_attempts = 0;
                 self.status = 4;
@@ -2462,7 +2495,7 @@ impl CdBlock {
                 self.authenticated = 0;
                 // Two 75 Hz frames are a bounded model latency, not a measured
                 // security-ring seek. Completion is separate from CMOK.
-                self.authentication = Some(((HZ * 2 / 75) as u32, result));
+                self.authentication = Some((AUTH_CLOCKS, result));
                 self.status = 0;
                 self.report(false);
             }
@@ -2618,7 +2651,7 @@ impl CdBlock {
                 }
                 self.at_home = false;
                 self.status = 4;
-                self.seeking = 26_875;
+                self.seeking = SEEK_CLOCKS;
             }
             0x12 => {
                 if self.media.is_none() {
@@ -2715,7 +2748,7 @@ impl CdBlock {
                     self.fad = job.next;
                     // Same deterministic seek policy as CD play/seek. No claim
                     // of measured head movement or console seek timing.
-                    self.seeking = 26_875;
+                    self.seeking = SEEK_CLOCKS;
                     self.status = 4;
                     return Some(false);
                 }
@@ -2858,6 +2891,27 @@ mod quiet_clock_tests {
         assert_eq!(t.bytes.len(), 2048 + 2324);
         t.delete.as_mut().unwrap().1.pop();
         assert!(!cd.state_valid());
+    }
+
+    #[test]
+    fn restore_rejects_invalid_cd_deadlines() {
+        let setup = |bus: &mut crate::bus::Bus| {
+            let cd = &mut bus.cd;
+            cd.set_quiet_clock_enabled(true);
+            cd.write16(REGISTERS + 0x24, 0).unwrap();
+            cd.advance(1);
+            assert_eq!(cd.clocks_to_event(), COMMAND_CLOCKS - 1);
+        };
+        for corrupt in [
+            (|cd: &mut CdBlock| cd.phase = HZ + 1) as fn(&mut CdBlock),
+            |cd| cd.report_phase = HZ,
+            |cd| cd.pending.as_mut().unwrap().1 = 0,
+            |cd| cd.pause_clocks = u64::MAX,
+            |cd| cd.quiet_clocks.as_mut().unwrap().elapsed = COMMAND_CLOCKS,
+            |cd| cd.quiet_clocks.as_mut().unwrap().next_event += 1,
+        ] {
+            crate::state::assert_rejected_progress(setup, |bus| corrupt(&mut bus.cd));
+        }
     }
 
     #[test]
