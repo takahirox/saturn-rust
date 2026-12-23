@@ -425,6 +425,9 @@ function animate() {
   if (playing) pollGamepads();
   requestAnimationFrame(animate);
 }
+function revealPlayerStage() {
+  shell.querySelector(".player-stage").scrollIntoView({ block: "nearest", inline: "nearest" });
+}
 async function startPlaying() {
   visibilityPause = null;
   playing = true;
@@ -432,7 +435,7 @@ async function startPlaying() {
   audio.setPaused(true);
   screen.focus({ preventScroll: true });
   if (!document.fullscreenElement && !shell.classList.contains("full-window")) {
-    shell.querySelector(".player-stage").scrollIntoView({ block: "nearest", inline: "nearest" });
+    revealPlayerStage();
   }
   await emulator.play();
 }
@@ -608,6 +611,8 @@ function fullscreenChanged() {
   releaseButtons();
   const expanded = document.fullscreenElement === shell || shell.classList.contains("full-window");
   (expanded ? screen : $("fullscreen")).focus({ preventScroll: true });
+  // Scroll anchoring can keep the media panel in view when the player returns to page flow.
+  if (!expanded) revealPlayerStage();
 }
 
 function fullWindow(enabled) {
