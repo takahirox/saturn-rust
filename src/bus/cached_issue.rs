@@ -4,7 +4,7 @@ use super::{Bus, BusError, Cache, Cell, Memory, Processor, cached::ordinary_memo
 use crate::cache::CacheTouch;
 use crate::cpu::{CachedInstruction, Cpu, PreparedBranch};
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CachedLoad {
     pub(crate) plan: CachedInstruction,
     pub(crate) future: u16,
@@ -12,14 +12,14 @@ pub(crate) struct CachedLoad {
     pub(super) cd_word: bool,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CachedStore {
     pub(crate) plan: CachedInstruction,
     pub(crate) future: u16,
     pub(crate) value: u32,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CachedBranch {
     plan: PreparedBranch,
     touches: [Option<CacheTouch>; 5],

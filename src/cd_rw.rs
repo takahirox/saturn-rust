@@ -87,12 +87,13 @@ pub(crate) fn decode(mut bytes: [u8; 24]) -> ([u8; 24], bool) {
     (bytes, !valid)
 }
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 struct Pack {
     bytes: [u8; 24],
     error: bool,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Acquisition {
     first: u32,
     elapsed: u64,
@@ -118,7 +119,7 @@ impl Acquisition {
         debug_assert!(self.packs.len() <= 8);
     }
 }
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Decoder {
     ring: [Pack; 24],
     written: u64,

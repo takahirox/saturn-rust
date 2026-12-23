@@ -17,7 +17,7 @@ const {values} = parseArgs({options:{
   "min-colors":{type:"string",default:"1"},label:{type:"string",default:"player"},
   unpaced:{type:"boolean",default:false},throttle:{type:"string",default:"1"},gpu:{type:"boolean",default:false},"expect-sound-worker":{type:"boolean",default:false},
   // "timed" keeps the SH-2 cache and bus models the player drops by default.
-  cpu:{type:"string"},
+  cpu:{type:"string"}, states:{type:"boolean",default:false},
 }});
 const web = resolve(values.web), pkg = resolve(values.pkg ?? web + "/pkg"), label = values.label;
 const warmup = Number(values.warmup), seconds = Number(values.seconds), runs = Number(values.runs), minColors = Number(values["min-colors"]);
@@ -67,9 +67,10 @@ for (const file of ["saturn_rust.js", "saturn_rust_bg.wasm", "saturn_rust_compat
   // window shows which thread limits playback.
   const prelude = `{
     const factor = ${throttle - 1}; let depth = 0, debt = 0, busy = 0;
+    let memory;
     const channel = new BroadcastChannel("benchmark-busy");
-    setInterval(() => channel.postMessage({ worker: location.pathname, busy, at: performance.timeOrigin + performance.now() }), 200);
-    const wrap = exports => Object.fromEntries(Object.entries(exports).map(([name, value]) =>
+    setInterval(() => channel.postMessage({ worker: location.pathname, busy, wasmBytes:memory?.buffer.byteLength, at: performance.timeOrigin + performance.now() }), 200);
+    const wrap = exports => { memory = exports.memory; return Object.fromEntries(Object.entries(exports).map(([name, value]) =>
       [name, typeof value !== "function" ? value : function (...args) {
         if (depth++) try { return value.apply(this, args); } finally { depth--; }
         const started = performance.now();
@@ -78,7 +79,7 @@ for (const file of ["saturn_rust.js", "saturn_rust_bg.wasm", "saturn_rust_compat
           if (debt >= 1) { const spin = performance.now(), until = spin + debt; while (performance.now() < until); debt -= performance.now() - spin; }
           busy += performance.now() - started;
         }
-      }]));
+      }])); };
     const result = value => value instanceof WebAssembly.Instance ? { exports: wrap(value.exports) }
       : { ...value, instance: { exports: wrap(value.instance.exports) } };
     const streaming = WebAssembly.instantiateStreaming, instantiate = WebAssembly.instantiate;
@@ -206,6 +207,17 @@ try {
     state.timer = setInterval(() => state.ticks++, 1);
   }, events);
   if (values["display-filter"]) await page.getByLabel("Display filter", { exact: true }).selectOption(values["display-filter"]);
+  if (values.states) await page.evaluate(() => {
+    const s = playbackMeasurement, emulator = s.app.emulator;
+    const command = emulator.saveState.bind(emulator);
+    s.checkpoints = [];
+    emulator.saveState = async (action, options) => {
+      const start = performance.now();
+      const result = await command(action, options);
+      if (action === "checkpoint") s.checkpoints.push({ ...result, totalMs: performance.now() - start });
+      return result;
+    };
+  });
   if (await page.locator("#audio-enable").isVisible()) await page.locator("#audio-enable").click();
   await playback.click();
   await page.waitForFunction(() => playbackMeasurement.app.audio.context?.state === "running");
@@ -271,6 +283,16 @@ try {
         size: gl ? [gl.drawingBufferWidth, gl.drawingBufferHeight] : [canvas.width, canvas.height],
         dpr: devicePixelRatio, peakPendingFrames: producer?.peakPendingFrames },
       soundTransport:producer?.soundTransport ?? null};
+  });
+  if (values.states) final.states = await page.evaluate(async () => {
+    const s = playbackMeasurement;
+    const start = performance.now();
+    await s.app.emulator.saveState("resume");
+    const restoreMs = performance.now() - start;
+    // Linear memories only grow. Wait for the next benchmark report.
+    await new Promise(resolve => setTimeout(resolve, 300));
+    return { checkpoints:s.checkpoints, restoreMs,
+      wasmBytes:Object.fromEntries(Object.entries(s.busy).map(([name, data]) => [name, data.wasmBytes])) };
   });
   if (values.capture) await page.locator("#screen").screenshot({path:resolve(values.capture)});
   assert.equal(errors.length, 0, JSON.stringify(errors)); assert.equal(requests.length, 0);

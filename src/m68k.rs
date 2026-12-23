@@ -11,7 +11,7 @@ const X: u16 = 16;
 const S: u16 = 0x2000;
 const T: u16 = 0x8000;
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct State {
     pub d: [u32; 8],
     pub a: [u32; 8],
@@ -44,6 +44,7 @@ impl Default for State {
 }
 #[derive(Clone, Default)]
 #[cfg_attr(any(test, feature = "kernel-experiment"), derive(Debug))]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct M68k {
     pub state: State,
     opcode: u16,
@@ -66,7 +67,7 @@ pub struct M68k {
 }
 /// The 68000 retains at most its instruction word and one lookahead word.
 /// Keep both inline: instruction/bus replay clones this queue very frequently.
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 struct Prefetch {
     len: u8,
     words: [(u32, u16); 2],

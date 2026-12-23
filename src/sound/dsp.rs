@@ -8,10 +8,14 @@ use super::{BusError, RamConfig, Scsp};
 #[derive(Clone)]
 #[cfg_attr(test, derive(PartialEq, Eq))]
 #[cfg_attr(any(test, feature = "kernel-experiment"), derive(Debug))]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Dsp {
+    #[serde(with = "serde_big_array::BigArray")]
     coefficients: [u16; 64],
     addresses: [u16; 32],
+    #[serde(with = "serde_big_array::BigArray")]
     program: [[u16; 4]; 128],
+    #[serde(with = "serde_big_array::BigArray")]
     temp: [i32; 128],
     mems: [i32; 32],
     pub mix: [i32; 16],

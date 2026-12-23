@@ -3,7 +3,7 @@
 //! or already-published writes. Other clock domains see data at completion.
 use super::*;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Operation {
     InternalWait(u32),
     FinishClocks(u32),
@@ -47,6 +47,7 @@ impl Operation {
 
 #[derive(Clone, Copy)]
 #[cfg_attr(any(test, feature = "kernel-experiment"), derive(Debug))]
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Completed {
     key: u64,
     result: Result<u32, u32>,
@@ -57,6 +58,7 @@ struct Completed {
 
 #[derive(Default, Clone)]
 #[cfg_attr(any(test, feature = "kernel-experiment"), derive(Debug))]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Transactions {
     // Successful replay is the hot path. Keep large diagnostic errors out of
     // each completed access; their original values remain available by index.
@@ -75,6 +77,7 @@ pub(super) struct Transactions {
 }
 #[derive(Default, Clone)]
 #[cfg_attr(any(test, feature = "kernel-experiment"), derive(Debug))]
+#[derive(serde::Serialize, serde::Deserialize)]
 struct ResetSequence {
     word: usize,
     high: u16,

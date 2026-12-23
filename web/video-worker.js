@@ -2,7 +2,7 @@
 // CPU execution or authoritative device state; it consumes owned video data.
 import init, { VideoRenderer } from "./pkg/saturn_rust.js";
 
-let renderer, presentationPort;
+let renderer, presentationPort, staged;
 let replayMs = 0;
 let nextChunk = 0;
 let nextFrame = 0;
@@ -22,6 +22,42 @@ self.onmessage = ({ data }) => {
     if (data.type === "presentation-port") {
       if (presentationPort || nextFrame !== 0 || !data.port) throw new Error("Unexpected presentation port");
       presentationPort = data.port;
+      return;
+    }
+    // The same FIFO orders all preceding video writes before the snapshot.
+    if (data.type === "state") {
+      try {
+        let bytes, pixels, width, height;
+        if (data.action === "capture") {
+          if (Number(renderer.frames()) !== data.fields) throw new Error("Video boundary changed");
+          bytes = renderer.save_state();
+          if (data.preview) {
+            pixels = renderer.framebuffer();
+            width = renderer.width();
+            height = renderer.height();
+          }
+        } else if (data.action === "prepare") {
+          staged = VideoRenderer.prepare_state(data.bytes);
+          if (Number(staged.frames()) !== data.fields) throw new Error("Mismatched renderer field");
+          pixels = staged.framebuffer();
+          width = staged.width();
+          height = staged.height();
+          if (pixels.length !== width * height * 4) throw new Error("Invalid state image");
+        } else if (data.action === "swap") {
+          if (!staged) throw new Error("No prepared renderer");
+          // Keep the old owner until the console transaction commits.
+          [renderer, staged] = [staged, renderer];
+        } else {
+          staged?.free();
+          staged = null;
+        }
+        self.postMessage({ type: "state", bytes, pixels, width, height },
+          [bytes?.buffer, pixels?.buffer].filter(Boolean));
+      } catch (error) {
+        staged?.free();
+        staged = null;
+        self.postMessage({ type: "state", error: String(error?.message ?? error) });
+      }
       return;
     }
     if (data.type === "chunk") {

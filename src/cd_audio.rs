@@ -2,7 +2,7 @@
 //! H(s)=(1+15e-6*s)/(1+50e-6*s). A bilinear transform at 44.1 kHz
 //! gives (2323-323*z^-1)/(5410-3410*z^-1). Carry Q24 history so
 //! rounding does not accumulate DC loss; native and Wasm use the same integers.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Deemphasis {
     input: [i16; 2],
     output: [i64; 2],

@@ -16,9 +16,11 @@ const CARRY: u32 = 1 << 20;
 const OVERFLOW: u32 = 1 << 19;
 const END: u32 = 1 << 18;
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Dsp {
+    #[serde(with = "serde_big_array::BigArray")]
     program: [u32; 256],
+    #[serde(with = "crate::state::matrix")]
     data: [[u32; 64]; 4],
     ct: [u8; 4],
     pc: u8,
@@ -41,7 +43,7 @@ pub(super) struct Dsp {
     repeat: Option<u8>,
     dma: Option<Dma>,
 }
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Dma {
     bank: u8,
     write: bool,

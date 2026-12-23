@@ -42,7 +42,7 @@ pub const WRAM_SIZE: usize = 1024 * 1024;
 pub const LOW_WRAM: u32 = 0x0020_0000;
 pub const HIGH_WRAM: u32 = 0x0600_0000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Processor {
     Master = 0,
     Slave = 1,
@@ -106,7 +106,7 @@ impl Memory for ExternalBus<'_> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BusError {
     Smpc(crate::smpc::diagnostics::AccessFault),
     /// Internal scheduler suspension; never an architectural address error.
@@ -425,17 +425,24 @@ pub trait Memory {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Bus {
     #[cfg(any(test, feature = "sound-worker"))]
+    #[serde(skip)]
     pub(crate) sound_rendezvous: sound_rendezvous::Rendezvous,
     #[cfg(any(test, feature = "sound-worker"))]
+    #[serde(skip)]
     pub(crate) remote_sound: remote_sound::RemoteSound,
+    #[serde(skip)]
     loop_probe: Option<Box<loop_probe::LoopProbe>>,
     transactions: transactions::Transactions,
     inline: Option<transactions::InlineProgress>,
     // Retain host retirement-buffer capacity between cached bursts.
+    #[serde(skip)]
     cached_retirement_points: Vec<cached::Retirement>,
+    #[serde(skip)]
     cached_fill_storage: crate::cache::CachedLines,
+    #[serde(skip)]
     cached_bus_events: Vec<cached::BusEvent>,
     #[cfg(test)]
     cached_idle_division_reads: bool,
@@ -449,11 +456,13 @@ pub struct Bus {
     hirq_regional_fold_counts: [u64; 4],
     #[cfg(test)]
     hirq_window_resident_words: bool,
+    #[serde(skip)]
     cached_passive_checkpoints: cached::PassiveCheckpoints,
     #[cfg(test)]
     pub(crate) hirq_early_entry_enabled: bool,
     #[cfg(test)]
     pub(crate) hirq_early_entry_counts: [u64; 4],
+    #[serde(skip)]
     hirq_early_entries: [Option<cached::hirq_entry::Hint>; 16],
     #[cfg(any(test, feature = "kernel-experiment"))]
     pub(crate) allow_cached_neutral_cd_write: bool,
@@ -524,9 +533,13 @@ pub struct Bus {
     #[cfg(test)]
     cached_resident_multiplier_prefix: u64,
     // Opt-in, first 64 completed legacy-DSTP transactions; no guest reads.
+    #[serde(skip)]
     pub(crate) dstp_trace: Option<Vec<String>>,
+    #[serde(skip)]
     pub(crate) bios: Option<Vec<u8>>,
+    #[serde(with = "serde_bytes")]
     low: Vec<u8>,
+    #[serde(with = "serde_bytes")]
     high: Vec<u8>,
     pub(crate) vdp2: Vdp2,
     pub(crate) vdp1: Vdp1,
@@ -583,6 +596,10 @@ pub struct Bus {
     /// purge count the map follows, the map, and unclaimed operand refills.
     lean_line: [u32; 2],
     lean_purges: [u32; 2],
+    #[serde(
+        serialize_with = "crate::state::matrix::serialize",
+        deserialize_with = "crate::state::matrix::boxed"
+    )]
     lean_warm: Box<[[Cell<u32>; 256]; 2]>,
     lean_debt: [Cell<u32>; 2],
     /// The CPU whose relaxed run is issuing accesses.
@@ -621,6 +638,7 @@ pub struct Bus {
     onchip: [OnChip; 2],
     cache: [RefCell<Cache>; 2],
     instruction_word: [Cell<Option<(u32, u16)>>; 2],
+    #[serde(skip)]
     poll_templates: Vec<poll_cycle::PollTemplate>,
     external_owner: Cell<Option<Processor>>,
     pub(crate) slave_enabled: bool,
@@ -663,7 +681,7 @@ pub struct Bus {
     pub(crate) prepared_cd_loads: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum InterruptSource {
     Internal,
     Break,
@@ -671,7 +689,7 @@ pub(crate) enum InterruptSource {
     Scu,
     Slave,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct InterruptRequest {
     pub level: u8,
     pub vector: u8,
@@ -960,6 +978,20 @@ mod cpu_dma_clock_tests {
 }
 
 impl Bus {
+    pub(crate) fn state_memory_valid(&self) -> bool {
+        self.low.len() == WRAM_SIZE
+            && self.high.len() == WRAM_SIZE
+            && self.cache.iter().all(|c| c.borrow().state_valid())
+            && self.sound.state_valid()
+            && self.cd.state_valid()
+            && self.backup.bytes().len() == crate::backup::BACKUP_SIZE
+            && self.cartridge.state_valid()
+            && self.vdp1.state_valid()
+            && self.vdp2.state_valid()
+            && self.raster.state_valid()
+            && self.smpc.state_valid()
+    }
+
     fn release_external_bus(&self) {
         self.external_owner.set(None);
         for chip in &self.onchip {
@@ -997,6 +1029,7 @@ impl Bus {
         std::mem::take(&mut self.slave_strobed)
     }
     /// The slave's catch-up was interrupted; finish it before the master.
+    #[cfg(any(test, feature = "sound-worker"))]
     pub(crate) fn keep_slave_strobe(&mut self) {
         self.slave_strobed = true;
     }

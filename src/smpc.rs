@@ -14,7 +14,7 @@ pub const BATTERY_SNAPSHOT_SIZE: usize = 16;
 /// independent of mounted media and survives CPU/system resets. Television
 /// timing is a separate board property, not inferred from the disc region.
 #[repr(u8)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Region {
     #[default]
     Japan = 1,
@@ -43,7 +43,7 @@ impl TryFrom<u8> for Region {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Battery {
     // Binary calendar internally; the interface uses the manual's BCD layout.
     year: u16,
@@ -204,14 +204,17 @@ impl Battery {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct QuietInterval {
     deadline: u32,
     elapsed: u32,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Smpc {
+    #[serde(skip)]
     buttons: [u16; 2],
+    #[serde(skip)]
     analog: [Option<Analog>; 2],
     handshake: [Handshake; 2],
     digital: [DigitalMux; 2],
@@ -237,6 +240,7 @@ pub struct Smpc {
     status: u8,
     battery: Battery,
     reset_disabled: bool,
+    #[serde(skip)]
     reset_button: bool,
     latched_reset_button: bool,
     sound_enabled: bool,
@@ -298,6 +302,17 @@ impl Default for Smpc {
     }
 }
 impl Smpc {
+    pub(crate) fn region(&self) -> Region {
+        self.region
+    }
+
+    pub(crate) fn state_valid(&self) -> bool {
+        self.battery.phase < REFERENCE_HZ
+            && self.battery.year < 10000
+            && self.quiet_interval.is_none_or(|i| i.elapsed < i.deadline)
+            && Battery::from_snapshot(&self.battery.snapshot(), 0).is_ok()
+    }
+
     // ST-169 §2.3: 30 µs at the fixed NTSC 320 reference clock, rounded up.
     pub const CPU_COMMAND_CLOCKS: u32 = 807;
     // ST-169 §2.3.8: 100 ms + oscillator settling. The functional model

@@ -13,6 +13,7 @@ pub const BUFFER_SIZE: usize = 0x40000;
 /// Owned readout state for the optional renderer-domain experiment.
 #[cfg(any(test, feature = "video-worker"))]
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct DisplaySurface {
     pub mode: u16,
     pub bytes: Vec<u8>,
@@ -22,6 +23,7 @@ const COMMAND_WORD_CLOCKS: u32 = COMMAND_CLOCKS / 16;
 
 #[derive(Clone, Copy, Default)]
 #[cfg_attr(test, derive(PartialEq, Eq))]
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Point {
     x: i32,
     y: i32,
@@ -42,6 +44,7 @@ fn lerp(a: i32, b: i32, n: i32, d: i32) -> i32 {
 }
 
 #[cfg_attr(test, derive(PartialEq, Eq))]
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Drawing {
     command: [u16; 16],
     points: [Point; 4],
@@ -96,6 +99,7 @@ impl Drawing {
 }
 
 #[cfg_attr(test, derive(PartialEq, Eq))]
+#[derive(serde::Serialize, serde::Deserialize)]
 struct RasterLine {
     a: Point,
     b: Point,
@@ -121,6 +125,7 @@ struct RasterLine {
 /// signed increment also handles pre-clipping's reversed traversal. Division
 /// occurs only when entering a line, not at each acquisition/drawing query.
 #[cfg_attr(test, derive(PartialEq, Eq))]
+#[derive(serde::Serialize, serde::Deserialize)]
 struct TextureLine {
     u: i32,
     remainder: i32,
@@ -230,6 +235,7 @@ impl RasterLine {
 }
 
 #[cfg_attr(test, derive(PartialEq, Eq))]
+#[derive(serde::Serialize, serde::Deserialize)]
 struct PendingPixel {
     buffer: usize,
     address: usize,
@@ -239,6 +245,7 @@ struct PendingPixel {
 
 #[derive(Clone, Copy)]
 #[cfg_attr(test, derive(PartialEq, Eq))]
+#[derive(serde::Serialize, serde::Deserialize)]
 struct EraseArea {
     buffer: usize,
     width: usize,
@@ -253,6 +260,7 @@ struct EraseArea {
 const ROW_ERASE_SETUP: u32 = 8;
 
 #[cfg_attr(test, derive(PartialEq, Eq))]
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Erasing {
     area: EraseArea,
     x: usize,
@@ -270,6 +278,7 @@ struct Erasing {
 /// at once, so the drain reads them from the front when it is taken.
 #[cfg(any(test, feature = "video-worker"))]
 #[cfg_attr(test, derive(PartialEq, Eq))]
+#[derive(serde::Serialize, serde::Deserialize)]
 struct FrontJournal {
     /// One bit per front byte.
     dirty: Vec<u64>,
@@ -358,6 +367,7 @@ impl FrontJournal {
 }
 
 #[cfg_attr(test, derive(PartialEq, Eq))]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Vdp1 {
     owned_texture_runs: bool,
     #[cfg(any(test, feature = "kernel-experiment"))]
@@ -369,6 +379,7 @@ pub struct Vdp1 {
     display_erase_row_counts: [u64; 3],
     #[cfg(any(test, feature = "video-worker"))]
     display_journal: Option<FrontJournal>,
+    #[serde(with = "serde_bytes")]
     pub vram: Vec<u8>,
     buffers: [Vec<u8>; 2],
     draw: usize,
@@ -461,6 +472,12 @@ impl Default for Vdp1 {
     }
 }
 impl Vdp1 {
+    pub(crate) fn state_valid(&self) -> bool {
+        self.draw < 2
+            && self.vram.len() == VRAM_SIZE
+            && self.buffers.iter().all(|b| b.len() == BUFFER_SIZE)
+    }
+
     pub fn draw_buffer(&self) -> &[u8] {
         &self.buffers[self.draw]
     }

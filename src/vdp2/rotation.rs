@@ -6,13 +6,13 @@ use super::{Layer, Vdp2};
 use crate::vdp1::Vdp1;
 use std::cell::RefCell;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(super) struct RotationSample {
     pub image: super::fetch::NormalSample,
     pub coefficient_color: Option<u16>,
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct RotationRead {
     pub line: Option<usize>,
     pub(super) transforms: RefCell<[[Option<Transform>; 2]; 2]>,
@@ -25,7 +25,7 @@ pub(super) struct RotationRead {
     single_coefficients: [Option<Coefficient>; 2],
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct Coefficient {
     transparent: bool,
     value: i64,
@@ -33,7 +33,7 @@ struct Coefficient {
     line_color: Option<u16>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(super) struct Transform {
     origin: [i64; 2],
     delta: [i64; 2],

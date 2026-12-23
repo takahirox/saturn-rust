@@ -11,7 +11,7 @@
 //! effect at the next sample, starting at level 0x280, or at full level when
 //! the AR+KS then in the registers reaches 32.
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Stage {
     Attack,
     Decay1,
@@ -26,6 +26,7 @@ const KEY_ON_LEVEL: u32 = 0x280;
 #[derive(Clone, Copy)]
 #[cfg_attr(test, derive(PartialEq, Eq))]
 #[cfg_attr(any(test, feature = "kernel-experiment"), derive(Debug))]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Envelope {
     stage: Stage,
     /// Ten-bit EG level in Q16 attenuation units (0 is full volume).

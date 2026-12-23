@@ -6,6 +6,7 @@ use super::*;
 
 #[derive(Clone)]
 #[cfg_attr(any(test, feature = "kernel-experiment"), derive(Debug))]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Word {
     address: usize,
     register: u32,

@@ -33,6 +33,13 @@ export class VideoRenderClient {
       try {
         if (data.type === "ready") { this.resolveReady(); return; }
         if (data.type === "error") throw new Error(data.message);
+        if (data.type === "state") {
+          const request = this.stateRequest;
+          this.stateRequest = null;
+          if (data.error) request.reject(new Error(data.error));
+          else request.resolve(data);
+          return;
+        }
         const item = this.pending.get(data.sequence);
         if (data.type !== "frame" || data.sequence !== this.receivedSequence++ || !item
             || data.frames !== item.fields || data.chunks !== item.chunks
@@ -52,10 +59,20 @@ export class VideoRenderClient {
     };
   }
 
+  state(action, options = {}) {
+    if (this.error) return Promise.reject(this.error);
+    if (this.stateRequest || this.pending.size) throw new Error("Renderer still busy");
+    return new Promise((resolve, reject) => {
+      this.stateRequest = { resolve, reject };
+      this.worker.postMessage({ type: "state", action, ...options }, options.bytes ? [options.bytes.buffer] : []);
+    });
+  }
+
   fail(error) {
     if (this.error) return;
     this.error = error;
     this.rejectReady(error);
+    this.stateRequest?.reject(error);
     for (const item of this.pending.values()) item.reject(error);
     this.pending.clear();
     this.worker?.terminate();

@@ -31,6 +31,11 @@ export class SoundClient {
     worker.onmessage = ({ data }) => {
       if (this.worker !== worker) return;
       if (data.type === "ready") { this.readyResolve(); return; }
+      if (data.type === "settled" && this.settleResolve && data.job === this.serial) {
+        this.settleResolve();
+        this.settleResolve = this.settleReject = null;
+        return;
+      }
       if (data.type?.startsWith("remote-")) { this.remoteMessage(data); return; }
       if (data.type === "reset" && this.resetResolve && data.job === this.serial && !this.active) {
         const resolve = this.resetResolve;
@@ -93,6 +98,17 @@ export class SoundClient {
     if (this.remoteFailure) { m.set_remote_sound(false); this.remoteOn = false; m.take_remote_sound_messages(); }
     else this.postRemoteRecords();
   }
+  // Called after settle() has replayed outstanding records locally. Wait
+  // for every earlier remote PCM reply on the same FIFO before encoding.
+  async waitForSettlement() {
+    if (this.active || this.remoteWaiter || this.settleResolve) throw new TransportError("Sound is still busy");
+    if (this.disabled || !this.worker) return;
+    await new Promise((resolve, reject) => {
+      this.settleResolve = resolve;
+      this.settleReject = reject;
+      this.worker.postMessage({ type: "settle", job: this.serial });
+    });
+  }
   async advanceRelaxedField(onYield) {
     const m = this.machine;
     if (!this.remoteOn) { m.set_remote_sound(true); this.remoteOn = true; this.remoteJob = 0; }
@@ -122,6 +138,8 @@ export class SoundClient {
     this.disabled = true; this.failure = error;
     this.worker?.terminate(); this.worker = null;
     this.readyReject?.(error); this.finishReject?.(error); this.resetReject?.(error);
+    this.settleReject?.(error);
+    this.settleResolve = this.settleReject = null;
     this.resetResolve = null; this.resetReject = null;
     this.finishResolve = null; this.finishReject = null;
     for (const waiter of this.waiters.splice(0)) waiter.reject(error);

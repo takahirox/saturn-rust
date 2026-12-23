@@ -1,6 +1,6 @@
 //! ST-169 §3.4 table 3.37: TH/TR/TL three-wire protocol.
 //! STN-43 (1996-05-16), Analog mode: ID16 X,Y,AR,AL and trigger hysteresis.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(super) enum Analog {
     Joystick([u8; 3]),
     Pad {
@@ -83,6 +83,7 @@ pub(super) fn digital(buttons: u16) -> [u8; 2] {
 
 /// ST-169 §3.4, table 3.36: the pad multiplexes its input lines after TH/TR
 /// selection settles. Preserve the previous bank until the 2 µs deadline.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct DigitalMux {
     select: u8,
     pending: Option<(u8, u32)>,
@@ -144,6 +145,7 @@ impl DigitalMux {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Handshake {
     data: [u8; 16],
     length: usize,

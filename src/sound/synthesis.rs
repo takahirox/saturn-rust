@@ -49,6 +49,7 @@ pub(super) fn enveloped(sample: i16, attenuation: u32) -> i16 {
 #[derive(Clone, Copy)]
 #[cfg_attr(test, derive(PartialEq, Eq))]
 #[cfg_attr(any(test, feature = "kernel-experiment"), derive(Debug))]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Lfo {
     // Rational cycles: one cycle is 44100*100; frequencies in table 4.21
     // are stated to .01 Hz. Carry the remainder, rather than rounding a period.
@@ -156,7 +157,9 @@ impl Lfo {
 #[derive(Clone)]
 #[cfg_attr(test, derive(PartialEq, Eq))]
 #[cfg_attr(any(test, feature = "kernel-experiment"), derive(Debug))]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Stack {
+    #[serde(with = "serde_big_array::BigArray")]
     pub data: [i16; 64],
     bank: [usize; 32],
     pending: [Option<i16>; 32],

@@ -1,7 +1,7 @@
 //! Deferred SCU data phases. Preparing a cycle never reads or writes a device.
 use super::*;
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct DmaCycle {
     pub channel: usize,
     pub address: u32,

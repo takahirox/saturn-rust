@@ -34,6 +34,7 @@ const BUFFER_FRAMES: usize = 8192;
 /// the first chip. Unconnected expansion-chip data pins read high.
 #[derive(Clone, Copy)]
 #[cfg_attr(any(test, feature = "kernel-experiment"), derive(Debug))]
+#[derive(serde::Serialize, serde::Deserialize)]
 struct RamConfig {
     four_mbit: bool,
 }
@@ -101,6 +102,7 @@ fn mix_sample(mix: &mut [i64; 2], sample: i16, send: u16, pan: u16) {
 #[derive(Default, Clone, Copy)]
 #[cfg_attr(test, derive(PartialEq, Eq))]
 #[cfg_attr(any(test, feature = "kernel-experiment"), derive(Debug))]
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Voice {
     generation: u64,
     active: bool,
@@ -117,6 +119,7 @@ struct Voice {
 }
 #[derive(Clone)]
 #[cfg_attr(any(test, feature = "kernel-experiment"), derive(Debug))]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Scsp {
     reset_held: bool,
     dsp: dsp::Dsp,
@@ -616,12 +619,16 @@ impl Scsp {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Sound {
     #[cfg(any(test, feature = "kernel-experiment"))]
+    #[serde(skip)]
     domain_trace: Option<std::rc::Rc<std::cell::RefCell<domain::Trace>>>,
     #[cfg(any(test, feature = "sound-worker"))]
+    #[serde(skip)]
     projection: Option<forecast::Projection>,
     pub cpu: M68k,
+    #[serde(with = "serde_bytes")]
     pub ram: Vec<u8>,
     pub scsp: Scsp,
     pub enabled: bool,
@@ -773,6 +780,13 @@ impl Scsp {
     }
 }
 impl Sound {
+    pub(crate) fn state_valid(&self) -> bool {
+        self.ram.len() == SOUND_RAM_SIZE
+            && self.scsp.output.len() <= BUFFER_FRAMES * 2
+            && self.scsp.output.len().is_multiple_of(2)
+            && self.scsp.pcm_free < 128
+    }
+
     #[cfg(all(
         feature = "sound-worker",
         not(any(test, feature = "kernel-experiment"))

@@ -143,7 +143,7 @@ function playerInputReady(mode = effectiveBootMode()) {
 }
 const liveDiscSession = () => sessionStarted && bootValid && effectiveBootMode() === "bios";
 function acceptsInput() {
-  return !$("help").open && !$("bios-picker").open && !$("disc-picker").open && !deferredDisc &&
+  return !picker.open && !$("help").open && !$("bios-picker").open && !$("disc-picker").open && !deferredDisc &&
     bootValid && playerInputReady() && !loadingFile() && !loadingBackup() && pendingActions === 0 && !selectionError();
 }
 const backupDevices = [
@@ -372,7 +372,222 @@ function releaseButtons() {
   }
 }
 
-async function pause({ checkpoint = playing } = {}) {
+// Only one automatic write may be outstanding. A transition during that write
+// replaces the pending intent, never the manual target's contents.
+const picker = $("state-picker");
+let restoringSession = true, stateTarget = "", pickerPlaying = false;
+let checkpointWrite, checkpointIntent, checkpointTimer;
+let timeline;
+const discardedTimeline = "saturn-rust-discarded-session";
+const stateStatus = message => setText("state-status", message);
+const stateError = error => stateStatus("Resume unavailable. " + error.message);
+const timing = () => {
+  const query = new URLSearchParams(location.search);
+  return [query.get("timing") === "exact", query.get("cpu") !== "timed"].join("/");
+};
+
+function checkpoint(intent = playing) {
+  clearTimeout(checkpointTimer);
+  if (restoringSession || !sessionStarted || !bootValid || resetting || changingLiveDisc || loadingFile() || deferredDisc) return;
+  if ((loadedDisc && !discId) || (biosBytes && !biosId) || debugFixture) {
+    stateStatus("Resume needs locally retained media.");
+    return;
+  }
+  if (!crypto.randomUUID || !crypto.subtle) {
+    stateStatus("Resume needs a secure browser context.");
+    return;
+  }
+  timeline ??= crypto.randomUUID();
+  checkpointIntent = { timeline, playing: intent, target: stateTarget, biosId, discId, cartridge, timing: timing() };
+  if (!checkpointWrite) {
+    checkpointWrite = (async () => {
+      while (checkpointIntent) {
+        const session = checkpointIntent;
+        checkpointIntent = null;
+        try {
+          await emulator.saveState("checkpoint", { session });
+          if (!session.playing) stateStatus("Session saved locally.");
+        } catch (error) { stateError(error); }
+      }
+    })().finally(() => { checkpointWrite = null; });
+  }
+  return checkpointWrite;
+}
+
+async function forgetSession({ keepTarget = false } = {}) {
+  if (restoringSession) return;
+  clearTimeout(checkpointTimer);
+  checkpointIntent = null;
+  if (!keepTarget) stateTarget = "";
+  stateStatus("");
+  // Cancel even a checkpoint still in flight if navigation interrupts the
+  // IndexedDB tombstone. Never invalidate a newer timeline from another tab.
+  const discarded = timeline;
+  timeline = undefined;
+  if (discarded) {
+    try { localStorage.setItem(discardedTimeline, discarded); } catch { /* IndexedDB still primary. */ }
+  }
+  try {
+    await checkpointWrite;
+    await emulator.saveState("forget");
+    try {
+      if (discarded && localStorage.getItem(discardedTimeline) === discarded) localStorage.removeItem(discardedTimeline);
+    } catch { /* Already invalidated in IndexedDB. */ }
+  } catch (error) { stateError(error); }
+}
+
+async function resumeSession() {
+  try {
+    const session = await emulator.saveState("session");
+    if (!session) return;
+    if (!session.timeline || session.timeline === localStorage.getItem(discardedTimeline)) {
+      throw new Error("Session discarded. Use Play to boot.");
+    }
+    if (selectionError() || session.biosId !== biosId || session.discId !== discId ||
+        session.cartridge !== cartridge || session.timing !== timing()) {
+      throw new Error("Media, cartridge or timing changed. Use Play to boot.");
+    }
+    if (deferredDisc && !await selectDisc({ entry: deferredDisc })) throw new Error("Reopen the original disc.");
+    if (!bootValid) throw new Error("Reopen the original media.");
+    const result = await emulator.saveState("resume");
+    timeline = session.timeline;
+    sessionStarted = true;
+    coverOpen = result.coverOpen;
+    presentFrame(result);
+    stateTarget = session.target ?? "";
+    stateStatus("Session restored.");
+    if (session.playing) {
+      if (document.hidden) visibilityPause = Promise.resolve();
+      else await startPlaying();
+      $("audio-enable").hidden = false;
+    }
+  } catch (error) { stateError(error); }
+  finally { restoringSession = false; }
+}
+
+async function refreshStates() {
+  const items = await emulator.saveState("list");
+  if (!items.some(item => item.id === stateTarget)) stateTarget = "";
+  const list = $("state-list");
+  list.replaceChildren();
+  for (const item of [{ id: "" }, ...items]) {
+    const label = document.createElement("label");
+    const radio = document.createElement("input");
+    radio.type = "radio";
+    radio.name = "state";
+    radio.checked = item.id === stateTarget;
+    radio.onchange = () => {
+      stateTarget = item.id;
+      $("state-existing").disabled = !stateTarget;
+      setText("state-message", "");
+    };
+    label.append(radio);
+    if (item.id) {
+      const canvas = document.createElement("canvas");
+      canvas.width = 160;
+      canvas.height = 120;
+      canvas.getContext("2d").putImageData(new ImageData(item.preview, 160, 120), 0, 0);
+      label.append(canvas, new Date(item.date).toLocaleString());
+    } else label.append("New state");
+    list.append(label);
+  }
+  $("state-existing").disabled = !stateTarget;
+  $("state-recovery").hidden = !await emulator.saveState("recovery");
+}
+
+function downloadState(blob, name) {
+  if (!blob) throw new Error("State missing. Reopen the picker.");
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+async function pickerAction(operation) {
+  picker.querySelector("fieldset").disabled = $("state-close").disabled = true;
+  setText("state-message", "Working…");
+  try {
+    const message = await operation();
+    setText("state-message", message ?? "");
+  } catch (error) {
+    setText("state-message", "Could not finish. " + error.message + " Check local storage and retry.");
+  } finally {
+    picker.querySelector("fieldset").disabled = $("state-close").disabled = false;
+  }
+}
+
+$("states").onclick = () => {
+  pickerPlaying = playing;
+  picker.showModal();
+  $("state-list").replaceChildren();
+  $("state-existing").disabled = true;
+  void pickerAction(async () => {
+    await pause({ checkpoint: false });
+    await checkpointWrite;
+    await refreshStates();
+  });
+};
+picker.oncancel = event => { if ($("state-close").disabled) event.preventDefault(); };
+picker.onclose = () => {
+  const resume = pickerPlaying && !document.hidden && bootValid;
+  pickerPlaying = false;
+  void checkpoint(resume);
+  if (resume) void act(startPlaying);
+};
+$("state-save").onclick = () => pickerAction(async () => {
+  const result = await emulator.saveState("save", { id: stateTarget });
+  stateTarget = result.id;
+  await refreshStates();
+  return "State saved locally.";
+});
+$("state-load").onclick = () => {
+  if (!confirm("Load this state and replace shared internal memory, Power Memory and clock settings for all games? The current data will be kept under Recovery until the next load.")) return;
+  void pickerAction(async () => {
+    queuedAudio = [];
+    audio.setPaused(true);
+    releaseButtons();
+    const result = await emulator.saveState("load", { id: stateTarget });
+    timeline = undefined;
+    sessionStarted = true;
+    coverOpen = result.coverOpen;
+    presentFrame(result);
+    render();
+    picker.close();
+  });
+};
+$("state-delete").onclick = () => {
+  if (!confirm("Delete the selected state permanently?")) return;
+  void pickerAction(async () => {
+    await emulator.saveState("delete", { id: stateTarget });
+    stateTarget = "";
+    await refreshStates();
+    return "State deleted.";
+  });
+};
+$("state-export").onclick = () => pickerAction(async () => {
+  downloadState(await emulator.saveState("export", { id: stateTarget }), "saturn.srs");
+});
+$("state-import").onchange = event => {
+  const file = event.target.files[0];
+  event.target.value = "";
+  if (file) void pickerAction(async () => {
+    stateTarget = (await emulator.saveState("import", { file })).id;
+    await refreshStates();
+    return "Imported as a separate state. Select Load to use it.";
+  });
+};
+for (const [i, device] of saveFiles.entries()) {
+  const button = document.createElement("button");
+  button.textContent = device.name ?? "clock and settings";
+  button.onclick = () => pickerAction(async () => {
+    const recovery = await emulator.saveState("recovery");
+    downloadState(new Blob([recovery[i]]), device.file);
+  });
+  $("recovery-files").append(button);
+}
+
+async function pause({ checkpoint: persist = playing, intent = false } = {}) {
   visibilityPause = null;
   pauseRevision++;
   playing = false;
@@ -380,7 +595,8 @@ async function pause({ checkpoint = playing } = {}) {
   audio.setPaused(true);
   releaseButtons();
   render();
-  if (emulator) await emulator.pause({ checkpoint });
+  if (emulator) await emulator.pause({ checkpoint: persist });
+  if (persist) await checkpoint(intent);
 }
 function deliverAudio({ pcm }) {
   if (!playing || (changingLiveDisc && !coverOpen) || !audio.node || audio.context.state !== "running") return;
@@ -441,6 +657,8 @@ async function startPlaying() {
   screen.focus({ preventScroll: true });
   revealPlayerStage();
   await emulator.play();
+  clearTimeout(checkpointTimer);
+  checkpointTimer = setTimeout(() => { if (playing) void checkpoint(); }, 3000);
 }
 
 function setText(id, text) {
@@ -529,6 +747,7 @@ function render() {
     if (button.disabled !== touchDisabled) button.disabled = touchDisabled;
   }
   $("restart").disabled = busy || Boolean(selectionError()) || (!savedReady && !inputReady);
+  $("states").disabled = !playerReady || resetting;
   $("frame").disabled = !playerReady || playing;
   $("cartridge").disabled = busy;
   setText("cartridge-empty", cartridge === 0 ? "No cartridge inserted" : "None");
@@ -689,6 +908,7 @@ function clearDisplay() {
 function saveReplaced(generation) {
   if (generation !== bootGeneration || !bootValid) return;
   bootValid = false;
+  void forgetSession();
   saveResetRequired = true;
   clearDisplay();
 }
@@ -731,6 +951,7 @@ async function reset({ clearMedia = false } = {}) {
   saveResetRequired = false;
   const mode = effectiveBootMode(), rom = biosBytes;
   await act(async () => {
+    await forgetSession();
     if (clearMedia) await emulator.clear_media();
     if (!current()) return;
     // The rejected empty ROM clears execution while retaining mounted media.
@@ -1007,13 +1228,15 @@ async function changeLiveDisc(operation, failure) {
     audio.setPaused(true);
   }
   liveDiscError = "";
-  try { await operation(); }
+  const previousDisc = discId;
+  try { await operation(); await forgetSession({ keepTarget: previousDisc === discId }); }
   catch (error) {
     liveDiscError = failure ? failure(error.message) :
       `Could not change the disc: ${error.message}. Try again with a complete local image.`;
   } finally {
     changingLiveDisc = false;
     render();
+    if (!liveDiscError) void checkpoint();
   }
 }
 
@@ -1116,6 +1339,7 @@ function chooseDiscCopy(entry) {
   discCandidate = discNotice = selectionErrors.disc = "";
   // A cold selection can be displayed and remembered before touching OPFS.
   // Play or an explicit Reset will mount it using the normal loader.
+  void forgetSession();
   deferredDisc = entry;
   discId = entry.id;
   selectionNames.disc = entry.name;
@@ -1564,12 +1788,12 @@ try {
   }
   $("screen").addEventListener("blur", releaseButtons);
   window.addEventListener("blur", releaseButtons);
-  window.addEventListener("pagehide", () => { void pause({ checkpoint: true }).catch(() => {}); });
+  window.addEventListener("pagehide", () => { if (!visibilityPause) void pause({ checkpoint: true, intent: playing || pickerPlaying }).catch(() => {}); });
   document.addEventListener("visibilitychange", async () => {
     if (document.hidden) {
       if (visibilityPause) return;
       const wasPlaying = playing;
-      const paused = act(() => pause({ checkpoint: true }), { clearError: false });
+      const paused = act(() => pause({ checkpoint: true, intent: wasPlaying || pickerPlaying }), { clearError: false });
       if (wasPlaying) visibilityPause = paused;
       return;
     }
@@ -1587,6 +1811,8 @@ try {
   await restoreBios();
   requestAnimationFrame(animate);
   $("controls").disabled = false;
+  await resumeSession();
+  setInterval(() => { if (playing && !checkpointWrite) void checkpoint(); }, 30000);
   $("debug-controls").disabled = false;
   $("fixture").disabled = false;
   $("backup-controls").disabled = false;

@@ -15,7 +15,7 @@ pub(super) fn valid_destination(address: u32) -> bool {
     b_bus(address) || (0x0600_0000..0x0610_0000).contains(&address)
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Channel {
     source: u32,
     destination: u32,
@@ -30,7 +30,7 @@ pub(super) struct Channel {
     active: Option<Transfer>,
     table: Option<Table>,
 }
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Table {
     address: u32,
     words: [u32; 3],
@@ -70,7 +70,7 @@ impl Table {
         }))
     }
 }
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Transfer {
     source: u32,
     destination: u32,

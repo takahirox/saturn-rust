@@ -60,7 +60,7 @@ mod write_buffer_tests;
 #[path = "vdp2_tests.rs"]
 mod vdp2_tests;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Operation {
     ClearNmi,
     InterruptVector(u8, u8), // accepted level, architectural vector
@@ -77,7 +77,7 @@ enum Operation {
     DiscardPrefetch,
     WriteContext(u32, Option<u8>),
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Transfer {
     pub(super) address: u32,
     pub(super) width: usize,
@@ -94,7 +94,7 @@ pub(super) struct Transfer {
 }
 /// A buffered SH-2 store is at most one longword, hence at most four
 /// physical byte beats. Keep its payload inline through acceptance/drain.
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct WriteBeats {
     transfers: [Transfer; 4],
     head: usize,
@@ -130,7 +130,7 @@ impl FromIterator<Transfer> for WriteBeats {
         beats
     }
 }
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct ClockJournal {
     // An instruction cannot change the board clock between two adjacent
     // operations except by suspending in the journal. Keep a run start only
@@ -191,7 +191,7 @@ fn clocks_until(completes: u64, main: u64) -> u32 {
     completes.wrapping_sub(main).try_into().unwrap_or(0)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct PipelineWait {
     requested: u32,
     completes: u64,
@@ -214,7 +214,7 @@ impl PipelineWait {
     }
 }
 
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Journal {
     irq: Option<InterruptRequest>,
     nmi_cleared: bool,
@@ -411,7 +411,7 @@ impl Journal {
         result.map_err(|index| self.errors[index as usize])
     }
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Owner {
     Vector(Processor, u8),
     Cpu(Processor),
@@ -424,12 +424,13 @@ enum Owner {
 }
 #[derive(Clone)]
 #[cfg_attr(test, derive(PartialEq))]
+#[derive(serde::Serialize, serde::Deserialize)]
 struct BufferedWrite {
     dmac: bool,
     beats: WriteBeats,
     context: (u32, Option<u8>),
 }
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Active {
     owner: Owner,
     transfer: Transfer,
@@ -440,26 +441,27 @@ impl Active {
         clocks_until(self.completes, clock)
     }
 }
+#[derive(serde::Serialize, serde::Deserialize)]
 struct ScuUnit {
     cycle: crate::scu::DmaCycle,
     width: usize,
     offset: usize,
     sampled: u32,
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct DmacWriteWait {
     unit: crate::onchip::PendingWriteKey,
     operation: Operation,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct DmacReadWait {
     unit: crate::onchip::PendingWriteKey,
     operation: Operation,
     transfer: Transfer,
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Transactions {
     journals: [RefCell<Journal>; 4],
     #[cfg(test)]
@@ -505,7 +507,7 @@ pub(super) struct Transactions {
     scu_read_ahead: [u32; 3],
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct InlineProgress {
     pub reference: u64,
     pub ready: Option<u64>,

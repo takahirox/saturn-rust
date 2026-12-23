@@ -4,7 +4,7 @@
 //! Offsets 0x18/0x1C hold copies of the remainder/quotient latched at
 //! completion and are otherwise plain storage (Mednafen `sh7095.inc`,
 //! Yabause `DVDNTUH`/`DVDNTUL`).
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Division {
     divisor: u32,
     high: u32,

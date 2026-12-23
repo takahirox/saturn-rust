@@ -258,7 +258,7 @@ pub(super) fn instruction(opcode: u16) -> Instruction {
 /// Programming Manual §7.5/fig.7.9. WB follows the successor's EX stage.
 /// A conflicting successor splits the slot once; repeated loads and MAC use
 /// the documented MA forwarding path. The state belongs to each CPU.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct LoadPipeline {
     /// Bit index in the next instruction's EX register-use masks.
     dependency: u8,

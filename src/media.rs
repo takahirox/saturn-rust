@@ -37,6 +37,8 @@ pub struct Track {
     pub end: u32,
     indices: Vec<(u8, u32)>,
     bytes: Arc<Vec<u8>>,
+    // File boundaries inside the browser's concatenated CUE transport.
+    source: std::ops::Range<usize>,
     offset: usize,
     byte_end: usize,
     stride: usize,
@@ -70,6 +72,7 @@ impl Track {
 }
 #[derive(Clone)]
 pub struct Media {
+    fingerprint: Arc<std::sync::OnceLock<[u8; 32]>>,
     pub(crate) tracks: Vec<Track>,
     pub(crate) leadout: u32,
     rw: Option<(u32, Arc<Vec<u8>>)>,
@@ -130,6 +133,50 @@ struct CueTrack {
     postgap: u32,
 }
 impl Media {
+    /// Hash immutable sources once, even for multiple tracks in a shared BIN.
+    /// Include the resolved layout so names and picker order are immaterial.
+    pub(crate) fn fingerprint(&self) -> [u8; 32] {
+        use sha2::{Digest, Sha256};
+        *self.fingerprint.get_or_init(|| {
+            let mut files = std::collections::HashMap::new();
+            let mut hash = Sha256::new();
+            hash.update((self.tracks.len() as u32).to_le_bytes());
+            for track in &self.tracks {
+                hash.update([
+                    track.number,
+                    track.mode as u8,
+                    track.mode2_format as u8,
+                    track.control,
+                ]);
+                for n in [
+                    track.start,
+                    track.index0,
+                    track.end,
+                    track.stored_start,
+                    (track.offset - track.source.start) as u32,
+                    (track.byte_end - track.source.start) as u32,
+                    track.stride as u32,
+                    track.indices.len() as u32,
+                ] {
+                    hash.update(n.to_le_bytes());
+                }
+                for &(number, fad) in &track.indices {
+                    hash.update([number]);
+                    hash.update(fad.to_le_bytes());
+                }
+                let digest = files
+                    .entry((Arc::as_ptr(&track.bytes), track.source.clone()))
+                    .or_insert_with(|| Sha256::digest(&track.bytes[track.source.clone()]));
+                hash.update(*digest);
+            }
+            if let Some((first, bytes)) = &self.rw {
+                hash.update(first.to_le_bytes());
+                hash.update(bytes.as_slice());
+            }
+            hash.finalize().into()
+        })
+    }
+
     /// Attach SRW1: magic, big-endian first FAD and frame count, then 96
     /// bytes/frame (four packs, symbols 0..23, R in bit5 through W in bit0).
     /// Symbols are already disc-deinterleaved, but NOT P/Q corrected. See
@@ -159,6 +206,7 @@ impl Media {
         }) {
             return Err(invalid("SRW1 must map to stored audio frames"));
         }
+        self.fingerprint = Default::default();
         self.rw = Some((first, Arc::new(crate::disc::copy(&bytes[12..])?)));
         Ok(self)
     }
@@ -207,6 +255,7 @@ impl Media {
                 end,
                 indices: vec![(1, 150)],
                 bytes: Arc::new(bytes),
+                source: 0..byte_end,
                 offset: 0,
                 byte_end,
                 stride: SECTOR,
@@ -215,6 +264,7 @@ impl Media {
                 chd_layout: None,
             }],
             leadout: end,
+            fingerprint: Default::default(),
             rw: None,
             chd: None,
         })
@@ -503,6 +553,7 @@ impl Media {
                     )
                     .collect(),
                 bytes: Arc::clone(&owned[t.file].0),
+                source: owned[t.file].1..owned[t.file].1 + data.len(),
                 offset: owned[t.file].1
                     + (if i == 0 {
                         index - (index - begin).min(150)
@@ -538,6 +589,7 @@ impl Media {
         let mut media = Self {
             tracks: result,
             leadout: cursor,
+            fingerprint: Default::default(),
             rw: None,
             chd: None,
         };

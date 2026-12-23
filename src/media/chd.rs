@@ -381,6 +381,7 @@ impl Media {
                 end,
                 indices: vec![(1, start)],
                 bytes: Arc::new(Vec::new()),
+                source: 0..0,
                 offset: (chd_frame + skip as usize) * stride,
                 byte_end: (chd_frame + frames as usize) * stride,
                 stride,
@@ -517,7 +518,13 @@ impl Media {
                 }
             }
         }
+        // Retain a shared reference to the original container for state identity.
+        for track in &mut tracks {
+            track.source = 0..bytes.len();
+            track.bytes = Arc::clone(&bytes);
+        }
         Ok(Media {
+            fingerprint: Default::default(),
             tracks,
             leadout: cursor,
             rw: None,

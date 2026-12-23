@@ -23,6 +23,23 @@ impl Emulator {
             machine: Machine::new(),
         }
     }
+    pub fn save_state(&self) -> Result<Vec<u8>, JsValue> {
+        self.machine.save_state().map_err(JsValue::from_str)
+    }
+    pub fn state_identity(&self) -> Vec<u8> {
+        self.machine.state_identity().to_vec()
+    }
+    pub fn prepare_state(&self, bytes: &[u8]) -> Result<Emulator, JsValue> {
+        Ok(Self {
+            machine: self
+                .machine
+                .prepare_state(bytes)
+                .map_err(JsValue::from_str)?,
+        })
+    }
+    pub fn state_cover_open(&self) -> bool {
+        self.machine.bus.cd.cover_open()
+    }
     pub fn set_pal(&mut self, pal: bool) {
         self.machine.set_pal(pal);
     }
@@ -487,6 +504,15 @@ impl VideoRenderer {
         Self {
             inner: crate::bus::video_queue::Renderer::default(),
         }
+    }
+    pub fn save_state(&self) -> Result<Vec<u8>, JsValue> {
+        self.inner.save_state().map_err(JsValue::from_str)
+    }
+    pub fn prepare_state(bytes: &[u8]) -> Result<VideoRenderer, JsValue> {
+        Ok(Self {
+            inner: crate::bus::video_queue::Renderer::prepare_state(bytes)
+                .map_err(JsValue::from_str)?,
+        })
     }
     pub fn replay(&mut self, bytes: &[u8]) -> Result<(), JsValue> {
         self.inner

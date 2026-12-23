@@ -13,6 +13,7 @@ static NEXT_CODE_REVISION: AtomicU32 = AtomicU32::new(1);
 const VALID: u32 = 4;
 #[derive(Clone, Default)]
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
+#[derive(serde::Serialize, serde::Deserialize)]
 struct CacheSet {
     tags: [u32; 4],
     data: [[u8; 16]; 4],
@@ -50,7 +51,7 @@ impl CacheSet {
         self.data[way] = data;
     }
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CacheTouch {
     set: u8,
     way: u8,
@@ -161,12 +162,13 @@ mod compact_touch_tests {
         }
     }
 }
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct LoopTouches {
     touches: Vec<CacheTouch>,
     contents_version: u64,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct Cache {
     loop_touches: Option<LoopTouches>,
     code_revision: AtomicU32,
@@ -176,7 +178,9 @@ pub(crate) struct Cache {
     bypass: bool,
     purges: u32,
     sets: Vec<CacheSet>,
+    #[serde(with = "serde_big_array::BigArray")]
     lru: [u8; 64],
+    #[serde(with = "serde_big_array::BigArray")]
     lookup: [AtomicU32; 64],
 }
 impl Default for Cache {
@@ -194,6 +198,10 @@ impl Default for Cache {
     }
 }
 impl Cache {
+    pub(crate) fn state_valid(&self) -> bool {
+        self.sets.len() == 64
+    }
+
     pub(crate) fn loop_guard_matches(
         &self,
         address: u32,

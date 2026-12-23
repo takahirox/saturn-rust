@@ -86,3 +86,29 @@ fn omitting_the_guest_dma_start_never_produces_a_completion_result_or_sound() {
     assert_eq!(m.sound_state().exceptions, 0);
     assert_eq!(m.cpu_state().exceptions, 0);
 }
+
+#[test]
+fn restore_during_scsp_dma_preserves_completion_and_68k_output() {
+    let mut live = Machine::new();
+    live.reset(Boot::ExternalBios(&rom())).unwrap();
+    for _ in 0..100_000 {
+        live.run_steps(1).unwrap();
+        // DEXE stays asserted until the last accepted word completes.
+        if live.bus().read16(0x05B00416).unwrap() & 0x1000 != 0 {
+            let mut resumed = live.prepare_state(&live.save_state().unwrap()).unwrap();
+            for machine in [&mut live, &mut resumed] {
+                for _ in 0..10 {
+                    machine.run_steps(10000).unwrap();
+                }
+                assert_eq!(machine.bus().read32(0x0600EC14), Ok(0x600D));
+                assert!(machine.sound_state().stopped);
+            }
+            let pcm = live.drain_audio(8192);
+            assert!(pcm.iter().any(|&sample| sample != 0));
+            assert_eq!(pcm, resumed.drain_audio(8192));
+            assert!(live.save_state().unwrap() == resumed.save_state().unwrap());
+            return;
+        }
+    }
+    panic!("guest never entered DMA");
+}

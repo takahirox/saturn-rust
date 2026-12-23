@@ -109,3 +109,21 @@ fn opening_cover_mutes_the_first_post_open_field_without_resetting_sound() {
         );
     }
 }
+
+#[test]
+fn restore_mid_sector_keeps_cdda_sample_position_and_filter_history() {
+    let cue = "FILE a BINARY\nTRACK 01 AUDIO\nFLAGS PRE\nINDEX 01 00:00:00\n";
+    let audio = (0..4 * 2352).map(|i| (i * 31) as u8).collect::<Vec<_>>();
+    let mut live = Machine::new();
+    live.reset(Boot::ExternalBios(&rom())).unwrap();
+    live.mount_media(Media::cue(cue, &[("a", &audio)]).unwrap());
+    live.advance_frame().unwrap();
+    assert!(live.drain_audio(8192).last().is_some_and(|v| *v != 0));
+    let mut resumed = live.prepare_state(&live.save_state().unwrap()).unwrap();
+    live.advance_frame().unwrap();
+    resumed.advance_frame().unwrap();
+    let expected = live.drain_audio(8192);
+    assert!(expected.len() > 588 * 2 && expected.iter().any(|&s| s != 0));
+    assert_eq!(expected, resumed.drain_audio(8192));
+    assert!(live.save_state().unwrap() == resumed.save_state().unwrap());
+}

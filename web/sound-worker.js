@@ -42,6 +42,10 @@ self.onmessage = async ({data}) => {
   try {
     await ready;
     if (data.type?.startsWith("remote-")) { relaxed(data); return; }
+    if (data.type==="settle" && !owned) {
+      self.postMessage({type:"settled",job:data.job});
+      return;
+    }
     if (data.type==="reset") {
       if (owned || !Number.isSafeInteger(data.job)) throw new Error("sound reset requires canonical ownership");
       actor.free(); actor=new SoundDeltaOwner(); job=data.job; finished=false;

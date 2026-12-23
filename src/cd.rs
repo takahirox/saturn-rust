@@ -34,7 +34,7 @@ const SELECTORS: usize = 24;
 // copy-clock count; retain this explicit deterministic timing policy.
 const COPY_CLOCKS: u32 = RAW_SECTOR as u32;
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Filter {
     start: u32,
     count: u32,
@@ -72,10 +72,11 @@ impl Filter {
         range && (subheader ^ (self.mode & 0x10 != 0))
     }
 }
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Sector {
     id: u64,
     fad: u32,
+    #[serde(with = "serde_big_array::BigArray")]
     raw: [u8; RAW_SECTOR],
 }
 impl Sector {
@@ -84,7 +85,7 @@ impl Sector {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct SectorSearch {
     words: [u16; 3],
     matched_sector: Option<(usize, u64)>,
@@ -97,6 +98,7 @@ impl SectorSearch {
     };
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 enum TransferKind {
     Drive,
     DiscSectors,
@@ -110,7 +112,9 @@ impl TransferKind {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Transfer {
+    #[serde(with = "serde_bytes")]
     bytes: Vec<u8>,
     position: usize,
     put: Option<(usize, usize, usize)>, // filter, count, retained sector length
@@ -119,6 +123,7 @@ struct Transfer {
     rw: Option<u64>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct SelectorTransfer {
     source: usize,
     sectors: std::collections::VecDeque<u64>,
@@ -128,13 +133,15 @@ struct SelectorTransfer {
     clocks: u32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct QuietClocks {
     next_event: u32,
     elapsed: u32,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct CdBlock {
+    #[serde(skip)]
     media: Option<Media>,
     audio_track_at: Cell<Option<(u32, bool)>>,
     request: [u16; 4],
@@ -212,6 +219,7 @@ pub struct CdBlock {
 }
 // One reserved pool sector is reused at each drive deadline. Only the bounded
 // 256-entry public table and a parsed primary record survive a sector read.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct DirectoryRead {
     selector: usize,
     extent: Option<File>,
@@ -222,12 +230,13 @@ struct DirectoryRead {
     fid: u32,
     files: Vec<File>,
 }
+#[derive(serde::Serialize, serde::Deserialize)]
 struct FileRead {
     file: File,
     logical_sector: u32,
     selector: u8,
 }
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct File {
     fad: u32,
     size: u32,
@@ -395,6 +404,39 @@ impl Default for CdBlock {
 }
 
 impl CdBlock {
+    pub(crate) fn state_valid(&self) -> bool {
+        let length = |n| matches!(n, 2048 | 2336 | 2340 | 2352);
+        self.audio_index < 588
+            && matches!(self.speed, 1 | 2)
+            && length(self.get_length)
+            && length(self.put_length)
+            && self.partitions.iter().map(Vec::len).sum::<usize>() <= POOL
+            && self.files.len() <= 256
+            && self
+                .directory_read
+                .as_ref()
+                .is_none_or(|d| d.selector < SELECTORS && d.files.len() <= 256)
+            && self
+                .copying
+                .as_ref()
+                .is_none_or(|c| c.source < SELECTORS && c.sectors.len() <= POOL)
+            && self.transfer.borrow().as_ref().is_none_or(|t| {
+                t.position <= t.bytes.len()
+                    && t.bytes.len() <= POOL * RAW_SECTOR
+                    && t.put.is_none_or(|(filter, count, size)| {
+                        filter < SELECTORS && count <= POOL && length(size)
+                    })
+                    && t.delete
+                        .as_ref()
+                        .is_none_or(|(index, ids)| *index < SELECTORS && ids.len() <= POOL)
+            })
+    }
+
+    // Reattach without mounting: mount would reset the pickup and timed work.
+    pub(crate) fn reattach(&mut self, media: Option<&Media>) {
+        self.media = media.cloned();
+    }
+
     pub fn mount(&mut self, media: Media) {
         if self.cover_open {
             self.replace_open_media(Some(media));

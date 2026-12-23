@@ -11,6 +11,7 @@ use std::collections::VecDeque;
 mod wire;
 
 #[cfg_attr(test, derive(PartialEq, Eq))]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct FrontPatch {
     pub offset: usize,
     pub bytes: Vec<u8>,
@@ -56,7 +57,9 @@ pub enum Command {
     LineRendering(bool),
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Renderer {
+    #[serde(skip)]
     rows: crate::vdp2::RetainedRows,
     raster: Raster,
     line_rendering: bool,
@@ -75,6 +78,10 @@ impl Default for Renderer {
     }
 }
 impl Renderer {
+    pub(crate) fn state_valid(&self) -> bool {
+        self.raster.state_valid() && self.video.state_valid() && self.sprites.state_valid()
+    }
+
     #[cfg(test)]
     pub(super) fn vram(&self) -> &[u8] {
         &self.video.vram
@@ -279,8 +286,11 @@ pub struct Journal {
     commands: VecDeque<Command>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Domain {
+    #[serde(skip)]
     journal: Journal,
+    #[serde(skip)]
     pub(super) renderer: Renderer,
     external: bool,
     pending_clocks: u32,

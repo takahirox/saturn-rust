@@ -8,6 +8,7 @@ use super::*;
 
 #[derive(Clone)]
 #[cfg_attr(any(test, feature = "kernel-experiment"), derive(Debug))]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Slot {
     pub slot: usize,
     pub regs: [u16; 12],
@@ -33,6 +34,7 @@ pub(super) struct Slot {
 // captured stack inhibition and DSP routing at the original edges.
 #[derive(Clone, Copy)]
 #[cfg_attr(any(test, feature = "kernel-experiment"), derive(Debug))]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct PipelineSlot {
     slot: u8,
     inhibit: bool,
@@ -51,6 +53,7 @@ impl PipelineSlot {
 }
 #[derive(Clone)]
 #[cfg_attr(any(test, feature = "kernel-experiment"), derive(Debug))]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Word {
     operand: usize,
     address: usize,

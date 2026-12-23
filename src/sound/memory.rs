@@ -2,13 +2,13 @@
 //! See docs/scsp-cpu-memory.md for eligibility and equal-edge conventions.
 use super::*;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Request {
     pub address: usize,
     pub width: usize,
     pub write: Option<u32>,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum Owner {
     Pcm,
     Dsp,
@@ -19,6 +19,7 @@ pub(crate) enum Owner {
 }
 #[derive(Default, Clone)]
 #[cfg_attr(any(test, feature = "kernel-experiment"), derive(Debug))]
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Port {
     request: Option<Request>,
     result: Option<u32>,
@@ -27,6 +28,7 @@ struct Port {
 }
 #[derive(Clone)]
 #[cfg_attr(any(test, feature = "kernel-experiment"), derive(Debug))]
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Admitted {
     owner: Owner,
     request: Request,
@@ -34,6 +36,7 @@ struct Admitted {
 }
 #[derive(Default)]
 #[cfg_attr(any(test, feature = "kernel-experiment"), derive(Debug))]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Controller {
     main: Port,
     cpu: Port,

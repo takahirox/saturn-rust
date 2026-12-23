@@ -1,7 +1,8 @@
 // One local console per origin. Head and changed devices commit atomically.
 const DATABASE = "saturn-rust-console";
 const STORE = "battery";
-const VERSION = 1;
+const VERSION = 1; // Raw device record version, independent of the database schema.
+const STATES = "states";
 const KEYS = ["internal", "cartridge", "smpc"];
 const SIZES = [32768, 524288, 16];
 const IO_TIMEOUT = 5000;
@@ -25,14 +26,17 @@ function nowMillis(now) {
 function openDatabase(factory) {
   return new Promise((resolve, reject) => {
     let expired = false;
-    const request = factory.open(DATABASE, VERSION);
+    const request = factory.open(DATABASE, 2);
     const timer = setTimeout(() => {
       expired = true;
       reject(new Error("Timed out opening local save storage"));
     }, IO_TIMEOUT);
-    request.onupgradeneeded = () => {
+    request.onupgradeneeded = event => {
       if (expired) request.transaction.abort();
-      else request.result.createObjectStore(STORE);
+      else {
+        if (!event.oldVersion) request.result.createObjectStore(STORE);
+        request.result.createObjectStore(STATES);
+      }
     };
     request.onerror = () => {
       clearTimeout(timer);
@@ -46,10 +50,10 @@ function openDatabase(factory) {
   });
 }
 
-function transaction(db, mode, run) {
+function transaction(db, mode, run, scope = STORE) {
   const tx = mode === "readwrite"
-    ? db.transaction(STORE, mode, { durability: "strict" })
-    : db.transaction(STORE, mode);
+    ? db.transaction(scope, mode, { durability: "strict" })
+    : db.transaction(scope, mode);
   return new Promise((resolve, reject) => {
     let value, cause;
     const timer = setTimeout(() => {
@@ -65,7 +69,7 @@ function transaction(db, mode, run) {
       reject(cause ?? tx.error ?? new Error("Local save transaction aborted"));
     };
     try {
-      run(tx.objectStore(STORE), result => { value = result; }, cancel);
+      run(tx.objectStore(STORE), result => { value = result; }, cancel, tx);
     } catch (error) { cancel(error); }
   });
 }
@@ -157,7 +161,7 @@ export class ConsoleSaves {
   // A low-frequency timer checks three small revision numbers. The clock
   // snapshot is sampled separately. Backup images cross Wasm only when dirty.
   poll() {
-    if (!this.restored || this.saving || this.error || this.state === "session-only") return;
+    if (this.restoringState || !this.restored || this.saving || this.error || this.state === "session-only") return;
     this.saveIfChanged();
   }
 
@@ -283,7 +287,10 @@ export class ConsoleSaves {
         version: VERSION, token, anchor: Math.max(now, replacement?.anchor ?? 0, this.head?.anchor ?? 0),
         hashes: images.map((bytes, i) => bytes ? checksum(bytes) : this.head?.hashes[i] ?? null),
       };
-      await transaction(await this.connect(), "readwrite", (store, _finish, cancel) => {
+      // Reanchoring an unchanged paused RTC must keep the matching resume
+      // token valid even when page departure interrupts the next checkpoint.
+      const reanchor = !replacement && !images[0] && !images[1] && this.head && equal(images[2], this.battery);
+      await transaction(await this.connect(), "readwrite", (store, _finish, cancel, tx) => {
         this.checkRevision(store, matches => {
           if (!matches) {
             cancel(conflict());
@@ -294,9 +301,17 @@ export class ConsoleSaves {
               if (bytes) store.put(bytes, KEYS[index]);
             }
             store.put(head, "head");
+            if (reanchor) {
+              const states = tx.objectStore(STATES);
+              const request = states.get("session");
+              request.onsuccess = () => {
+                const session = request.result;
+                if (session?.blob && session.token === this.head.token) states.put({ ...session, token }, "session");
+              };
+            }
           } catch (error) { cancel(error); }
         });
-      });
+      }, reanchor ? [STORE, STATES] : STORE);
       if (replacement) {
         const { index } = replacement;
         this.installImage(replacement);
@@ -309,5 +324,127 @@ export class ConsoleSaves {
       this.lastCheckpoint = performance.now();
       this.status(this.currentRevisions().some((revision, i) => revision !== revisions[i]) ? "pending" : "ready");
     } catch (error) { this.status("write-error", error); }
+  }
+}
+
+// Keep the battery store and its public recovery formats unchanged. Sharing a
+// database lets a load check the console head and retire the old resume point
+// in the same strict transaction as a native replacement.
+const MAX_MANUAL = 16;
+const equal = (a, b) => a.length === b.length && a.every((byte, i) => byte === b[i]);
+const imagesOf = machine => [machine.export_backup_ram(), machine.export_cartridge_backup_ram(), machine.export_smpc_battery()];
+
+export class StateStore {
+  constructor(consoleSaves) { this.console = consoleSaves; }
+
+  async transact(mode, operation) {
+    const saves = this.console;
+    if (!saves.restored || saves.state === "session-only") throw saves.error ?? new Error("Local console storage is unavailable");
+    return transaction(await saves.connect(), mode, (battery, finish, cancel, tx) => {
+      const store = tx.objectStore(STATES);
+      const handle = (request, then = finish) => {
+        request.onsuccess = () => {
+          try { then(request.result); } catch (error) { cancel(error); }
+        };
+      };
+      operation({ store, battery, handle, finish, cancel });
+    }, [STORE, STATES]);
+  }
+
+  read(key) {
+    return this.transact("readonly", ({ store, handle }) => handle(store.get(key)));
+  }
+
+  async session() {
+    const session = await this.read("session");
+    this.generation = session?.generation;
+    this.initialized = true;
+    return session;
+  }
+
+  // The index contains only small raw thumbnails. Payloads are separate Blobs.
+  async list(identity) {
+    const index = await this.read("index") ?? [];
+    return index.filter(item => item.identity === identity);
+  }
+
+  update(identity, id, record) {
+    return this.transact("readwrite", ({ store, handle, finish }) => {
+      handle(store.get("index"), (items = []) => {
+        if (id && !items.some(item => item.id === id && item.identity === identity)) throw new Error("State removed. Reopen the picker.");
+        const next = items.filter(item => item.id !== id);
+        if (record) {
+          if (next.length >= MAX_MANUAL) throw new Error("16 states stored. Export and delete an older state first.");
+          id ||= crypto.randomUUID();
+          next.unshift({ id, identity, date: Date.now(), preview: record.preview });
+          store.put(record.blob, "manual/" + id);
+        } else store.delete("manual/" + id);
+        store.put(next, "index");
+        finish(record ? id : "");
+      });
+    });
+  }
+
+  async writeSession(session, replacement) {
+    if (!this.initialized) throw new Error("Resume storage was unavailable. Reload to retry.");
+    const saves = this.console;
+    const generation = crypto.randomUUID();
+    const images = replacement && imagesOf(replacement);
+    const head = images && {
+      version: VERSION, token: generation.replaceAll("-", ""),
+      anchor: Math.max(nowMillis(saves.now), saves.head?.anchor ?? 0), hashes: images.map(checksum),
+    };
+    await this.transact("readwrite", ({ store, battery, handle, cancel }) => {
+      handle(store.get("session"), current => {
+        if (current?.generation !== this.generation) throw conflict();
+        saves.checkRevision(battery, matches => {
+          if (!matches) return cancel(conflict());
+          try {
+            if (images) {
+              store.put([...imagesOf(saves.machine).slice(0, 2), saves.exportBatteryRecovery()], "recovery");
+              images.forEach((bytes, i) => battery.put(bytes, KEYS[i]));
+              battery.put(head, "head");
+            }
+            store.put({ ...session, generation, token: head?.token ?? saves.head?.token }, "session");
+          } catch (error) { cancel(error); }
+        });
+      });
+    });
+    this.generation = generation;
+    if (head) {
+      saves.head = head;
+      saves.hasCommitted = true;
+      saves.battery = images[2];
+    }
+  }
+
+  async validateResume(session, next) {
+    const saves = this.console;
+    if (!session || session.token !== saves.head?.token) throw new Error("Console saves changed since the last checkpoint.");
+    if (session.generation !== this.generation) throw conflict();
+    const expected = imagesOf(next);
+    const current = imagesOf(saves.machine);
+    if (!equal(expected[0], current[0]) || !equal(expected[1], current[1])) throw new Error("Shared backup memory changed.");
+    await this.transact("readonly", ({ store, battery, handle }) => {
+      handle(store.get("session"), latest => {
+        if (latest?.generation !== session.generation) throw conflict();
+      });
+      handle(battery.get("head"), head => {
+        if (head?.token !== session.token) throw conflict();
+      });
+      // Compare the saved RTC before offline advancement.
+      handle(battery.get("smpc"), bytes => {
+        if (!equal(expected[2], bytes ?? saves.battery)) throw new Error("Clock settings changed.");
+      });
+    });
+  }
+
+  installed(machine) {
+    const saves = this.console;
+    saves.machine = machine;
+    saves.revisions = saves.currentRevisions();
+    saves.battery = machine.export_smpc_battery();
+    saves.lastCheckpoint = performance.now();
+    saves.status(saves.head ? "ready" : "empty");
   }
 }

@@ -19,7 +19,7 @@ pub(crate) const INTERRUPT_LEVELS: [u8; 32] = [
     1, 1,
 ];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ScuError {
     Bus(BusError),
     IllegalDsp { pc: u8, instruction: u32 },
@@ -52,6 +52,7 @@ impl fmt::Display for ScuError {
 }
 impl std::error::Error for ScuError {}
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Scu {
     channels: [dma::Channel; 3],
     dsp: dsp::Dsp,

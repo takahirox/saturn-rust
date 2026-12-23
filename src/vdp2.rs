@@ -22,18 +22,24 @@ mod sprite;
 mod tables;
 
 pub const CRAM: u32 = 0x05F0_0000;
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Vdp2 {
     #[cfg(test)]
     disable_linear_tiles: bool,
     /// Register halfwords at byte offset `2 * index`.
+    #[serde(with = "serde_big_array::BigArray")]
     registers: [u16; 0x90],
     validated_pal: Cell<Option<bool>>,
+    #[serde(skip)]
     access_cache: RefCell<access::AccessCache>,
     /// Line rendering: each normal screen's last resolved eight-dot group.
+    #[serde(skip)]
     cell_memo: [Cell<Option<CellMemo>>; 4],
     #[cfg(test)]
     disable_cell_memo: bool,
+    #[serde(with = "serde_bytes")]
     pub vram: Vec<u8>,
+    #[serde(with = "serde_bytes")]
     pub cram: Vec<u8>,
     pub vblank: bool,
     pub hblank: bool,
@@ -43,6 +49,7 @@ pub struct Vdp2 {
     status_odd: bool,
     latched_counters: Cell<(u16, u16)>,
     external_latched: Cell<bool>,
+    #[serde(with = "serde_bytes")]
     pub(crate) scanning: Vec<u8>,
     completed: Option<Result<Vec<u8>, String>>,
     scan_error: Option<String>,
@@ -177,6 +184,16 @@ fn rgb555(color: u16) -> [u8; 3] {
     })
 }
 impl Vdp2 {
+    pub(crate) fn state_valid(&self) -> bool {
+        let valid =
+            |(w, h): (usize, usize), bytes: &[u8]| w <= 704 && h <= 512 && bytes.len() == w * h * 4;
+        self.vram.len() == 0x80000
+            && self.cram.len() == 0x1000
+            && self.scan_x <= 704
+            && valid(self.scan_size, &self.scanning)
+            && !matches!(&self.completed, Some(Ok(bytes)) if !valid(self.completed_size,bytes))
+    }
+
     #[cfg(any(test, feature = "video-worker"))]
     pub(crate) fn renderer_setup_commands(&self) -> Vec<crate::bus::video_queue::Command> {
         use crate::bus::video_queue::Command;
