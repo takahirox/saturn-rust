@@ -1152,6 +1152,7 @@ async function reset({ clearMedia = false } = {}) {
     screen.width = emulator.state.width;
     screen.height = emulator.state.height;
     setDisplayRatio();
+    render();
   }
 }
 

@@ -830,7 +830,9 @@ impl Sound {
     pub(crate) fn state_valid(&self) -> bool {
         self.scheduler_valid()
             && self.ram.len() == SOUND_RAM_SIZE
-            && self.scsp.output.len() <= BUFFER_FRAMES * 2
+            // Settling a delayed remote owner can replay several drains of
+            // PCM. The state envelope bounds the whole queue, BUFFER_FRAMES
+            // only limits a single drain of that backlog.
             && self.scsp.output.len().is_multiple_of(2)
             && self.scsp.stack.state_valid()
             && self.scsp.dma_state_valid()

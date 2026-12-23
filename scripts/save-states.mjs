@@ -1,8 +1,18 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { crc32 } from "node:zlib";
 import { waitForLoadedDisc, waitForGuest } from "./browser-transport.mjs";
+
+// CRC-32/ISO-HDLC for the state records. Node 18 lacks zlib.crc32.
+const crcTable = Uint32Array.from({ length: 256 }, (_, value) => {
+  for (let bit = 0; bit < 8; bit++) value = (value >>> 1) ^ (value & 1 ? 0xedb88320 : 0);
+  return value;
+});
+function crc32(bytes) {
+  let crc = 0xffffffff;
+  for (const byte of bytes) crc = (crc >>> 8) ^ crcTable[(crc ^ byte) & 255];
+  return ~crc >>> 0;
+}
 
 // Star Collector has six consecutive OP1..OP6 tokens and an empty OP7.
 // Locate the unique sequence independently of the field at which Play paused.
@@ -565,6 +575,24 @@ export async function saveStates(browser, base) {
     await idle();
     assert.equal(await rows.count(), 2);
     assert.equal(await others.locator("canvas").count(), 14);
+    const prismClocks = await clocks();
+    await click("state-close");
+
+    // Cold selection must allow an explicit Load before the first Play.
+    for (const name of ["star-collector.iso", "prism-courier.iso"]) {
+      await page.locator("#disc").setInputFiles("web/" + name);
+      await page.waitForFunction(name => document.querySelector("#disc-selection").textContent === name, name);
+      await waitForLoadedDisc(page);
+    }
+    assert.equal(await clocks(), 0);
+    assert(await page.locator("#states").isEnabled());
+    await click("states");
+    assert.equal(await rows.count(), 2);
+    await rows.last().click();
+    page.once("dialog", dialog => dialog.accept());
+    await click("state-load");
+    assert.equal(await clocks(), prismClocks);
+    assert.equal(await page.locator("#play").textContent(), "Resume");
     assert.deepEqual(errors, []);
   } catch (error) {
     console.error(errors, await page.evaluate(() => ["error", "state-status", "state-message", "player-status"].map(id => document.getElementById(id)?.textContent)));
