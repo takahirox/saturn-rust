@@ -274,6 +274,12 @@ with BrowserServer(("127.0.0.1", 0), SimpleHTTPRequestHandler) as server:
   const responsive = async (isPlay) => {
     for (const [width, height] of [[1440, 900], [768, 1024], [390, 844]]) {
       await page.setViewportSize({ width, height });
+      // The page reacts a frame later: a media query change moves the toolbar
+      // controls, and the stage's ResizeObserver scrolls the stage back into
+      // view while the fullscreen button has focus. That observer can still be
+      // pending from the full-window exit before responsive(true), where this
+      // resize changes nothing, so wait even when the size is the same.
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       const layout = await page.evaluate(() => {
         const canvas = document.getElementById("screen");
         const rect = canvas.getBoundingClientRect();
@@ -304,9 +310,14 @@ with BrowserServer(("127.0.0.1", 0), SimpleHTTPRequestHandler) as server:
         const control = page.locator(`#${id}`);
         assert(await control.isVisible(), `Missing ${id} at ${width}`);
         // Chromium can round the intersection of a control clipped by <1 CSS px
-        // to "fully visible". Center explicitly before checking exact bounds.
-        await control.evaluate((element) => element.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" }));
-        const rect = await control.boundingBox();
+        // to "fully visible". Center explicitly before checking exact bounds,
+        // and read them in the same task so nothing the page does comes between.
+        const rect = await control.evaluate((element) => {
+          element.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+          const { x, y, width, height } = element.getBoundingClientRect();
+          return { x, y, width, height };
+        });
+        assert(rect.width > 0 && rect.height > 0, `No box for ${id} at ${width}`);
         assert(rect.x >= 0 && rect.x + rect.width <= width && rect.y >= 0 && rect.y + rect.height <= height, `Clipped ${id} at ${width}×${height}: ${JSON.stringify(rect)}`);
       }
       const boxes = await page.evaluate((ids) => ids.map((id) => {

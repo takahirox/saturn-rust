@@ -38,6 +38,8 @@ async function installation(page, base) {
   // Standalone uses the same responsive viewport and media slots.
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 844 });
+    // The page moves the shell's controls a frame after its media query changes.
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
     assert(await page.evaluate(() => document.documentElement.scrollWidth === innerWidth));
     const screen = await page.locator("#player-shell").boundingBox();
     const media = await page.getByRole("complementary", { name: "Media" }).boundingBox();
