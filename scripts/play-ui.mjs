@@ -748,12 +748,17 @@ async function framePacing(browser, url) {
         await new Promise(resolve => setTimeout(resolve, 270));
         const fieldMs = 449204000 / 26874100;
         const warmupDeadline = performance.now() + 1000;
-        while (performance.now() < warmupDeadline) {
-          const completed = pacingMachine.state.frames - resumeFrom;
-          if (performance.now() - resumed <= (completed + 2) * fieldMs) break;
+        const behind = () => performance.now() - resumed > (pacingMachine.state.frames - resumeFrom + 2) * fieldMs;
+        while (behind() && performance.now() < warmupDeadline) {
           await new Promise(resolve => setTimeout(resolve, fieldMs));
         }
+        // A slow host may never catch up to the click (the Worker caps lag).
+        // Drain outstanding fields and start a new pacing interval in that
+        // case, so no deadline from warm-up can fall into the fixed sample.
+        const rebased = behind();
+        if (rebased) await pacingMachine.pause({ checkpoint: false });
         const before = pacingMachine.state.frames, start = performance.now();
+        if (rebased) await pacingMachine.play();
         // No RAF callback is delivered during this interval. Guest execution
         // must continue in its Worker even on a slow host or suspended display.
         await new Promise(resolve => setTimeout(resolve, 250));
@@ -785,7 +790,7 @@ async function framePacing(browser, url) {
         // A burst of future RAF timestamps must never advance guest time.
         const burstFrom = pacingMachine.state.frames;
         for (let i = 0; i < 100; i++) window.deliverFrame(performance.now() + i * 500);
-        return {fields, elapsed, totalFields, totalElapsed, callbacks, withoutRaf, extended, extraFields,
+        return {fields, elapsed, totalFields, totalElapsed, callbacks, withoutRaf, extended, extraFields, rebased,
           burst: pacingMachine.state.frames - burstFrom};
       }, {hz, quantum, resumed, resumeFrom});
       const fps = data.fields * 1000 / data.elapsed;

@@ -91,7 +91,16 @@ let server;
 let browser;
 try {
   await symlink(resolve("web"), join(mount, "saturn-rust"), "dir");
-  server = spawn("python3", ["-u", "-m", "http.server", "0", "--bind", "127.0.0.1", "--directory", mount], { stdio: ["ignore", "pipe", "pipe"] });
+  // Chromium can open six parallel connections for the module graph. Python's
+  // default listen backlog of five can reset a request before the UI initializes.
+  server = spawn("python3", ["-u", "-c", `
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+class BrowserServer(ThreadingHTTPServer):
+    request_queue_size = 64
+with BrowserServer(("127.0.0.1", 0), SimpleHTTPRequestHandler) as server:
+    print("port", server.server_port)
+    server.serve_forever()
+`], { cwd: mount, stdio: ["ignore", "pipe", "pipe"] });
   // Worker module requests also produce server logs; never let its pipe fill.
   server.stderr.resume();
   const address = await new Promise((resolve, reject) => {

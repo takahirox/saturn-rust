@@ -79,7 +79,8 @@ export async function mobilePlayer(browser, url) {
     assert.equal(await page.evaluate(() => window.requests), 1);
 
     const cdp = await context.newCDPSession(page);
-    await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 14, left: 44, right: 44, bottom: 20 } });
+    const insets = { top: 14, left: 44, right: 44, bottom: 20 };
+    await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets });
     const picture = page.locator("#screen");
     const full = page.locator("#fullscreen");
     const enterFullscreen = async fallback => {
@@ -145,6 +146,32 @@ export async function mobilePlayer(browser, url) {
     assert.deepEqual(await settings(), defaults);
     await importDisc();
     assert.match(await status.textContent(), /unavailable/);
+
+    // With less than 432px of usable width, the pads and toolbar stack below the picture.
+    await page.setViewportSize({ width: 480, height: 240 });
+    await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets });
+    const play = page.locator("#play");
+    for (const [mode, fallback] of [["normal", null], ["fullscreen", false], ["full window", true]]) {
+      await load("blocked");
+      await importDisc();
+      if (fallback !== null) await enterFullscreen(fallback);
+      assert(await page.locator("#dpad").isVisible());
+      for (const action of ["Play", "Resume"]) {
+        assert.equal(await play.textContent(), action);
+        await play.evaluate(button => button.scrollIntoView({ block: "end" }));
+        assert(await picture.evaluate(node => node.getBoundingClientRect().bottom <= 0),
+          `${mode} scrolls the picture out of view to reach ${action}`);
+        await play.tap();
+        await page.waitForFunction(() => document.getElementById("play").textContent === "Pause");
+        const box = await picture.boundingBox();
+        assert(box && box.height > 0 && box.y >= insets.top && box.y + box.height <= 240 - insets.bottom,
+          `${mode} ${action} restores the picture inside the safe area: ${JSON.stringify(box)}`);
+        await play.tap();
+        await page.waitForFunction(() => document.getElementById("play").textContent === "Resume");
+      }
+      if (fallback !== null) await page.locator("#exit-fullscreen").tap();
+    }
+
     await load("blocked");
     assert.deepEqual(await settings(), defaults);
     assert.match(await status.textContent(), /unavailable/);
