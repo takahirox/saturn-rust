@@ -9234,8 +9234,8 @@ these, so each pair ran at the same time and only the ratios are meant:
 
 | Build | Before | After | Change |
 | --- | ---: | ---: | ---: |
-| Native, minimum of three runs | 2.36, 2.33, 2.40 ms | 1.82, 2.00, 1.87 ms | −23%, −14%, −22% |
-| Wasm (Node), remote Sound owner, minimum of three runs | 2.94, 2.97, 3.16 ms | 2.28, 2.53, 2.36 ms | −22%, −15%, −25% |
+| Native, minimum of three runs | 2.42, 2.35, 2.40 ms | 1.86, 2.01, 1.86 ms | −23%, −14%, −23% |
+| Wasm (Node), remote Sound owner, minimum of three runs | 2.82, 2.80, 2.77 ms | 2.20, 2.39, 2.19 ms | −22%, −15%, −21% |
 | Chrome at seven times CPU throttling, median field, one run each | 19.5, 19.6, 19.6 ms | 14.7, 15.5, 16.0 ms | −25%, −21%, −18% |
 
 A second Chrome run after the change gave 15.9, 15.5 and 16.2 ms: the
@@ -9246,7 +9246,10 @@ between 0.80 and 0.85 at each of the three waits. After it, it stayed at
 the two runs for the half second after the single 47 to 50 ms picture
 upload field that follows the second wait. Both builds dip to about 0.84 at a
 scene change near field 8,090, which is not a CD wait. No phone
-measurement was taken.
+measurement was taken. The Chrome runs were taken before save states
+(#364) were merged into this change; the native and Wasm rows and the
+route comparison below were repeated after it, against the build with
+save states, with the same instruction counts and digests.
 
 The checks themselves cost nothing measurable: with holds switched off
 for a whole run by a temporary switch, an earlier variant of the build
