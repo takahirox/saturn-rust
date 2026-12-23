@@ -289,14 +289,19 @@ async function checkPlayer(page) {
   await cdp.send("Emulation.setDeviceMetricsOverride", { width: 820, height: 750, deviceScaleFactor: 2, mobile: false });
   await matchSurface();
   await cdp.detach();
-  await filter(page).selectOption("clean");
+  const selectCompact = async preset => {
+    await page.locator("#more").click();
+    await filter(page).selectOption(preset);
+    await page.locator("#player-options form button").click();
+    await page.locator("#play").focus();
+  };
+  await selectCompact("clean");
   await visible(page, false);
   const screen = page.locator("#screen");
   const picture = () => screen.screenshot();
-  await page.locator("#play").focus();
   const cleanPicture = await picture();
   for (const preset of presets) {
-    await filter(page).selectOption(preset);
+    await selectCompact(preset);
     await visible(page, preset !== "clean");
     const unfocused = await picture();
     await page.keyboard.press("Shift+Tab");
@@ -307,9 +312,9 @@ async function checkPlayer(page) {
     assert.deepEqual(await state(), paused);
   }
   assert.notDeepEqual(await picture(), cleanPicture, "The composed display must show the CRT surface");
-  await filter(page).selectOption("clean");
+  await selectCompact("clean");
   assert.deepEqual(await picture(), cleanPicture, "Returning to Clean must restore the same picture");
-  await filter(page).selectOption("rgb");
+  await selectCompact("rgb");
 
   await enterFullscreen(page);
   await matchSurface();

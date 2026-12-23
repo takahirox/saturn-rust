@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { digitalInput } from "./digital-input.mjs";
+import { mobilePlayer } from "./mobile-player.mjs";
 import { waitForGuest } from "./browser-transport.mjs";
 
 const waitForActions = page => page.waitForFunction(() => document.getElementById("main").getAttribute("aria-busy") === "false");
@@ -445,6 +446,7 @@ export async function playUi(browser, url) {
     await playerAudio(browser, url, "worklet");
     await framePacing(browser, url);
     await digitalInput(browser, url);
+    await mobilePlayer(browser, url);
     assert.deepEqual(errors,[]);
     assert(requests.every(r => r.url.startsWith(url) && r.method === "GET" && r.body === null));
   } finally { await context.close(); }
@@ -738,10 +740,19 @@ async function framePacing(browser, url) {
       await page.waitForFunction(from => pacingMachine.state.frames >= from + 2,
         resumeFrom, {polling:10});
       const data = await page.evaluate(async ({hz, quantum, resumed, resumeFrom}) => {
-        // The Worker sets its first deadline before cold compilation. Give
-        // bounded catch-up one pacing budget (16 fields) to settle without
-        // RAF. Count startup from the click as well as testing steady state.
+        // Clearing the Worker's 16-field backlog can take longer than
+        // 270 ms. Starting mid-catch-up counts fields whose deadlines
+        // preceded the sample. Wait for the NTSC guest to come within two
+        // fields of wall time, with a limit for persistently slow hosts.
+        // The separate rate from the Play click still covers all startup.
         await new Promise(resolve => setTimeout(resolve, 270));
+        const fieldMs = 449204000 / 26874100;
+        const warmupDeadline = performance.now() + 1000;
+        while (performance.now() < warmupDeadline) {
+          const completed = pacingMachine.state.frames - resumeFrom;
+          if (performance.now() - resumed <= (completed + 2) * fieldMs) break;
+          await new Promise(resolve => setTimeout(resolve, fieldMs));
+        }
         const before = pacingMachine.state.frames, start = performance.now();
         // No RAF callback is delivered during this interval. Guest execution
         // must continue in its Worker even on a slow host or suspended display.
@@ -810,11 +821,13 @@ async function playerLayouts(browser, desktop, url) {
     await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: topInset } });
     await mobile.goto(url);
     await mobile.waitForFunction(() => !document.getElementById("controls").disabled);
+    await mobile.locator("#more").tap();
     const mute = mobile.getByRole("button", { name: "Mute", exact: true });
     await mute.tap();
     await checkMuteIcon(mute, true);
     await mute.tap();
     await checkMuteIcon(mute, false);
+    await mobile.locator("#player-options button").first().tap();
     const cartridge = mobile.getByRole("complementary", { name: "Media" }).getByRole("combobox", { name: "Cartridge" });
     await cartridge.tap();
     assert(await cartridge.evaluate(select => select === document.activeElement));
@@ -1013,9 +1026,9 @@ async function playerLayouts(browser, desktop, url) {
     assert.equal(await mobile.evaluate(() => document.activeElement.id), "bios-choose");
     assert.equal(await mobile.locator("#disc-selection").textContent(), longName);
     assert.deepEqual(await mobile.evaluate(async () => ({
-      local: localStorage.length, session: sessionStorage.length, databases: await indexedDB.databases(),
+      local: Object.keys(localStorage), session: sessionStorage.length, databases: await indexedDB.databases(),
       caches: await caches.keys(), cookies: document.cookie,
-    })), { local: 0, session: 0, databases: [{ name: "saturn-rust-bios", version: 1 }, { name: "saturn-rust-console", version: 1 }, { name: "saturn-rust-discs", version: 1 }], caches: [], cookies: "" });
+    })), { local: ["saturn-rust-player"], session: 0, databases: [{ name: "saturn-rust-bios", version: 1 }, { name: "saturn-rust-console", version: 1 }, { name: "saturn-rust-discs", version: 1 }], caches: [], cookies: "" });
 
     await mobile.setViewportSize({ width: 844, height: 390 });
     await enterFullscreen(mobile);
@@ -1030,6 +1043,7 @@ async function playerLayouts(browser, desktop, url) {
       };
     });
     const reset = mobile.getByRole("button", { name: "Reset", exact: true });
+    await mobile.locator("#more").tap();
     await reset.tap();
     await waitForActions(mobile);
     assert(await play.isDisabled());
@@ -1046,6 +1060,7 @@ async function playerLayouts(browser, desktop, url) {
     await (await liveRegions(mobile))("#error", "Error: Disc boot failed during Reset test", "alert");
     await check(mobile, 844, 390, true, true);
     assert.match(await mobile.locator("#recovery").textContent(), /Try Reset again/);
+    await mobile.locator("#more").tap();
     await reset.tap();
     await waitForGuest(mobile, () => document.getElementById("empty-state").hidden);
     assert.equal(await alert.textContent(), "");
@@ -1134,7 +1149,7 @@ async function playerAudio(browser, url, failure = "resume") {
     await recovery.focus();
     await page.keyboard.press("Enter");
     await page.waitForFunction(() => document.getElementById("audio-enable").hidden);
-    assert.equal(await page.evaluate(() => document.activeElement.id), touch ? "mute" : "screen");
+    assert.equal(await page.evaluate(() => document.activeElement.id), touch ? "more" : "screen");
     await live("#audio-warning");
     const gestures = await page.evaluate(() => window.audioGestures);
     assert.equal(gestures.length, touch ? 2 : 3);

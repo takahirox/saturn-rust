@@ -35,6 +35,7 @@
               <div class="touch-left">
                 <button class="shoulder" type="button" tabindex="-1" data-mask="2048" aria-label="L shoulder" disabled>L</button>
                 <div id="dpad" class="dpad" role="group" aria-label="Directional pad">
+                  <span id="stick" aria-hidden="true"></span>
                   <button class="up" type="button" tabindex="-1" data-mask="1" aria-label="Up" disabled>▲</button>
                   <button class="left" type="button" tabindex="-1" data-mask="4" aria-label="Left" disabled>◀</button>
                   <button class="right" type="button" tabindex="-1" data-mask="8" aria-label="Right" disabled>▶</button>
@@ -42,6 +43,7 @@
                 </div>
               </div>
               <div class="touch-right">
+                <button class="touch-start" type="button" tabindex="-1" data-mask="128" aria-label="Saturn Start" disabled>Start</button>
                 <button class="shoulder" type="button" tabindex="-1" data-mask="4096" aria-label="R shoulder" disabled>R</button>
                 <div class="face-buttons" role="group" aria-label="Face buttons">
                   <button type="button" tabindex="-1" data-mask="1024" disabled>X</button>
@@ -52,38 +54,53 @@
                   <button type="button" tabindex="-1" data-mask="32" disabled>C</button>
                 </div>
               </div>
-              <button class="touch-start" type="button" tabindex="-1" data-mask="128" aria-label="Saturn Start" disabled>Start</button>
             </div>
           </div>
           <div class="player-toolbar" role="group" aria-label="Playback controls">
             <button id="play" class="primary" type="button" disabled>Play</button>
-            <button id="restart" type="button" disabled>Reset</button>
             <p id="audio-warning" class="visually-hidden" role="status"></p>
             <button id="audio-enable" type="button" hidden>Enable audio</button>
-            <div class="audio-controls" role="group" aria-label="Audio">
-              <button id="mute" type="button" aria-label="Mute" aria-pressed="false">
-                <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                  <path d="M11 4 5 9H2v6h3l6 5Z"/>
-                  <path class="sound-waves" d="M15 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/>
-                  <path class="mute-mark" d="m16 9 6 6m0-6-6 6"/>
-                </svg>
-              </button>
-              <label for="volume" class="visually-hidden">Volume</label>
-              <input id="volume" type="range" min="0" max="100" value="100" aria-valuetext="100%">
-              <output id="volume-value" for="volume" aria-hidden="true">100%</output>
+            <div id="secondary">
+              <button id="restart" type="button" disabled>Reset</button>
+              <div class="audio-controls" role="group" aria-label="Audio">
+                <button id="mute" type="button" aria-label="Mute" aria-pressed="false">
+                  <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M11 4 5 9H2v6h3l6 5Z"/>
+                    <path class="sound-waves" d="M15 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/>
+                    <path class="mute-mark" d="m16 9 6 6m0-6-6 6"/>
+                  </svg>
+                </button>
+                <label for="volume" class="visually-hidden">Volume</label>
+                <input id="volume" type="range" min="0" max="100" value="100" aria-valuetext="100%">
+                <output id="volume-value" for="volume" aria-hidden="true">100%</output>
+              </div>
+              <div class="display-filter">
+                <label for="display-filter">Display filter</label>
+                <select id="display-filter" aria-describedby="display-filter-status">
+                  <option value="clean">Clean</option>
+                  <option value="composite">CRT Composite</option>
+                  <option value="s-video" selected>CRT S-Video</option>
+                  <option value="rgb">CRT RGB</option>
+                </select>
+              </div>
             </div>
-            <div class="display-filter">
-              <label for="display-filter">Display filter</label>
-              <select id="display-filter" aria-describedby="display-filter-status">
-                <option value="clean">Clean</option>
-                <option value="composite">CRT Composite</option>
-                <option value="s-video" selected>CRT S-Video</option>
-                <option value="rgb">CRT RGB</option>
-              </select>
-            </div>
+            <button id="more" type="button" aria-haspopup="dialog" aria-controls="player-options">More</button>
             <button id="fullscreen" type="button">Fullscreen</button>
             <button id="exit-fullscreen" type="button" aria-label="Exit fullscreen">Exit</button>
           </div>
+          <dialog id="player-options" aria-labelledby="options-title">
+            <form method="dialog" class="dialog-header">
+              <h2 id="options-title">Player settings</h2>
+              <button>Close</button>
+            </form>
+            <button id="toggle-pads" type="button" aria-controls="touch-controls">Hide touch pads</button>
+            <label for="direction">Direction control</label>
+            <select id="direction">
+              <option value="dpad">D-pad</option>
+              <option value="fixed">Fixed joystick</option>
+              <option value="floating">Floating joystick</option>
+            </select>
+          </dialog>
           <p id="fullscreen-status" class="display-status" role="status"></p>
           <p id="display-filter-status" class="display-status" role="status"></p>
           <div class="player-feedback">
@@ -142,6 +159,10 @@
             <p id="boot-method">Auto · BIOS-less HLE</p>
             <p id="audio-status">Audio: disabled</p>
             <p id="audio-diagnostics">Audio has not been enabled.</p>
+            <h3>Persistent storage</h3>
+            <p>Permission covers this entire origin, including other projects hosted here. It can reduce automatic eviction. Keep your original media and export backups even if permission is granted.</p>
+            <button id="persist" type="button">Request persistent storage</button>
+            <p id="persist-status" role="status"></p>
             <fieldset id="backup-controls" tabindex="-1" aria-describedby="save-storage-status" disabled>
               <legend>Save management</legend>
               <p id="save-storage-status" role="status">Restoring local saves…</p>
@@ -268,6 +289,9 @@
       </div>
       <h3>Controls</h3>
       <p>Focus the display to use the keyboard. Player 1 uses the arrows for directions, Z/X/C for A/B/C, A/S/D for X/Y/Z, Q/W for L/R and Enter for Start. Keys use physical positions. Player 2 uses I/K/J/L for up/down/left/right, U/O/P for A/B/C and Right Shift for Start.</p>
+      <p>Use More for player settings, including Reset, sound and display options on small screens. Fullscreen uses the whole browser window when native fullscreen is unavailable. Choose Exit to return.</p>
+      <p>Choose D-pad, Fixed joystick (centered) or Floating joystick (starts under your thumb). Drag in any of eight directions. Both sticks send digital presses. Hide touch pads to make room for the picture and use Show touch pads to bring them back. Connecting a controller leaves the layout unchanged.</p>
+      <p>This browser remembers volume, mute, filter, direction control and pad visibility when local preferences are available.</p>
       <p>The first two gamepads fill free ports. Standard buttons 0–5 map to A/B/C/X/Y/Z, 7/6 to L/R, 9 to Start and 12–15 to the D-pad. On touch screens, slide across the D-pad to press diagonals and hold several buttons at once.</p>
       <h3>Install and play offline</h3>
       <p>On Android, open the browser menu and choose Install app or Add to Home screen. In Safari on iPhone or iPad, choose Share → Add to Home Screen. On desktop, look for Install in the address bar or browser menu.</p>

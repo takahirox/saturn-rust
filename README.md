@@ -22,6 +22,14 @@ separate storage. You may need to reopen your files and import exported saves.
 Clearing site data or storage eviction can remove offline files and saves.
 Keep your originals and export backups under **Advanced → Save management**.
 
+**Advanced → Request persistent storage** shows the current status and lets
+you ask the browser to reduce automatic eviction. The player also asks on a
+local media import, save import or storage retry, at most once per page load
+and only if permission is still needed. Permission applies to the entire
+origin, including sibling projects hosted there. You can play if the browser
+declines or lacks this feature. Keep original media and exported backups
+even when permission is granted.
+
 ## Playing
 
 - **Disc** accepts a supported self-contained CHD v5 CD-ROM, a cooked ISO, or
@@ -46,11 +54,16 @@ Keep your originals and export backups under **Advanced → Save management**.
   change cold-boots the loaded media and leaves playback paused.
 
 The display is beside the media slots on desktop and above them on narrow
-screens. The 320×224 framebuffer is shown at 4:3 with pixelated rendering.
-Other core dimensions update the display ratio. On touch screens, the Player 1
-pad includes the D-pad, A/B/C, X/Y/Z, L/R and Start. Slide across the D-pad for
-diagonals and hold multiple controls at once. In wide landscape layouts the
-controls flank the screen, including in fullscreen.
+screens. The picture keeps the Saturn's 4:3 TV shape across resolutions.
+On touch screens, Player 1 has a D-pad, A/B/C, X/Y/Z, L/R and Start.
+Slide across the D-pad for diagonals and hold multiple controls at once.
+In wide landscape layouts the controls flank the screen.
+
+Open **More** to choose **D-pad** (default), **Fixed joystick** (move from
+the center) or **Floating joystick** (drag from where you touch). Both
+sticks send eight digital directions at normal speed. Use **Hide touch pads**
+or **Show touch pads** in the same menu, including in fullscreen.
+Connecting a controller leaves the pads as you set them.
 
 Focus the display for keyboard input. Player 1 uses the arrows, Z/X/C for
 A/B/C, A/S/D for X/Y/Z, Q/W for L/R and Enter for Start. Player 2 uses I/K/J/L
@@ -58,11 +71,15 @@ for directions, U/O/P for A/B/C and Right Shift for Start. Standard gamepads
 provide full digital controls on both ports. See **Help** for the physical
 gamepad mapping and media details.
 
-The toolbar has a single **Play**, **Pause** or **Resume** action, plus
-**Reset**, a speaker button for **Mute**, **Volume**, **Display filter** and **Fullscreen**.
-Play also starts audio and shows **Enable audio** if the browser blocks it.
-Mute preserves the volume setting. Fullscreen fits the picture to the window
-and includes **Exit fullscreen**.
+The toolbar offers **Play**, **Pause** or **Resume**, **More** and **Fullscreen**.
+On touch and smaller screens, find **Reset**, **Mute**, **Volume** and
+**Display filter** under **More**. On wide desktops these appear inline.
+Play starts audio and shows **Enable audio** if the browser blocks it.
+Mute preserves the volume setting. Fullscreen fills the browser window when
+native fullscreen is unavailable. Choose **Exit** to return.
+
+When local preferences are available, the player remembers volume, mute,
+display filter, direction control and your choice to hide or show the pads.
 
 **Display filter** defaults to **CRT S-Video**, which keeps more color detail
 than **CRT Composite**. Composite softens horizontal edges and blends dithering
@@ -75,7 +92,7 @@ advance. **Advanced** contains Save management and audio diagnostics.
 Help, Advanced and Debug pause playback and release held input. Select
 **Resume** to continue after these pauses. Losing focus releases input. Hiding
 the tab suspends running playback, which resumes automatically when you return.
-Toolbar Reset cold-boots accepted media and restarts an existing Play session
+Player Reset cold-boots accepted media and restarts an existing Play session
 when Advanced and Debug are closed. Debug's Reset machine stays paused.
 Reset and cartridge changes retain internal memory, backup cartridge saves and
 clock settings.
@@ -88,6 +105,7 @@ scheduler. Volume applies after the bounded Web Audio consumer, leaving guest
 PCM, emulation timing and pitch handling intact.
 
 - [Build, run, test and Pages setup](docs/setup.md)
+- [Mobile layout, input and preferences validation](docs/validation-issue-363.md)
 - [Player and touch controller validation](docs/validation-issue-257.md)
 - [Cartridges and persistent saves](docs/validation-issue-260.md)
 - [Supported CPU, disc boot and hardware; limitations and primary manuals](docs/architecture.md)
