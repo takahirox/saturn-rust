@@ -607,7 +607,9 @@ $("more").addEventListener("click", () => {
   options.showModal();
 });
 options.addEventListener("close", () => {
-  if (playing) screen.focus({ preventScroll: true });
+  if (!playing) return;
+  screen.focus({ preventScroll: true });
+  revealPlayerStage();
 });
 
 function fullscreenChanged() {
@@ -655,9 +657,10 @@ document.addEventListener("keydown", event => {
 matchMedia("(orientation: portrait)").addEventListener("change", releaseTouchInput);
 window.screen.orientation?.addEventListener("change", releaseTouchInput);
 // Safe-area padding on the header can settle after the stage reflows on rotation.
-// Leave the page alone when the user has focused other controls or scrolled past the game.
+// Fullscreen exit returns focus to its button. Leave media focus and scrolling past the game alone.
 const playerLayout = new ResizeObserver(() => {
-  if (playing && document.activeElement === screen && screen.getBoundingClientRect().bottom > 0) {
+  const focused = document.activeElement;
+  if (playing && (focused === screen || focused === $("fullscreen")) && screen.getBoundingClientRect().bottom > 0) {
     revealPlayerStage();
   }
 });

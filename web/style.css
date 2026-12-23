@@ -109,7 +109,10 @@ button.primary:hover:not(:disabled) { background: #24407d; }
 .empty-state p { padding: 0 12px; }
 .player-toolbar { margin-top: 8px; }
 #secondary { display: contents; }
-#player-options { width: min(340px, calc(100% - var(--dialog-left) - var(--dialog-right))); }
+#player-options {
+  width: min(340px, calc(100% - var(--dialog-left) - var(--dialog-right)));
+  overscroll-behavior: contain;
+}
 #player-options[open] { display: grid; gap: 10px; }
 #player-options .dialog-header { margin: 0; }
 #player-options #secondary { display: grid; gap: 10px; border-top: 1px solid var(--line); padding-top: 10px; }
@@ -256,7 +259,7 @@ dialog p { margin: 5px 0 14px; }
 .dpad[data-style="floating"] #stick:not([style]), .dpad:has(button:disabled) #stick { opacity: .45; }
 
 #exit-fullscreen { display: none; }
-body:has(.full-window) { overflow: hidden; }
+body:has(.full-window, #player-options[open]) { overflow: hidden; }
 .full-window { position: fixed; inset: 0; z-index: 1; height: 100dvh; }
 .player-shell:is(:fullscreen, .full-window) {
   display: flex;

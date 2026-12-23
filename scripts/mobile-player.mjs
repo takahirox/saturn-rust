@@ -123,35 +123,84 @@ export async function mobilePlayer(browser, url) {
     await load("blocked");
     assert.deepEqual(await settings(), defaults);
     assert.match(await status.textContent(), /unavailable/);
-    // Opening the picker below the player leaves the page scrolled on short phones.
-    await page.setViewportSize({ width: 844, height: 390 });
-    await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { left: 59, right: 59, bottom: 21 } });
-    await page.locator("#disc-choose").tap();
-    const [picker] = await Promise.all([page.waitForEvent("filechooser"), page.locator("#disc-open-local").tap()]);
-    await picker.setFiles("web/prism-courier.iso");
-    await page.locator("#play").tap();
-    await page.waitForFunction(() => document.getElementById("empty-state").hidden);
-    assert(await page.evaluate(() => scrollY > 0), "Rotate from scrolled landscape playback");
-    await page.setViewportSize({ width: 390, height: 844 });
+
     const settleLayout = () => page.evaluate(() => new Promise(resolve =>
       requestAnimationFrame(() => requestAnimationFrame(resolve))));
-    // The top inset can arrive after the viewport and side insets have settled.
-    await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: {} });
-    await settleLayout();
-    await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 59, bottom: 34 } });
-    await settleLayout();
-    for (const selector of ["#screen", ".touch-left", ".touch-right", ".player-toolbar"]) {
-      const box = await page.locator(selector).evaluate(node => node.getBoundingClientRect().toJSON());
-      assert(box.width > 0 && box.height > 0 && box.left >= 0 && box.right <= 390 &&
-        box.top >= 59 && box.bottom <= 844 - 34, `Rotated ${selector} stays inside safe bounds: ${JSON.stringify(box)}`);
+    const startLandscape = async () => {
+      // Opening the picker below the player leaves the page scrolled on short phones.
+      await page.setViewportSize({ width: 844, height: 390 });
+      await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { left: 59, right: 59, bottom: 21 } });
+      await page.locator("#disc-choose").tap();
+      const [picker] = await Promise.all([page.waitForEvent("filechooser"), page.locator("#disc-open-local").tap()]);
+      await picker.setFiles("web/prism-courier.iso");
+      await page.locator("#play").tap();
+      await page.waitForFunction(() => document.getElementById("empty-state").hidden);
+      assert(await page.evaluate(() => scrollY > 0), "Rotate from scrolled landscape playback");
+    };
+    const checkPlayer = async (transition, width, top, bottom) => {
+      for (const selector of ["#screen", ".touch-left", ".touch-right", ".player-toolbar"]) {
+        const box = await page.locator(selector).evaluate(node => node.getBoundingClientRect().toJSON());
+        assert(box.width > 0 && box.height > 0 && box.left >= 0 && box.right <= width &&
+          box.top >= top && box.bottom <= bottom, `${transition} keeps ${selector} inside safe bounds: ${JSON.stringify(box)}`);
+      }
+    };
+    const rotateToPortrait = async () => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      // The top inset can arrive after the viewport and side insets have settled.
+      await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: {} });
+      await settleLayout();
+      await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 59, bottom: 34 } });
+      await settleLayout();
+    };
+    const closeMore = async () => {
+      await menu.getByText("Close").tap();
+      await page.waitForFunction(() => document.activeElement.id === "screen");
+    };
+    await startLandscape();
+    await more.tap();
+    const beforeSwipes = await page.evaluate(() => scrollY);
+    const menuBox = await menu.boundingBox();
+    // Swipe in the dialog padding, past the end of its own scroll range.
+    const touch = (type, y) => cdp.send("Input.dispatchTouchEvent", {
+      type, touchPoints: y === undefined ? [] : [{ x: menuBox.x + 8, y: menuBox.y + y }],
+    });
+    for (let i = 0; i < 3; i++) {
+      const start = menuBox.height * .7;
+      await touch("touchStart", start);
+      for (let y = start - 32; y > 0; y -= 32) await touch("touchMove", y);
+      await touch("touchEnd");
     }
-    await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: {} });
-    await page.setViewportSize({ width: 568, height: 320 });
-    for (const fallback of [false, true]) {
-      assert(await page.evaluate(() => scrollY > 0), "Start fullscreen from scrolled playback");
+    await settleLayout();
+    assert(await menu.evaluate(node => node.scrollTop > 0), "More can scroll to its lower controls");
+    assert.equal(await page.evaluate(() => scrollY), beforeSwipes, "More swipes stay inside the dialog");
+    await closeMore();
+    await checkPlayer("Closing More after swipes", 844, 0, 390 - 21);
+    await rotateToPortrait();
+    await checkPlayer("Rotating during playback", 390, 59, 844 - 34);
+
+    await load("blocked");
+    await startLandscape();
+    await more.tap();
+    await rotateToPortrait();
+    await closeMore();
+    await checkPlayer("Rotating with More open", 390, 59, 844 - 34);
+
+    const enterAndExit = async fallback => {
       await enterFullscreen(fallback);
       await page.locator("#exit-fullscreen").tap();
       await page.waitForFunction(() => document.activeElement.id === "fullscreen");
+    };
+    for (const fallback of [false, true]) {
+      await load("blocked");
+      await startLandscape();
+      await enterAndExit(fallback);
+      await rotateToPortrait();
+      await checkPlayer(fallback ? "Full-window exit" : "Fullscreen exit", 390, 59, 844 - 34);
+
+      await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: {} });
+      await page.setViewportSize({ width: 568, height: 320 });
+      assert(await page.evaluate(() => scrollY > 0), "Start fullscreen from scrolled playback");
+      await enterAndExit(fallback);
       assert(await page.evaluate(() => {
         const stage = document.querySelector(".player-stage").getBoundingClientRect();
         const toolbar = document.querySelector(".player-toolbar").getBoundingClientRect();
