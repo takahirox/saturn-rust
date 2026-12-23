@@ -128,6 +128,13 @@ impl Machine {
     pub fn state_identity(&self) -> [u8; 32] {
         let mut hash = Sha256::new();
         hash.update(self.state_config());
+        // Lean playback hands resident loops to the cache model until
+        // compilation fails. The destination may discover missing tail
+        // calls only after restore, so bind both variants before playback.
+        #[cfg(all(target_arch = "wasm32", feature = "sound-worker"))]
+        if self.lean_cpu() {
+            hash.update([u8::from(cfg!(target_feature = "tail-call"))]);
+        }
         if let Some(bios) = &self.bus.bios {
             hash.update(Sha256::digest(bios));
         }

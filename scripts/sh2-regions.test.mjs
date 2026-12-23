@@ -143,11 +143,16 @@ test("linked SH-2 code matches the interpreter across deadlines and a new progra
 // interpreter must leave and rejoin the lean tier at the same fields.
 test("lean playback hands a resident loop to linked code as the interpreter does", () => checkLinked(true));
 
-async function checkFallback(name, bytes, lean) {
+async function compatibleBuild(name) {
   // Isolate the compiler's sticky failure flag for each fixture.
   const fallback = await import(`../web/pkg/saturn_rust.js?fallback=${name}`);
   const binary = new URL("../web/pkg/saturn_rust_compatible_bg.wasm", import.meta.url);
   fallback.initSync({ module: readFileSync(binary) });
+  return fallback;
+}
+
+async function checkFallback(name, bytes, lean) {
+  const fallback = await compatibleBuild(name);
   const control = new fallback.Emulator(),
     fresh = new fallback.Emulator();
   const validate = WebAssembly.validate;
@@ -181,6 +186,40 @@ test("a browser without Wasm tail calls stays on the interpreter", () => checkFa
 test("lean restore without Wasm tail calls preserves ROM loop timing", () => checkFallback("rom", program(1), true));
 test("lean restore without Wasm tail calls preserves writable loop timing", () =>
   checkFallback("writable", writableProgram(), true));
+
+test("the compatible Wasm build rejects a resident lean state from the tail-call build", async () => {
+  initSync({ module: readFileSync(new URL("../web/pkg/saturn_rust_bg.wasm", import.meta.url)) });
+  const fallback = await compatibleBuild("cross-build");
+  const source = new Emulator(),
+    destination = new fallback.Emulator();
+  let restored;
+  try {
+    const bytes = program(1);
+    for (const machine of [source, destination]) {
+      machine.reset_bios(bytes);
+      machine.set_fast_mode(true);
+    }
+    // Timed playback uses the cache model with or without generated code.
+    destination.prepare_state(source.save_state()).free();
+    source.set_lean_cpu(true);
+    destination.set_lean_cpu(true);
+    for (let field = 0; field < 135; field++) source.advance_frame();
+    assert.ok(source.region_stats()[2] > 0);
+    const state = source.save_state();
+    // With a delayed compiler failure the first restored field still
+    // matched. Check through the next tier choice on the original build.
+    restored = source.prepare_state(state);
+    compareField(source, restored);
+    compareField(source, restored);
+    const before = destination.save_state();
+    assert.throws(() => destination.prepare_state(state), /timing mode/);
+    assert.equal(Buffer.compare(destination.save_state(), before), 0);
+  } finally {
+    restored?.free();
+    destination.free();
+    source.free();
+  }
+});
 
 test("a full link table keeps warm code after a colliding address is declined", async () => {
   // A tiny table exercises exhaustion without compiling thousands of lines.
