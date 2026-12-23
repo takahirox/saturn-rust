@@ -983,6 +983,7 @@ impl Bus {
             && self.high.len() == WRAM_SIZE
             && self.cache.iter().all(|c| c.borrow().state_valid())
             && self.sound.state_valid()
+            && self.sound.main_request_valid(self.sound_ram_request())
             && self.onchip.iter().all(|chip| chip.dma.state_valid())
             && self.scu.state_valid()
             && self.transactions.state_valid(&self.scu)

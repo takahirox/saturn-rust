@@ -26,6 +26,51 @@ struct Port {
     offset: usize,
     sampled: u32,
 }
+impl Port {
+    fn state_valid(&self, owner: Owner) -> bool {
+        let Some(r) = self.request else {
+            return self.result.is_none() && self.offset == 0 && self.sampled == 0;
+        };
+        if !matches!(r.width, 1 | 2 | 4)
+            || r.address >= (SCSP - SOUND_RAM) as usize
+            || (owner == Owner::Cpu
+                && (r.width == 4
+                    || r.address >= SOUND_RAM_SIZE
+                    || (r.width == 2 && !r.address.is_multiple_of(2))))
+        {
+            return false;
+        }
+        match self.offset {
+            0 => self.result.is_none() && self.sampled == 0,
+            2 if r.width == 4 => {
+                self.result.is_none()
+                    && self.sampled <= 0xffff
+                    && r.write.is_none_or(|v| self.sampled == v >> 16)
+            }
+            n if n == r.width => {
+                self.result == Some(self.sampled) && r.write.is_none_or(|v| self.sampled == v)
+            }
+            _ => false,
+        }
+    }
+
+    // A longword is admitted one word at a time. Restore must agree
+    // with the same byte lanes and progress that the allocator would use.
+    fn next_beat(&self) -> Option<Request> {
+        if self.result.is_some() {
+            return None;
+        }
+        let mut request = self.request?;
+        if request.width == 4 {
+            request.address += self.offset;
+            request.width = 2;
+            request.write = request
+                .write
+                .map(|value| (value >> ((2 - self.offset) * 8)) & 65535);
+        }
+        Some(request)
+    }
+}
 #[derive(Clone)]
 #[cfg_attr(any(test, feature = "kernel-experiment"), derive(Debug))]
 #[derive(serde::Serialize, serde::Deserialize)]
@@ -47,6 +92,20 @@ pub(super) struct Controller {
     pub trace: Vec<(u64, Owner, bool)>,
 }
 impl Controller {
+    pub(super) fn state_valid(&self, cpu: Option<Request>) -> bool {
+        self.cpu.request == cpu
+            && self.cpu.state_valid(Owner::Cpu)
+            && self.main.state_valid(Owner::Main)
+            && self.admitted.as_ref().is_none_or(|grant| {
+                let port = match grant.owner {
+                    Owner::Cpu => &self.cpu,
+                    Owner::Main => &self.main,
+                    _ => return false,
+                };
+                port.next_beat() == Some(grant.request)
+            })
+    }
+
     pub fn checkpoint_state(&self) -> Self {
         Self {
             main: self.main.clone(),
@@ -151,17 +210,7 @@ impl Controller {
     pub fn grant(&mut self, config: RamConfig, tick: u64) -> Option<Owner> {
         assert!(self.admitted.is_none());
         for owner in [Owner::Main, Owner::Cpu] {
-            let port = self.port(owner);
-            if port.result.is_none()
-                && let Some(mut request) = port.request
-            {
-                if request.width == 4 {
-                    request.address += port.offset;
-                    request.width = 2;
-                    request.write = request
-                        .write
-                        .map(|value| (value >> ((2 - port.offset) * 8)) & 65535);
-                }
+            if let Some(request) = self.port(owner).next_beat() {
                 self.admitted = Some(Admitted {
                     owner,
                     request,
@@ -182,6 +231,10 @@ impl Controller {
 }
 
 impl Sound {
+    pub(crate) fn main_request_valid(&self, active: Option<Request>) -> bool {
+        self.memory.main.request.is_none() || self.memory.main.request == active
+    }
+
     #[cfg(test)]
     pub(crate) fn memory_trace(&self) -> &[(u64, Owner, bool)] {
         &self.memory.trace

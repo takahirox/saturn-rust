@@ -7,6 +7,12 @@ let replayMs = 0;
 let nextChunk = 0;
 let nextFrame = 0;
 let receivedBytes = 0;
+function discardStaged() {
+  const unused = staged;
+  staged = null;
+  try { unused?.free(); } catch (error) { console.warn("Renderer cleanup failed", error); }
+}
+
 function reportError(error) {
   self.postMessage({ type: "error", message: String(error?.message ?? error) });
   self.close();
@@ -25,6 +31,10 @@ self.onmessage = ({ data }) => {
       return;
     }
     // The same FIFO orders all preceding video writes before the snapshot.
+    if (data.type === "discard") {
+      discardStaged();
+      return;
+    }
     if (data.type === "state") {
       try {
         let bytes, pixels, width, height;
@@ -37,6 +47,7 @@ self.onmessage = ({ data }) => {
             height = renderer.height();
           }
         } else if (data.action === "prepare") {
+          discardStaged(); // Also recover from an undelivered discard.
           staged = VideoRenderer.prepare_state(data.bytes);
           if (Number(staged.frames()) !== data.fields) throw new Error("Mismatched renderer field");
           pixels = staged.framebuffer();
@@ -47,8 +58,7 @@ self.onmessage = ({ data }) => {
           // Keep the old owner until the console transaction commits.
           [renderer, staged] = [staged, renderer];
         } else {
-          staged?.free();
-          staged = null;
+          throw new Error("Unknown renderer state command");
         }
         if (data.action === "prepare" || (data.action === "capture" && data.preview)) {
           if (![320, 352, 640, 704].includes(width) || ![224, 240, 256, 448, 480, 512].includes(height) ||
@@ -59,8 +69,7 @@ self.onmessage = ({ data }) => {
         self.postMessage({ type: "state", bytes, pixels, width, height },
           [bytes?.buffer, pixels?.buffer].filter(Boolean));
       } catch (error) {
-        staged?.free();
-        staged = null;
+        discardStaged();
         self.postMessage({ type: "state", error: String(error?.message ?? error) });
       }
       return;

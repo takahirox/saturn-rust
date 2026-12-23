@@ -366,7 +366,8 @@ async function restorePoint({ action, target: id, file }) {
   const session = automatic ? await states.read("session") : null;
   const blob = automatic ? session?.blob : file ?? await states.read("manual/" + id);
   const [board, bytes] = await unpackState(blob);
-  let next = machine.prepare_state(board);
+  const next = machine.prepare_state(board);
+  let unused = next;
   try {
     const picture = await video.state("prepare", { fields: Number(next.frames()), bytes });
     if (action === "import") {
@@ -385,21 +386,22 @@ async function restorePoint({ action, target: id, file }) {
       await video.state("swap");
       throw error;
     }
-    const old = machine;
+    // Commit. The renderer swap and any durable writes have succeeded.
+    // From here the page must receive the new epoch and picture.
+    unused = machine;
     machine = next;
-    next = null;
     sound.remoteOn = false;
     sound.machine = machine;
     states.installed(machine);
-    old.free();
     input = {};
     epoch++;
     lastSize = [picture.width, picture.height];
     return { ...picture, epoch, view: view(), coverOpen: machine.state_cover_open() };
   } finally {
     saves.restoringState = false;
-    next?.free();
-    await video.state("discard");
+    // Cleanup cannot veto a commit or mask an earlier transaction error.
+    try { unused.free(); } catch (error) { console.warn("Machine cleanup failed", error); }
+    try { video.discard(); } catch (error) { console.warn("Renderer cleanup failed", error); }
   }
 }
 

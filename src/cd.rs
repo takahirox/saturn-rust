@@ -428,33 +428,99 @@ impl CdBlock {
         !pickup_active || (self.media.is_some() && !self.tray_open())
     }
 
+    fn copy_valid(&self, job: &SelectorTransfer) -> bool {
+        if job.source >= SELECTORS
+            || usize::from(job.destination) >= SELECTORS
+            || !(1..=COPY_CLOCKS).contains(&job.clocks)
+            || !(1..=POOL).contains(&job.sectors.len())
+        {
+            return false;
+        }
+        // A concurrent delete or selector clear can remove queued sectors.
+        // Those IDs produce COPY_NG at their deadline. Surviving sectors
+        // must still occur in source order, with no repeated or future IDs.
+        let mut source = self.partitions[job.source].iter();
+        let mut seen = std::collections::HashSet::new();
+        job.sectors.iter().all(|&id| {
+            if id >= self.next_sector_id || !seen.insert(id) {
+                return false;
+            }
+            if !self.partitions.iter().flatten().any(|s| s.id == id) {
+                return true;
+            }
+            source
+                .find(|s| s.id == id)
+                .is_some_and(|s| job.uses_disc_sectors || !s.is_disc_derived())
+        })
+    }
+
+    fn transfer_valid(&self, t: &Transfer) -> bool {
+        let bytes = t.bytes.len();
+        if bytes == 0
+            || bytes > POOL * RAW_SECTOR
+            || t.position > bytes
+            || !t.position.is_multiple_of(2)
+        {
+            return false;
+        }
+        if let Some((filter, count, size)) = t.put {
+            return matches!(t.kind, TransferKind::HostSectors)
+                && t.delete.is_none()
+                && t.rw.is_none()
+                && filter < SELECTORS
+                && (1..=POOL).contains(&count)
+                && matches!(size, 2048 | 2336 | 2340 | 2352)
+                && bytes == count * size;
+        }
+        if matches!(t.kind, TransferKind::Drive) {
+            return t.delete.is_none()
+                && match t.rw {
+                    Some(seq) => bytes == 24 && seq < u64::MAX,
+                    None => bytes == 10 || (bytes <= 256 * 12 && bytes.is_multiple_of(12)),
+                };
+        }
+        if t.rw.is_some() {
+            return false;
+        }
+        // GET latches its bytes even if the sector length changes. In
+        // 2048 mode each Form 2 sector contributes another 276 bytes.
+        let valid_size = |count: usize| {
+            [2336, 2340, 2352].iter().any(|size| bytes == count * size)
+                || ((count * 2048..=count * 2324).contains(&bytes)
+                    && (bytes - count * 2048).is_multiple_of(276))
+        };
+        if let Some((index, ids)) = &t.delete {
+            let mut seen = std::collections::HashSet::new();
+            *index < SELECTORS
+                && (1..=POOL).contains(&ids.len())
+                && ids
+                    .iter()
+                    .all(|&id| id < self.next_sector_id && seen.insert(id))
+                && valid_size(ids.len())
+        } else {
+            (1..=POOL).any(valid_size)
+        }
+    }
+
     pub(crate) fn state_valid(&self) -> bool {
         let length = |n| matches!(n, 2048 | 2336 | 2340 | 2352);
+        let connector = |n| n == 255 || usize::from(n) < SELECTORS;
         self.drive_work_valid()
             && self.audio_index < 588
             && matches!(self.speed, 1 | 2)
             && length(self.get_length)
             && length(self.put_length)
-            && self.partitions.iter().map(Vec::len).sum::<usize>() <= POOL
+            && self.filters.iter().all(|f| connector(f.yes) && connector(f.no))
             && self.files.len() <= 256
             && self
                 .directory_read
                 .as_ref()
                 .is_none_or(|d| d.selector < SELECTORS && d.files.len() <= 256)
-            && self
-                .copying
-                .as_ref()
-                .is_none_or(|c| c.source < SELECTORS && c.sectors.len() <= POOL)
-            && self.transfer.borrow().as_ref().is_none_or(|t| {
-                t.position <= t.bytes.len()
-                    && t.bytes.len() <= POOL * RAW_SECTOR
-                    && t.put.is_none_or(|(filter, count, size)| {
-                        filter < SELECTORS && count <= POOL && length(size)
-                    })
-                    && t.delete
-                        .as_ref()
-                        .is_none_or(|(index, ids)| *index < SELECTORS && ids.len() <= POOL)
-            })
+            && self.transfer.borrow().as_ref().is_none_or(|t| self.transfer_valid(t))
+            // Check the bounded PUT count before adding the host and
+            // directory reservations to the occupied partitions.
+            && self.used() <= POOL
+            && self.copying.as_ref().is_none_or(|job| self.copy_valid(job))
     }
 
     // Reattach without mounting: mount would reset the pickup and timed work.
@@ -2706,6 +2772,93 @@ impl CdBlock {
 #[cfg(test)]
 mod quiet_clock_tests {
     use super::*;
+
+    #[test]
+    fn restore_rejects_invalid_copy_progress() {
+        let setup = |bus: &mut crate::bus::Bus| {
+            let cd = &mut bus.cd;
+            assert!(cd.execute([0x6400, 0, 0, 2]));
+            assert!(cd.execute([0x0600, 0, 0, 0]));
+            assert!(cd.execute([0x6501, 0, 0, 2]));
+        };
+        crate::state::assert_rejected_progress(setup, |bus| {
+            bus.cd.copying.as_mut().unwrap().sectors.clear();
+        });
+        crate::state::assert_rejected_progress(setup, |bus| {
+            bus.cd.copying.as_mut().unwrap().sectors[1] = 0;
+        });
+        let mut bus = crate::bus::Bus::default();
+        setup(&mut bus);
+        let cd = &mut bus.cd;
+        let reject = |change: fn(&mut SelectorTransfer)| {
+            let job = cd.copying.as_ref().unwrap();
+            let mut job = SelectorTransfer {
+                sectors: job.sectors.clone(),
+                ..*job
+            };
+            change(&mut job);
+            assert!(!cd.copy_valid(&job));
+        };
+        reject(|job| job.clocks = 0);
+        reject(|job| job.destination = SELECTORS as u8);
+        reject(|job| job.sectors[0] = 2);
+        reject(|job| job.sectors.swap(0, 1));
+        assert!(cd.execute([0x4800, 0, 0, 0]));
+        assert!(cd.state_valid());
+        cd.advance(COPY_CLOCKS);
+        assert_eq!(cd.copy_error, 1);
+    }
+
+    #[test]
+    fn restore_rejects_invalid_host_transfer_reservations() {
+        let setup = |bus: &mut crate::bus::Bus| {
+            assert!(bus.cd.execute([0x6400, 0, 0, 2]));
+            bus.cd.write16(WORD_DATA, 42).unwrap();
+        };
+        crate::state::assert_rejected_progress(setup, |bus| {
+            let t = bus.cd.transfer.get_mut().as_mut().unwrap();
+            t.bytes.truncate(2048);
+        });
+        crate::state::assert_rejected_progress(setup, |bus| {
+            let t = bus.cd.transfer.get_mut().as_mut().unwrap();
+            t.put.as_mut().unwrap().1 = usize::MAX;
+        });
+        let mut bus = crate::bus::Bus::default();
+        setup(&mut bus);
+        let cd = &mut bus.cd;
+        assert!(cd.execute([0x6000, 0x0300, 0, 0]));
+        assert!(cd.state_valid()); // retains the original 2048-byte length
+        cd.transfer.get_mut().as_mut().unwrap().position = 1;
+        assert!(!cd.state_valid());
+        cd.transfer.get_mut().as_mut().unwrap().position = 2;
+        for _ in 0..POOL - 2 {
+            let sector = cd.new_sector(0, [0; RAW_SECTOR]);
+            cd.partitions[0].push(sector);
+        }
+        assert!(cd.state_valid());
+        let sector = cd.new_sector(0, [0; RAW_SECTOR]);
+        cd.partitions[0].push(sector);
+        assert!(!cd.state_valid());
+    }
+
+    #[test]
+    fn restore_checks_mixed_form_get_delete_dimensions() {
+        let mut cd = CdBlock::default();
+        for form in [0, 0x20] {
+            let mut raw = [0; RAW_SECTOR];
+            raw[15] = 2;
+            raw[18] = form;
+            let sector = cd.new_sector(0, raw);
+            cd.partitions[0].push(sector);
+        }
+        assert!(cd.execute([0x6300, 0, 0, 2]));
+        assert!(cd.execute([0x6003, 0, 0, 0]));
+        assert!(cd.state_valid());
+        let t = cd.transfer.get_mut().as_mut().unwrap();
+        assert_eq!(t.bytes.len(), 2048 + 2324);
+        t.delete.as_mut().unwrap().1.pop();
+        assert!(!cd.state_valid());
+    }
 
     #[test]
     fn restore_rejects_recognition_without_a_closed_drive_and_disc() {

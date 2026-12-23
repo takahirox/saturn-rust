@@ -108,6 +108,16 @@ impl Transactions {
     pub(crate) fn at_boundary(&self) -> bool {
         self.waiting.is_none() && self.reset.is_none() && self.cpu.is_none()
     }
+    pub(super) fn request_valid(&self) -> bool {
+        self.reset.as_ref().is_none_or(|reset| reset.word < 6)
+            && match self.waiting {
+                Some(Operation::Read(_, width) | Operation::Write(_, width, _)) => {
+                    matches!(width, 1 | 2)
+                }
+                _ => true,
+            }
+    }
+
     pub fn ram_request(&self, pc: u32) -> Option<memory::Request> {
         let (address, width, write) = if let Some(reset) = &self.reset {
             let address = if reset.word < 4 {

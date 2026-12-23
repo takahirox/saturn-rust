@@ -138,6 +138,8 @@ export async function saveStates(browser, base) {
     const exported = page.waitForEvent("download");
     await click("state-export");
     const path = await (await exported).path();
+    const screen = () => page.locator("#screen").evaluate(canvas => canvas.toDataURL());
+    const savedScreen = await screen();
     const [width, height] = await page.locator("#screen").evaluate(canvas => [canvas.width, canvas.height]);
     const bytes = await readFile(path);
     await page.locator("#state-import").setInputFiles({ name: "broken.srs", mimeType: "application/octet-stream", buffer: Buffer.alloc(80) });
@@ -198,9 +200,28 @@ export async function saveStates(browser, base) {
     assert.match(await page.locator("#state-message").textContent(), /aborted/);
     assert.equal(await clocks(), beforeLoad);
     assert.equal(await page.evaluate(async () => (await import("./app.js")).emulator.saveState("recovery")), undefined);
+    // Lose renderer cleanup after the successful retry commits. The page
+    // must still adopt the restored epoch and image and accept later frames.
+    const epoch = () => page.evaluate(async () => (await import("./app.js")).emulator.client.epoch);
+    const previousEpoch = await epoch();
+    await worker.evaluate(() => {
+      const post = Worker.prototype.postMessage;
+      Worker.prototype.postMessage = function (data, ...args) {
+        if (data.type === "discard" || data.action === "discard") {
+          Worker.prototype.postMessage = post;
+          self.discardFailed = true;
+          throw new Error("Renderer discard lost");
+        }
+        return post.call(this, data, ...args);
+      };
+    });
     page.once("dialog", dialog => dialog.accept());
     await click("state-load");
+    assert.equal(await worker.evaluate(() => self.discardFailed), true);
+    assert(await page.locator("#state-picker").isHidden());
+    assert.equal(await epoch(), previousEpoch + 1);
     assert.equal(await clocks(), at, await page.locator("#state-message").textContent());
+    assert(await screen() === savedScreen, "Load did not present the captured frame");
     await click("states");
     assert(await page.locator("#state-recovery").isVisible());
     const withRecovery = await storedProgress(page);

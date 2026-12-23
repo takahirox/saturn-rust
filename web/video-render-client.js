@@ -68,6 +68,12 @@ export class VideoRenderClient {
     });
   }
 
+  // Ordered with prepare/swap, but no reply or pending request. Losing
+  // cleanup cannot stall the next state command or change its result.
+  discard() {
+    this.worker.postMessage({ type: "discard" });
+  }
+
   fail(error) {
     if (this.error) return;
     this.error = error;
