@@ -618,7 +618,22 @@ impl ScuUnit {
     }
 }
 
+/// No unit of sixteen beats takes as long, whatever the BSC adds to each.
+const UNIT_HOLD_LIMIT: u64 = 1024;
+
 impl Transactions {
+    /// A unit that lean playback holds the bus for ends ahead of the main
+    /// clock, within the time a unit can take, and belongs to a DMAC that
+    /// runs.
+    pub(super) fn unit_hold_valid(&self, now: u64, slave: bool) -> bool {
+        self.active.as_ref().is_none_or(|a| match a.owner {
+            Owner::DmacUnit(p) => {
+                (p == Processor::Master || slave)
+                    && a.completes.wrapping_sub(now) <= UNIT_HOLD_LIMIT
+            }
+            _ => true,
+        })
+    }
     pub(super) fn state_valid(&self, scu: &Scu) -> bool {
         if !self.journals.iter().all(|j| j.borrow().state_valid())
             || !self.writes.iter().flatten().all(|w| w.beats.state_valid())
@@ -2254,7 +2269,7 @@ impl Bus {
                         .dma
                         .requests_internal_bus(self.onchip[i].serial_dma_requests()))
                 || self.transactions.active.as_ref().is_some_and(
-                    |a| matches!(a.owner, Owner::Cpu(p) | Owner::Dmac(p) if p == processor),
+                    |a| matches!(a.owner, Owner::Cpu(p) | Owner::Dmac(p) | Owner::DmacUnit(p) if p == processor),
                 )
             {
                 continue;
@@ -2573,6 +2588,11 @@ impl Bus {
         {
             return 0;
         }
+        // The reference tail of a test counts its writes by the halfword.
+        #[cfg(test)]
+        if !self.dmac_read_tail {
+            return 0;
+        }
         let plan = self.onchip[i].bus_protocol();
         let now = self.main_clocks;
         let (mut elapsed, mut units) = (0, 0u32);
@@ -2599,7 +2619,7 @@ impl Bus {
             }
             let slots = *slots[(destination >> 18 & 1) as usize]
                 .get_or_insert_with(|| self.vdp2.cpu_access_slots(destination));
-            if !self.raster.vram_unwaited(slots, limit - elapsed) {
+            if !self.raster.vram_unwaited(slots, limit) {
                 break;
             }
             // The first beat on the shared bus claims it, as its grant does.
@@ -2615,6 +2635,7 @@ impl Bus {
                 && !(self.lean_units
                     && self.fast_running
                     && self.raster.vram_unwaited(slots, u32::MAX)
+                    && u64::from(clocks) <= UNIT_HOLD_LIMIT
                     && self.onchip[0]
                         .refresh_period()
                         .is_none_or(|period| period > clocks))
@@ -3182,7 +3203,7 @@ impl Bus {
                 || self.transactions.internal[i].is_some()
                 || self.external_monitor_owns_internal(processor)
                 || self.transactions.active.as_ref().is_some_and(
-                    |a| matches!(a.owner, Owner::Cpu(p) | Owner::Dmac(p) if p == processor),
+                    |a| matches!(a.owner, Owner::Cpu(p) | Owner::Dmac(p) | Owner::DmacUnit(p) if p == processor),
                 )
             {
                 continue;
@@ -6655,59 +6676,295 @@ mod settled_dmac_grant_tests {
         );
     }
 
-    /// A held unit is timed from its start and does not see the bus age
-    /// at the device edges it crosses, and a refresh requested inside it
-    /// is served after it. Over every refresh period longer than a unit
-    /// the count stays within one unit of the single beats, and a block
-    /// of 320 units ends at the same clock or up to 48 clocks later.
+    /// Against the exact scheduler, lean playback with its held units is
+    /// never behind and at most one unit ahead at every step and ends a
+    /// block at the same clock, over refresh periods from just above a
+    /// unit to 1,012 clocks. The relaxed single beats, which the other
+    /// tests compare with, end the same 320 units up to 48 clocks earlier
+    /// than the exact scheduler: that drift is theirs.
     #[test]
-    fn lean_whole_units_end_a_block_within_48_clocks_at_any_refresh_period() {
-        let (mut same, mut latest) = (0, 0);
+    fn lean_whole_units_end_a_block_at_the_exact_scheduler_s_clock() {
+        let count = |bus: &Bus| bus.onchip[0].read32(DMAC + 8).unwrap();
+        let ended = |bus: &Bus| bus.onchip[0].read32(DMAC + 12).unwrap() & 2 != 0;
+        let (mut same, mut earliest) = (0, 0);
         for pattern in [[1, 4, 11, 32, 128, 2, 7, 256], [3, 5, 64, 7, 100, 9, 31, 2]] {
-            for compare in (13..=255).step_by(3) {
-                let refresh = Some((4, compare));
-                let (mut candidate, mut reference) = (
-                    vram_block(false, true, refresh, 1280),
-                    vram_block(true, false, refresh, 1280),
-                );
-                let count = |bus: &Bus| bus.onchip[0].read32(DMAC + 8).unwrap();
-                let mut ends = [None; 2];
+            for refresh in (13..=255)
+                .step_by(3)
+                .map(|compare| Some((4, compare)))
+                .chain([None])
+            {
+                let mut exact = vram_block(false, false, refresh, 1280);
+                exact.set_fast_running(false);
+                let mut lean = vram_block(false, true, refresh, 1280);
+                let mut single = vram_block(true, false, refresh, 1280);
+                let mut early = None;
                 for step in 0.. {
                     // Single clocks near the end, to see the clock it ends at.
-                    let clocks = if count(&reference).min(count(&candidate)) <= 8 {
+                    let clocks = if count(&exact) <= 8 {
                         1
                     } else {
                         pattern[step % 8]
                     };
-                    for (bus, end) in [&mut candidate, &mut reference].into_iter().zip(&mut ends) {
-                        bus.fast_advance(clocks).unwrap();
+                    exact.advance_clocks(clocks).unwrap();
+                    lean.fast_advance(clocks).unwrap();
+                    single.fast_advance(clocks).unwrap();
+                    for bus in [&mut exact, &mut lean, &mut single] {
                         bus.take_video_chunks();
-                        if end.is_none() && bus.onchip[0].read32(DMAC + 12).unwrap() & 2 != 0 {
-                            *end = Some(bus.main_clocks);
-                        }
                     }
+                    assert_eq!(lean.main_clocks, exact.main_clocks);
                     assert!(
-                        count(&candidate).abs_diff(count(&reference)) <= 4,
-                        "{compare} {step}"
+                        count(&lean) <= count(&exact) && count(&lean) + 4 >= count(&exact),
+                        "{refresh:?} {step}"
                     );
-                    if let [Some(ours), Some(theirs)] = ends {
-                        assert!((theirs..=theirs + 48).contains(&ours), "{compare}");
-                        same += u32::from(ours == theirs);
-                        latest = latest.max(ours - theirs);
+                    assert_eq!(ended(&lean), ended(&exact), "{refresh:?} {step}");
+                    if early.is_none() && ended(&single) {
+                        early = Some(single.main_clocks);
+                    }
+                    if ended(&exact) {
                         break;
                     }
                 }
-                assert_eq!(candidate.transactions.dmac_units, 319);
+                assert_eq!(lean.transactions.dmac_units, 319);
+                let early = exact.main_clocks - early.expect("the single beats end no later");
+                assert!(early <= 48, "{refresh:?} {early}");
+                same += u32::from(early == 0);
+                earliest = earliest.max(early);
                 for _ in 0..64 {
-                    for bus in [&mut candidate, &mut reference] {
-                        bus.fast_advance(1).unwrap();
-                    }
+                    exact.advance_clocks(1).unwrap();
+                    lean.fast_advance(1).unwrap();
                 }
-                assert!(candidate.vdp2.vram[..0x2000] == reference.vdp2.vram[..0x2000]);
+                assert!(lean.vdp2.vram[..0x2000] == exact.vdp2.vram[..0x2000]);
             }
         }
-        // About a third of the periods end at the same clock.
-        assert!(same >= 40 && latest > 0, "{same} {latest}");
+        // The single beats end with the exact scheduler at about a third
+        // of the periods and without a refresh timer.
+        assert!(same >= 40 && earliest > 0, "{same} {earliest}");
+    }
+
+    /// The same over a block of the size of a page upload, 9,200 units,
+    /// in the 256-clock slices of relaxed playback and in mixed steps.
+    #[test]
+    fn lean_whole_units_follow_the_exact_scheduler_over_a_page_upload() {
+        let count = |bus: &Bus| bus.onchip[0].read32(DMAC + 8).unwrap();
+        let ended = |bus: &Bus| bus.onchip[0].read32(DMAC + 12).unwrap() & 2 != 0;
+        let mut drift = 0;
+        for refresh in [None, Some((4, 13)), Some((4, 55))] {
+            for pattern in [&[256][..], &[1, 4, 11, 32, 128, 2, 7, 256]] {
+                let mut exact = vram_block(false, false, refresh, 36_800);
+                exact.set_fast_running(false);
+                let mut lean = vram_block(false, true, refresh, 36_800);
+                let mut single = vram_block(true, false, refresh, 36_800);
+                let mut step = 0;
+                while !ended(&exact) {
+                    let clocks = if count(&exact) <= 40 {
+                        1
+                    } else {
+                        pattern[step % pattern.len()]
+                    };
+                    step += 1;
+                    exact.advance_clocks(clocks).unwrap();
+                    lean.fast_advance(clocks).unwrap();
+                    single.fast_advance(clocks).unwrap();
+                    for bus in [&mut exact, &mut lean, &mut single] {
+                        bus.take_video_chunks();
+                    }
+                    assert_eq!(lean.main_clocks, exact.main_clocks);
+                    assert!(count(&lean) <= count(&exact) && count(&lean) + 4 >= count(&exact));
+                    assert_eq!(ended(&lean), ended(&exact), "{refresh:?}");
+                    // The single beats run ahead of the exact scheduler.
+                    assert!(count(&single) <= count(&exact));
+                    drift = drift.max(count(&exact) - count(&single));
+                }
+            }
+        }
+        // Over a page they get several units ahead of it.
+        assert!(drift > 8, "{drift}");
+    }
+
+    /// Three guards of the whole units, each shown by its own case: the
+    /// DMAC is recorded as the previous owner when a block's first beats
+    /// are whole units; no unit begins while a CPU waits for the external
+    /// bus; no beat is completed inside a span while an on-chip access is
+    /// in flight.
+    #[test]
+    fn relaxed_whole_units_keep_the_previous_owner_and_a_waiting_cpu() {
+        let (mut candidate, mut reference) = (
+            vram_block(false, false, None, 512),
+            vram_block(true, false, None, 512),
+        );
+        for _ in 0..300 {
+            for bus in [&mut candidate, &mut reference] {
+                bus.fast_advance(100).unwrap();
+                bus.take_video_chunks();
+            }
+            assert_same_block(&candidate, &reference);
+        }
+        assert!(candidate.transactions.dmac_units > 50);
+        // The slave reads High Work RAM, then a byte of its on-chip
+        // peripherals.
+        for address in [HIGH_WRAM + 0x800, 0xFFFF_FE10] {
+            let make = |single| {
+                let mut bus = vram_block(single, false, None, 512);
+                bus.slave_enabled = true;
+                bus
+            };
+            let (mut candidate, mut reference) = (make(false), make(true));
+            let (mut reading, mut completed) = (false, 0);
+            for step in 0..600 {
+                if reading || step % 3 == 0 {
+                    let mut results = [Ok(0); 2];
+                    for (bus, result) in [&mut candidate, &mut reference]
+                        .into_iter()
+                        .zip(&mut results)
+                    {
+                        *result = bus.replay_cpu(Processor::Slave).read8(address);
+                        if *result != Err(BusError::Pending) {
+                            bus.finish_cpu_transaction(Processor::Slave);
+                        }
+                    }
+                    assert_eq!(results[0], results[1], "{address:x} step {step}");
+                    reading = results[0] == Err(BusError::Pending);
+                    completed += u32::from(!reading);
+                }
+                for bus in [&mut candidate, &mut reference] {
+                    bus.fast_advance(256).unwrap();
+                    bus.take_video_chunks();
+                }
+                assert_same_block(&candidate, &reference);
+            }
+            assert!(completed > 20 && candidate.transactions.dmac_units > 50);
+        }
+    }
+
+    /// A lean machine whose master runs a guest loop while its DMAC
+    /// uploads a page of 9,200 units, the refresh timer running.
+    fn uploading_machine(whole: bool) -> crate::Machine {
+        const BSC: u32 = 0xFFFF_FFE0;
+        let mut m = crate::Machine::new();
+        m.set_fast_mode(true);
+        m.set_lean_cpu(true);
+        let mut rom = vec![0; crate::bus::BIOS_SIZE];
+        rom[0..4].copy_from_slice(&0x0000_0200u32.to_be_bytes());
+        rom[4..8].copy_from_slice(&(HIGH_WRAM + 0x10000).to_be_bytes());
+        // BRA to itself, NOP.
+        rom[0x200..0x204].copy_from_slice(&[0xAF, 0xFE, 0x00, 0x09]);
+        m.reset(crate::Boot::ExternalBios(&rom)).unwrap();
+        // Test builds leave the whole units off unless asked.
+        m.enable_dmac_pending_write_wait(whole);
+        for _ in 0..3 {
+            m.advance_frame().unwrap();
+        }
+        let bus = &mut m.bus;
+        for (offset, value) in [
+            (4, 0xBC),
+            (8, 0),
+            (0, 4),
+            (12, 0x48),
+            (24, 55),
+            (20, 0),
+            (16, 8),
+        ] {
+            bus.onchip[0]
+                .write32(BSC + offset, 0xA55A_0000 | value)
+                .unwrap();
+        }
+        for j in 0..36_800 {
+            bus.write32(LOW_WRAM + j * 4, block_long(j)).unwrap();
+        }
+        for (offset, value) in [
+            (0, LOW_WRAM),
+            (4, VRAM + 0x100),
+            (8, 36_800),
+            (12, 0x5E01),
+            (0x30, 1),
+        ] {
+            bus.onchip[0].write32(DMAC + offset, value).unwrap();
+        }
+        m
+    }
+    fn unit_held(m: &crate::Machine) -> bool {
+        matches!(
+            m.bus.transactions.active,
+            Some(Active {
+                owner: Owner::DmacUnit(_),
+                ..
+            })
+        )
+    }
+
+    /// The machine's own run loop takes the units whole and holds them,
+    /// ends with the same VRAM as a machine that takes none, and a state
+    /// saved through the envelope while a unit holds the bus continues as
+    /// the machine it was saved from.
+    #[test]
+    fn a_lean_machine_uploads_a_page_in_whole_units_and_restores_a_hold() {
+        let ended = |m: &crate::Machine| m.bus.onchip[0].read32(DMAC + 12).unwrap() & 2 != 0;
+        let (mut whole, mut plain) = (uploading_machine(true), uploading_machine(false));
+        let mut restored: Option<crate::Machine> = None;
+        let mut fields = 0;
+        while !(ended(&whole) && ended(&plain)) {
+            for m in [&mut whole, &mut plain] {
+                m.advance_frame().unwrap();
+            }
+            if let Some(r) = &mut restored {
+                r.advance_frame().unwrap();
+                assert_eq!(r.bus.main_clocks, whole.bus.main_clocks);
+                assert!(r.bus.transactions.active == whole.bus.transactions.active);
+                assert_eq!(
+                    r.bus.onchip[0].read32(DMAC + 8),
+                    whole.bus.onchip[0].read32(DMAC + 8)
+                );
+                assert!(r.cpu == whole.cpu);
+            }
+            fields += 1;
+            assert!(fields < 12);
+            if unit_held(&whole) && restored.is_none() {
+                let bytes = whole.save_state().unwrap();
+                let mut next = whole.prepare_state(&bytes).unwrap();
+                next.enable_dmac_pending_write_wait(true);
+                assert!(unit_held(&next));
+                restored = Some(next);
+            }
+        }
+        assert!(whole.bus.vdp2.vram == plain.bus.vdp2.vram);
+        assert!(restored.unwrap().bus.vdp2.vram == whole.bus.vdp2.vram);
+        assert!(whole.bus.transactions.dmac_units > 9000);
+        assert_eq!(plain.bus.transactions.dmac_units, 0);
+    }
+
+    /// A restored hold this build could not have left is rejected: one
+    /// that ended before the main clock, one longer than a unit can take,
+    /// and one for the DMAC of a slave that is off.
+    #[test]
+    fn a_restored_whole_unit_hold_is_bounded_by_the_main_clock() {
+        let mut live = uploading_machine(true);
+        while !unit_held(&live) {
+            live.advance_frame().unwrap();
+        }
+        let saved = live.save_state().unwrap();
+        let mut restored = live.prepare_state(&saved).unwrap();
+        let now = restored.bus.main_clocks;
+        let hold = restored.bus.transactions.active.as_ref().unwrap().completes;
+        assert!((now + 1..=now + 64).contains(&hold));
+        for (completes, owner, valid) in [
+            (hold, Processor::Master, true),
+            (now + UNIT_HOLD_LIMIT, Processor::Master, true),
+            (now + UNIT_HOLD_LIMIT + 1, Processor::Master, false),
+            (now - 1, Processor::Master, false),
+            (now + 4_000_000_000, Processor::Master, false),
+            (hold, Processor::Slave, false),
+        ] {
+            let active = restored.bus.transactions.active.as_mut().unwrap();
+            active.completes = completes;
+            active.owner = Owner::DmacUnit(owner);
+            let bytes = restored.save_state().unwrap();
+            assert_eq!(
+                live.prepare_state(&bytes).is_ok(),
+                valid,
+                "{} {owner:?}",
+                completes as i64 - now as i64
+            );
+        }
     }
 
     /// The exact scheduler takes over a board whose bus a unit holds: the

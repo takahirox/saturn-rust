@@ -1024,6 +1024,9 @@ impl Bus {
             && self.onchip.iter().all(|chip| chip.dma.state_valid())
             && self.scu.state_valid()
             && self.transactions.state_valid(&self.scu)
+            && self
+                .transactions
+                .unit_hold_valid(self.main_clocks, self.slave_enabled)
             && self.cd.state_valid()
             && self.backup.bytes().len() == crate::backup::BACKUP_SIZE
             && self.cartridge.state_valid()
