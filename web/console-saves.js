@@ -357,6 +357,7 @@ export class StateStore {
 
   async session() {
     const session = await this.read("session");
+    if (this.initialized && session?.generation !== this.generation) throw conflict();
     this.generation = session?.generation;
     this.initialized = true;
     return session;
@@ -386,7 +387,9 @@ export class StateStore {
   }
 
   async writeSession(session, replacement) {
-    if (!this.initialized) throw new Error("Resume storage was unavailable. Reload to retry.");
+    // Storage may have been unavailable throughout startup. Establish a
+    // baseline once, then compare it again inside the write transaction.
+    if (!this.initialized) await this.session();
     const saves = this.console;
     const generation = session.generation ?? crypto.randomUUID();
     const images = replacement && imagesOf(replacement);

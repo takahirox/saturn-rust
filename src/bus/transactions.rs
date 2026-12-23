@@ -101,6 +101,14 @@ struct WriteBeats {
     end: usize,
 }
 impl WriteBeats {
+    fn state_valid(&self) -> bool {
+        self.head < self.end
+            && self.end <= self.transfers.len()
+            && self
+                .iter()
+                .all(|t| t.write.is_some() && matches!(t.width, 1 | 2 | 4))
+    }
+
     fn len(&self) -> usize {
         self.end - self.head
     }
@@ -236,6 +244,27 @@ pub(super) struct Journal {
     current_operation: Option<Operation>,
 }
 impl Journal {
+    fn state_valid(&self) -> bool {
+        let valid_result = |r: &Result<u32, u32>| {
+            r.as_ref()
+                .err()
+                .is_none_or(|&i| (i as usize) < self.errors.len())
+        };
+        self.cursor <= self.operations.len()
+            && (self.clocks.observed_through.is_none()
+                || self.clocks.phase < self.clocks.phases.len())
+            && self.operations.iter().all(|(_, r)| valid_result(r))
+            && self
+                .beats
+                .iter()
+                .all(|(t, r)| matches!(t.width, 1 | 2 | 4) && valid_result(r))
+            && self.waiting.is_none_or(|t| matches!(t.width, 1 | 2 | 4))
+            && self
+                .pending_write
+                .as_ref()
+                .is_none_or(WriteBeats::state_valid)
+    }
+
     fn clone_into_storage(&self, mut storage: Self) -> Self {
         let Self {
             irq,
@@ -505,6 +534,99 @@ pub(super) struct Transactions {
     // B-bus write clocks of each DMA channel's buffered unit that its next
     // High Work RAM read may overlap; see `Bus::scu_read_ahead`.
     scu_read_ahead: [u32; 3],
+}
+
+impl ScuUnit {
+    fn physical_cycle(&self) -> crate::scu::DmaCycle {
+        crate::scu::DmaCycle {
+            channel: self.cycle.channel,
+            address: self.cycle.address + self.offset as u32,
+            width: self.width,
+            value: self.cycle.value.map(|v| {
+                let shift = (self.cycle.width - self.offset - self.width) * 8;
+                (v >> shift)
+                    & if self.width == 4 {
+                        u32::MAX
+                    } else {
+                        (1 << (self.width * 8)) - 1
+                    }
+            }),
+        }
+    }
+}
+
+impl Transactions {
+    pub(super) fn state_valid(&self, scu: &Scu) -> bool {
+        if !self.journals.iter().all(|j| j.borrow().state_valid())
+            || !self.writes.iter().flatten().all(|w| w.beats.state_valid())
+            || !self
+                .reset_drains
+                .iter()
+                .flatten()
+                .all(|t| matches!(t.width, 1 | 2 | 4))
+        {
+            return false;
+        }
+        for (channel, unit) in self.scu_units.iter().enumerate() {
+            let Some(unit) = unit else { continue };
+            if unit.cycle.channel != channel
+                || !scu.cycle_valid(unit.cycle)
+                || !matches!(unit.width, 1 | 2 | 4)
+                || unit.width > unit.cycle.width
+                || unit.offset >= unit.cycle.width
+                || !unit.offset.is_multiple_of(unit.width)
+            {
+                return false;
+            }
+        }
+        let valid_grant = |a: &Active| {
+            let t = a.transfer;
+            match a.owner {
+                Owner::Scu => self.scu.is_some_and(|cycle| {
+                    t.width == cycle.width
+                        && t.address == cycle.address
+                        && t.write == cycle.value
+                        && if cycle.width == 0 {
+                            scu.cycle_valid(cycle)
+                        } else {
+                            self.scu_units
+                                .get(cycle.channel)
+                                .and_then(Option::as_ref)
+                                .is_some_and(|unit| unit.physical_cycle() == cycle)
+                        }
+                }),
+                Owner::Refresh => t.width == 0,
+                Owner::Vector(p, level) => {
+                    t.width == 0
+                        && self.journals[p as usize]
+                            .borrow()
+                            .vector_waiting
+                            .is_some_and(|(accepted, _)| level == accepted)
+                }
+                Owner::WriteBuffer(p, _) => self.writes[p as usize]
+                    .as_ref()
+                    .is_some_and(|w| w.beats.front() == Some(&t)),
+                Owner::Cpu(p) | Owner::Dmac(p) => {
+                    let index = p as usize
+                        + if matches!(a.owner, Owner::Dmac(_)) {
+                            2
+                        } else {
+                            0
+                        };
+                    self.journals[index].borrow().waiting == Some(t)
+                }
+                Owner::WriteAccept(..) | Owner::ResetDrain(_) => matches!(t.width, 1 | 2 | 4),
+            }
+        };
+        self.scu.is_some() == self.active.as_ref().is_some_and(|a| a.owner == Owner::Scu)
+            && self.active.as_ref().is_none_or(valid_grant)
+            && self.internal.iter().flatten().all(|a| {
+                matches!(
+                    a.owner,
+                    Owner::Cpu(_) | Owner::Dmac(_) | Owner::WriteAccept(..)
+                ) && valid_grant(a)
+            })
+    }
 }
 
 #[derive(Default, serde::Serialize, serde::Deserialize)]
@@ -2902,20 +3024,7 @@ impl Bus {
                 });
                 first = unit.offset == 0;
                 last = unit.offset + unit.width == unit.cycle.width;
-                crate::scu::DmaCycle {
-                    channel: cycle.channel,
-                    address: unit.cycle.address + unit.offset as u32,
-                    width: unit.width,
-                    value: unit.cycle.value.map(|v| {
-                        let shift = (unit.cycle.width - unit.offset - unit.width) * 8;
-                        (v >> shift)
-                            & if unit.width == 4 {
-                                u32::MAX
-                            } else {
-                                (1 << (unit.width * 8)) - 1
-                            }
-                    }),
-                }
+                unit.physical_cycle()
             };
             let mut remaining = 2;
             if cycle.width != 0 {

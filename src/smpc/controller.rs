@@ -2,12 +2,23 @@
 //! STN-43 (1996-05-16), Analog mode: ID16 X,Y,AR,AL and trigger hysteresis.
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(super) enum Analog {
-    Joystick([u8; 3]),
+    // Save only the connected protocol. A packet already sampled on TH
+    // belongs to Handshake, while future polls start with neutral input.
+    Joystick(#[serde(skip, default = "neutral_joystick")] [u8; 3]),
     Pad {
+        #[serde(skip, default = "neutral_pad")]
         axes: [u8; 4],
+        #[serde(skip)]
         triggers: [bool; 2],
+        #[serde(skip)]
         digital_shoulders: u16,
     },
+}
+fn neutral_joystick() -> [u8; 3] {
+    [128, 128, 0]
+}
+fn neutral_pad() -> [u8; 4] {
+    [128, 128, 0, 0]
 }
 impl Analog {
     pub(super) fn pad(previous: Option<Self>, axes: [u8; 4]) -> Self {
@@ -169,6 +180,18 @@ impl Default for Handshake {
     }
 }
 impl Handshake {
+    pub(super) fn state_valid(&self) -> bool {
+        self.index <= self.length
+            && (if self.active {
+                matches!(self.length, 14 | 16)
+            } else {
+                self.length == 0
+            })
+            && self
+                .pending
+                .is_none_or(|(_, _, clocks)| (1..=Self::RESPONSE_CLOCKS).contains(&clocks))
+    }
+
     pub fn clocks_to_event(&self) -> u32 {
         self.pending.map_or(u32::MAX, |(_, _, clocks)| clocks)
     }

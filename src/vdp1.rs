@@ -21,14 +21,16 @@ pub struct DisplaySurface {
 const COMMAND_CLOCKS: u32 = 32;
 const COMMAND_WORD_CLOCKS: u32 = COMMAND_CLOCKS / 16;
 
-#[derive(Clone, Copy, Default)]
-#[cfg_attr(test, derive(PartialEq, Eq))]
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Point {
     x: i32,
     y: i32,
 }
 impl Point {
+    fn valid(self, bound: i32) -> bool {
+        (-bound..bound).contains(&self.x) && (-bound..bound).contains(&self.y)
+    }
+
     fn lerp(self, b: Self, n: i32, d: i32) -> Self {
         Self {
             x: lerp(self.x, b.x, n, d),
@@ -63,6 +65,56 @@ struct Drawing {
     clip: Option<[Point; 2]>,
 }
 impl Drawing {
+    fn state_valid(&self, pending_pixel: bool) -> bool {
+        let kind = self.command[0] & 15;
+        // Vertices start as signed 13-bit coordinates. Zoom and the local
+        // origin can each add one more coordinate before interpolation.
+        if !self.points.iter().all(|p| p.valid(3 * 4096))
+            || self
+                .clip
+                .is_some_and(|clip| !clip.iter().all(|p| p.valid(4096)))
+            || !self.shade.iter().flatten().all(|v| (-16..16).contains(v))
+            || self.shade_read > self.shade.len()
+            || self.lookup_read > self.lookup.len()
+            || self.overlap > COMMAND_WORD_CLOCKS
+            || self
+                .texture
+                .is_some_and(|(a, _)| a >= VRAM_SIZE || a & 1 != 0)
+            || (kind <= 2 && (self.command[5] & 0x3f00 == 0 || self.command[5] & 255 == 0))
+        {
+            return false;
+        }
+        let p = &self.points;
+        let rows = match kind {
+            6 => 0,
+            5 => 3,
+            0..=2 | 4 => p[0].distance(p[3]).max(p[1].distance(p[2])),
+            _ => return false,
+        };
+        if self.rows != rows || !(0..=rows).contains(&self.row) {
+            // A final shadow/translucency write can outlive its raster row.
+            return self.rows == rows
+                && self.row == rows + 1
+                && pending_pixel
+                && self.line.is_none();
+        }
+        let Some(line) = &self.line else { return true };
+        // Derive the legal traversal and texture cursor from the retained
+        // operands, without consulting VRAM that the guest may have changed.
+        let mut expected = Vdp1::raster_line(self);
+        if !(expected.dot..=expected.last).contains(&line.dot) || line.end_codes > 1 {
+            return false;
+        }
+        expected.dot = line.dot;
+        if expected.textured {
+            expected.texture = Some(TextureLine::new(&self.command, &expected));
+        }
+        expected.anti_aliased = line.anti_aliased;
+        expected.end_codes = line.end_codes;
+        expected.end_code_dot = line.end_code_dot;
+        *line == expected
+    }
+
     fn tables_pending(&self) -> bool {
         self.shade_read < 4 || self.lookup_read < 16
     }
@@ -98,8 +150,7 @@ impl Drawing {
     }
 }
 
-#[cfg_attr(test, derive(PartialEq, Eq))]
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct RasterLine {
     a: Point,
     b: Point,
@@ -124,8 +175,7 @@ struct RasterLine {
 /// Exact quotient/remainder stepping of the existing texture formula. The
 /// signed increment also handles pre-clipping's reversed traversal. Division
 /// occurs only when entering a line, not at each acquisition/drawing query.
-#[cfg_attr(test, derive(PartialEq, Eq))]
-#[derive(serde::Serialize, serde::Deserialize)]
+#[derive(PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct TextureLine {
     u: i32,
     remainder: i32,
@@ -255,6 +305,15 @@ struct EraseArea {
     right: usize,
     top: usize,
     bottom: usize,
+}
+impl EraseArea {
+    fn state_valid(self) -> bool {
+        self.buffer < 2
+            && matches!((self.width, self.bytes), (512, 1 | 2) | (1024, 1))
+            && self.right <= self.width
+            && self.right.is_multiple_of(2)
+            && self.bottom <= BUFFER_SIZE / (self.width * self.bytes)
+    }
 }
 /// Blank-erase clocks spent before each row's first word (Mednafen).
 const ROW_ERASE_SETUP: u32 = 8;
@@ -473,7 +532,51 @@ impl Default for Vdp1 {
 }
 impl Vdp1 {
     pub(crate) fn state_valid(&self) -> bool {
+        #[cfg(any(test, feature = "video-worker"))]
+        if self
+            .changed_front
+            .as_ref()
+            .is_some_and(|s| s.bytes.len() != BUFFER_SIZE)
+            || self.display_journal.as_ref().is_some_and(|j| {
+                j.dirty.len() != BUFFER_SIZE / 64
+                    || j.words.iter().any(|&i| i as usize >= j.dirty.len())
+                    || j.settled
+                        .iter()
+                        .any(|p| p.offset > BUFFER_SIZE || p.bytes.len() > BUFFER_SIZE - p.offset)
+            })
+        {
+            return false;
+        }
         self.draw < 2
+            && self.pc < VRAM_SIZE
+            && self.return_address.is_none_or(|pc| pc < VRAM_SIZE)
+            && self.command_read < self.command_words.len()
+            && self.phase < COMMAND_WORD_CLOCKS
+            && self.stop_remaining.is_none_or(|n| (1..=30).contains(&n))
+            && self.local.valid(4096)
+            && self.system.valid(4096)
+            && self.user.iter().all(|p| p.valid(4096))
+            && self
+                .drawing
+                .as_ref()
+                .is_none_or(|d| d.state_valid(self.pending_pixel.is_some()))
+            && self.pending_pixel.as_ref().is_none_or(|p| {
+                p.buffer < 2
+                    && p.address <= BUFFER_SIZE - 2
+                    && p.address.is_multiple_of(2)
+                    && (1..=5).contains(&p.clocks)
+            })
+            && self.display_erase.is_none_or(EraseArea::state_valid)
+            && self.erasing.as_ref().is_none_or(|e| {
+                e.area.state_valid()
+                    && (e.area.left..e.area.right).contains(&e.x)
+                    && (e.area.top..e.area.bottom).contains(&e.y)
+                    && (e.area.bytes == 2 || e.x.is_multiple_of(2))
+                    && e.capacity == e.period
+                    && e.phase == 0
+                    && (1..=e.period).contains(&e.words_left)
+                    && e.row_wait <= ROW_ERASE_SETUP
+            })
             && self.vram.len() == VRAM_SIZE
             && self.buffers.iter().all(|b| b.len() == BUFFER_SIZE)
     }

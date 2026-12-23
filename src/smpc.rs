@@ -214,7 +214,6 @@ struct QuietInterval {
 pub struct Smpc {
     #[serde(skip)]
     buttons: [u16; 2],
-    #[serde(skip)]
     analog: [Option<Analog>; 2],
     handshake: [Handshake; 2],
     digital: [DigitalMux; 2],
@@ -307,7 +306,15 @@ impl Smpc {
     }
 
     pub(crate) fn state_valid(&self) -> bool {
-        self.battery.phase < REFERENCE_HZ
+        let elapsed = self.quiet_interval.map_or(0, |i| i.elapsed);
+        self.handshake.iter().all(Handshake::state_valid)
+            && self.pending.is_none_or(|(command, clocks)| {
+                clocks > elapsed && (command != 0x16 || Battery::parse(self.input).is_some())
+            })
+            && self
+                .deferred_control
+                .is_none_or(|command| Self::control_clocks(command).is_some())
+            && self.battery.phase < REFERENCE_HZ
             && self.battery.year < 10000
             && self.quiet_interval.is_none_or(|i| i.elapsed < i.deadline)
             && Battery::from_snapshot(&self.battery.snapshot(), 0).is_ok()

@@ -1,7 +1,7 @@
 //! Deferred SCU data phases. Preparing a cycle never reads or writes a device.
 use super::*;
 
-#[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct DmaCycle {
     pub channel: usize,
     pub address: u32,
@@ -94,6 +94,30 @@ impl Scu {
                     && !(cpu_ab_write_pending && self.channels[*i].awaiting_abus_start())
             })
             .or_else(|| self.dsp.dma_pending().then_some(3))?;
+        if channel == 3 {
+            self.dsp.grant_dma_cycle();
+        }
+        let cycle = self.probe_cycle(channel);
+        if channel < 3 && cycle.width != 0 {
+            // Preparation is immediately followed by a physical grant. Latch
+            // before any part of the first source unit can be sampled; a later
+            // CPU write must not requalify its retained bytes or next beats.
+            self.channels[channel].grant_data_start();
+        }
+        Some(cycle)
+    }
+    // A retained bus grant must still describe the next logical access of
+    // its channel, even when a higher priority transfer has preempted it.
+    pub(crate) fn cycle_valid(&self, cycle: DmaCycle) -> bool {
+        let pending = match cycle.channel {
+            0..=2 => self.channels[cycle.channel].pending(),
+            3 => self.dsp.dma_pending(),
+            _ => false,
+        };
+        pending && self.probe_cycle(cycle.channel) == cycle
+    }
+
+    fn probe_cycle(&self, channel: usize) -> DmaCycle {
         let mut probe = Probe {
             cycle: Cell::new(DmaCycle {
                 channel,
@@ -105,18 +129,11 @@ impl Scu {
         if channel < 3 {
             let _ = self.channels[channel].clone().beat(&mut probe, channel);
         } else {
-            self.dsp.grant_dma_cycle();
             let _ = self.dsp.clone().dma_beat(&mut probe);
         }
-        let cycle = probe.cycle.get();
-        if channel < 3 && cycle.width != 0 {
-            // Preparation is immediately followed by a physical grant. Latch
-            // before any part of the first source unit can be sampled; a later
-            // CPU write must not requalify its retained bytes or next beats.
-            self.channels[channel].grant_data_start();
-        }
-        Some(cycle)
+        probe.cycle.get()
     }
+
     pub(crate) fn complete_dma_cycle(
         &mut self,
         cycle: DmaCycle,

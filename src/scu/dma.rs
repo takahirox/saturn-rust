@@ -102,6 +102,46 @@ impl Default for Channel {
     }
 }
 impl Channel {
+    pub(super) fn state_valid(&self, index: usize) -> bool {
+        let limit = if index == 0 || self.indirect() {
+            0x10_0000
+        } else {
+            0x1000
+        };
+        if self.count >= limit
+            || self.add & !0x107 != 0
+            || self.mode & !0x0101_0107 != 0
+            || (self.pending() && !self.enabled)
+            || (self.requested && (self.table.is_some() || self.active.is_some()))
+        {
+            return false;
+        }
+        if let Some(table) = &self.table {
+            return self.indirect()
+                && self.active.is_none()
+                && table.next < table.words.len()
+                && Table::new(table.address, index).is_ok();
+        }
+        let Some(t) = &self.active else { return true };
+        // At most three bytes can be waiting when a four-byte read issues.
+        // Only the fixed CD data port can supply excess bytes at a short tail.
+        let buffered = t.buffer.len() as u32;
+        let cd_tail = self.add & 0x100 == 0 && t.source == crate::cd::DATA && t.unread == 0;
+        (1..=limit).contains(&t.unwritten)
+            && t.unread <= t.unwritten
+            && buffered <= 7
+            && (buffered == t.unwritten - t.unread
+                || (cd_tail && (t.unwritten..=t.unwritten + 3).contains(&buffered)))
+            && (t.write_unit == 0 || (t.write_unit == 2 && t.unwritten >= 2))
+            && if self.indirect() {
+                t.table
+                    .checked_sub(12)
+                    .is_some_and(|address| Table::new(address, index).is_ok())
+            } else {
+                t.table == 0 && t.last
+            }
+    }
+
     pub(super) fn read(&self, offset: u32, address: u32) -> Result<u32, BusError> {
         match offset {
             0 => Ok(self.source),
@@ -499,6 +539,7 @@ mod tests {
                                         if !c.pending() {
                                             break;
                                         }
+                                        assert!(c.state_valid(channel));
                                         completed += usize::from(c.beat(&mut p, channel).unwrap());
                                     }
                                     assert!(!c.pending());
@@ -586,6 +627,33 @@ mod tests {
         };
         (c, p)
     }
+    #[test]
+    fn restore_rejects_invalid_descriptor_and_buffer_progress() {
+        let after = |beats| {
+            move |bus: &mut crate::bus::Bus| {
+                let (mut channel, mut port) = fixture(0x06000000, 0, 4);
+                for _ in 0..beats {
+                    assert!(!channel.beat(&mut port, 0).unwrap());
+                }
+                bus.scu.channels[0] = channel;
+            }
+        };
+        crate::state::assert_rejected_progress(after(2), |bus| {
+            bus.scu.channels[0].table.as_mut().unwrap().next = 3;
+        });
+        crate::state::assert_rejected_progress(after(5), |bus| {
+            bus.scu.channels[0]
+                .active
+                .as_mut()
+                .unwrap()
+                .buffer
+                .pop_back();
+        });
+        crate::state::assert_rejected_progress(after(5), |bus| {
+            bus.scu.channels[0].active.as_mut().unwrap().write_unit = 3;
+        });
+    }
+
     #[test]
     fn indirect_descriptor_fetches_one_word_per_grant_and_never_resamples_completed_words() {
         // ST-210 #25, ST-097 §3.2: count/write/read, followed by source

@@ -119,6 +119,13 @@ impl PendingWriteKey {
 }
 
 impl Dma {
+    pub(crate) fn state_valid(&self) -> bool {
+        self.next < self.channels.len()
+            && self
+                .selected
+                .is_none_or(|index| index < self.channels.len())
+    }
+
     /// Only an auto-request with more units to follow can release the
     /// buffer without asserting TE, acknowledging an external request
     /// or handing the internal bus to a second channel.

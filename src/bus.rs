@@ -983,6 +983,9 @@ impl Bus {
             && self.high.len() == WRAM_SIZE
             && self.cache.iter().all(|c| c.borrow().state_valid())
             && self.sound.state_valid()
+            && self.onchip.iter().all(|chip| chip.dma.state_valid())
+            && self.scu.state_valid()
+            && self.transactions.state_valid(&self.scu)
             && self.cd.state_valid()
             && self.backup.bytes().len() == crate::backup::BACKUP_SIZE
             && self.cartridge.state_valid()

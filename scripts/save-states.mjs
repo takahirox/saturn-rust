@@ -227,28 +227,60 @@ export async function saveStates(browser, base) {
     // Hold the resume command after retained media is mounted. The toolbar,
     // media pickers and direct file changes must wait for startup to finish.
     await page.addInitScript(() => {
-      if (!sessionStorage.holdResume) return;
-      delete sessionStorage.holdResume;
+      const action = sessionStorage.holdState;
+      if (!action) return;
+      delete sessionStorage.holdState;
       const post = Worker.prototype.postMessage;
       Worker.prototype.postMessage = function (data, ...args) {
-        if (data.command !== "state" || data.action !== "resume") return post.call(this, data, ...args);
+        if (data.command !== "state" || data.action !== action) return post.call(this, data, ...args);
         Worker.prototype.postMessage = post;
-        window.releaseResume = () => post.call(this, data, ...args);
+        window.releaseState = () => post.call(this, data, ...args);
       };
     });
-    await page.evaluate(() => { sessionStorage.holdResume = "1"; });
+    await page.evaluate(() => { sessionStorage.holdState = "resume"; });
     await page.reload();
-    await page.waitForFunction(() => Boolean(window.releaseResume));
+    await page.waitForFunction(() => Boolean(window.releaseState));
     for (const id of ["restart", "play", "states", "disc-choose", "bios-choose"]) {
       assert(await page.locator("#" + id).isDisabled(), id);
     }
     await page.evaluate(() => document.querySelector("#restart").click());
     await page.locator("#disc").setInputFiles("web/prism-courier.iso");
-    await page.evaluate(() => window.releaseResume());
+    await page.evaluate(() => window.releaseState());
     await ready();
     assert.equal(await page.locator("#disc-selection").textContent(), "star-collector.iso");
     assert.equal(await page.locator("#state-status").textContent(), "Session restored.");
     await click("restart");
+    await page.reload();
+    await ready();
+    assert.equal(await clocks(), 0);
+
+    await click("play");
+    await waitForGuest(page, async () => (await import("./app.js")).emulator.state.frames > 2);
+    await click("play");
+    await saved();
+    assert(await clocks() > 0);
+    // Fail only the first startup session read. Reset must still retire the
+    // durable checkpoint even though this page fell back to normal boot.
+    await page.evaluate(() => { sessionStorage.holdState = "session"; });
+    await page.reload();
+    await page.waitForFunction(() => Boolean(window.releaseState));
+    await page.workers().find(w => w.url().endsWith("/playback-worker.js")).evaluate(() => {
+      const get = IDBObjectStore.prototype.get;
+      IDBObjectStore.prototype.get = function (key) {
+        if (this.name === "states" && key === "session") {
+          IDBObjectStore.prototype.get = get;
+          throw new Error("Interrupted session read");
+        }
+        return get.call(this, key);
+      };
+    });
+    await page.evaluate(() => window.releaseState());
+    await ready();
+    assert.match(await page.locator("#state-status").textContent(), /Interrupted session read/);
+    assert.equal(await clocks(), 0);
+    const discarded = await storedProgress(page);
+    await click("restart");
+    assert.notEqual((await storedProgress(page)).generation, discarded.generation);
     await page.reload();
     await ready();
     assert.equal(await clocks(), 0);

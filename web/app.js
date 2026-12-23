@@ -443,7 +443,15 @@ async function forgetSession({ keepTarget = false } = {}) {
 
 async function resumeSession() {
   try {
-    const session = await emulator.saveState("session");
+    let session;
+    try {
+      session = await emulator.saveState("session");
+    } catch (error) {
+      // Fall back to normal boot, but pin the generation for Reset before
+      // enabling controls. A later write from another tab must still win.
+      checkpointGeneration = (await emulator.saveState("session"))?.generation;
+      throw error;
+    }
     if (!session) return;
     checkpointGeneration = session.generation;
     const discarded = localStorage.getItem(discardedTimeline);

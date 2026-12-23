@@ -159,12 +159,12 @@ impl Machine {
             }
             self.flush_video_output();
         }
-        encode(b"SRMACH01", &self.state_identity(), self)
+        encode(b"SRMACH02", &self.state_identity(), self)
     }
 
     /// Prepare a replacement without touching the running board or remounting media.
     pub fn prepare_state(&self, bytes: &[u8]) -> Result<Self, &'static str> {
-        let mut next: Self = decode(b"SRMACH01", &self.state_identity(), bytes)?;
+        let mut next: Self = decode(b"SRMACH02", &self.state_identity(), bytes)?;
         if self.mode.is_none()
             || next.state_config() != self.state_config()
             || !next.fast.between_fields()
@@ -190,4 +190,26 @@ impl crate::bus::video_queue::Renderer {
         }
         Ok(next)
     }
+}
+
+/// Exercise the real envelope with a valid CRC and a different native save.
+/// The original in-flight work must be accepted before the targeted mutation.
+#[cfg(test)]
+pub(crate) fn assert_rejected_progress(
+    setup: impl FnOnce(&mut crate::bus::Bus),
+    corrupt: impl FnOnce(&mut crate::bus::Bus),
+) {
+    let mut live = Machine::new();
+    live.reset(crate::Boot::ExternalBios(&vec![0; crate::bus::BIOS_SIZE]))
+        .unwrap();
+    setup(&mut live.bus);
+    let before = live.save_state().unwrap();
+    let mut candidate = live.prepare_state(&before).unwrap();
+    candidate
+        .import_backup_ram(&vec![42; crate::backup::BACKUP_SIZE])
+        .unwrap();
+    corrupt(&mut candidate.bus);
+    let malformed = candidate.save_state().unwrap();
+    assert_eq!(live.prepare_state(&malformed).err(), Some(INVALID));
+    assert!(live.save_state().unwrap() == before);
 }
