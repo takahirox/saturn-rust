@@ -6,6 +6,7 @@ use super::*;
 
 #[derive(Clone)]
 #[cfg_attr(any(test, feature = "kernel-experiment"), derive(Debug))]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Word {
     address: usize,
     register: u32,
@@ -14,6 +15,36 @@ pub(super) struct Word {
     config: RamConfig,
 }
 impl Scsp {
+    pub(super) fn dma_state_valid(&self) -> bool {
+        // DEXE can be set with a zero length until the next memory cycle.
+        // Writes can change the visible registers after a word was granted.
+        if self.dma_remaining & !0xFFE != 0
+            || (self.dma_remaining != 0 && (self.reset_held || self.common[11] & 0x1000 == 0))
+            || (self.common[9] | self.common[10]) & 1 != 0
+            || self.common[11] & !0x7FFE != 0
+        {
+            return false;
+        }
+        let Some(word) = &self.dma_word else {
+            return self.memory_owner != Some(memory::Owner::Dma);
+        };
+        // Relaxed cycles release the bus owner but retain the pending word.
+        self.dma_remaining != 0
+            && matches!(self.memory_owner, None | Some(memory::Owner::Dma))
+            && self.pcm_word.is_none()
+            && word.address <= 0xF_FFFE
+            && word.address & 1 == 0
+            && word.register & 1 == 0
+            && match word.register {
+                0x412..=0x416 => false, // Never granted by memory_cycle.
+                // Gated RAM fills advance the register address without reading the register.
+                0..=0xFFE if word.gate && word.to_memory => true,
+                0x404 => word.to_memory, // MIDI input is read-only.
+                0..=0x408 | 0x418..=0x42E | 0x600..=0x67E | 0x700..=0xEDE => true,
+                _ => false,
+            }
+    }
+
     pub(super) fn dma_active(&self) -> bool {
         self.dma_remaining != 0 || self.dma_word.is_some()
     }

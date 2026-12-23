@@ -1,13 +1,13 @@
 //! SH7604 §§12.2–12.3, table 12.2. Keyed writes and read-before-clear flags.
 use std::cell::Cell;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ResetRequest {
     PowerOn,
     Manual,
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Watchdog {
     control: u8,
     counter: u8,

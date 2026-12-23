@@ -2,7 +2,7 @@
 use crate::bus::{BusError, Memory};
 use std::cell::Cell;
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Channel {
     source: u32,
     destination: u32,
@@ -33,7 +33,7 @@ impl Default for Channel {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Dma {
     channels: [Channel; 2],
     operation: u32,
@@ -58,7 +58,7 @@ impl Default for Dma {
         }
     }
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct PendingWriteKey {
     selected: usize,
     operation: u32,
@@ -119,6 +119,13 @@ impl PendingWriteKey {
 }
 
 impl Dma {
+    pub(crate) fn state_valid(&self) -> bool {
+        self.next < self.channels.len()
+            && self
+                .selected
+                .is_none_or(|index| index < self.channels.len())
+    }
+
     /// Only an auto-request with more units to follow can release the
     /// buffer without asserting TE, acknowledging an external request
     /// or handing the internal bus to a second channel.

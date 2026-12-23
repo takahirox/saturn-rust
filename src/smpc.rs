@@ -14,7 +14,7 @@ pub const BATTERY_SNAPSHOT_SIZE: usize = 16;
 /// independent of mounted media and survives CPU/system resets. Television
 /// timing is a separate board property, not inferred from the disc region.
 #[repr(u8)]
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Region {
     #[default]
     Japan = 1,
@@ -43,7 +43,7 @@ impl TryFrom<u8> for Region {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Battery {
     // Binary calendar internally; the interface uses the manual's BCD layout.
     year: u16,
@@ -119,18 +119,7 @@ impl Battery {
         let hour = Self::binary(bytes[4])?;
         let minute = Self::binary(bytes[5])?;
         let second = Self::binary(bytes[6])?;
-        if month == 0
-            || month > 12
-            || weekday > 6
-            || day == 0
-            || day > Self::days(year, month)
-            || hour > 23
-            || minute > 59
-            || second > 59
-        {
-            return None;
-        }
-        Some(Self {
+        let battery = Self {
             year,
             month,
             weekday,
@@ -140,7 +129,18 @@ impl Battery {
             second,
             set: true,
             ..Self::default()
-        })
+        };
+        battery.calendar_valid().then_some(battery)
+    }
+
+    fn calendar_valid(&self) -> bool {
+        self.year < 10000
+            && (1..=12).contains(&self.month)
+            && self.weekday <= 6
+            && (1..=Self::days(self.year, self.month)).contains(&self.day)
+            && self.hour <= 23
+            && self.minute <= 59
+            && self.second <= 59
     }
 
     fn snapshot(&self) -> [u8; BATTERY_SNAPSHOT_SIZE] {
@@ -204,13 +204,15 @@ impl Battery {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct QuietInterval {
     deadline: u32,
     elapsed: u32,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Smpc {
+    #[serde(skip)]
     buttons: [u16; 2],
     analog: [Option<Analog>; 2],
     handshake: [Handshake; 2],
@@ -237,6 +239,7 @@ pub struct Smpc {
     status: u8,
     battery: Battery,
     reset_disabled: bool,
+    #[serde(skip)]
     reset_button: bool,
     latched_reset_button: bool,
     sound_enabled: bool,
@@ -298,6 +301,24 @@ impl Default for Smpc {
     }
 }
 impl Smpc {
+    pub(crate) fn region(&self) -> Region {
+        self.region
+    }
+
+    pub(crate) fn state_valid(&self) -> bool {
+        let elapsed = self.quiet_interval.map_or(0, |i| i.elapsed);
+        self.handshake.iter().all(Handshake::state_valid)
+            && self.pending.is_none_or(|(command, clocks)| {
+                clocks > elapsed && (command != 0x16 || Battery::parse(self.input).is_some())
+            })
+            && self
+                .deferred_control
+                .is_none_or(|command| Self::control_clocks(command).is_some())
+            && self.battery.phase < REFERENCE_HZ
+            && self.battery.calendar_valid()
+            && self.quiet_interval.is_none_or(|i| i.elapsed < i.deadline)
+    }
+
     // ST-169 §2.3: 30 µs at the fixed NTSC 320 reference clock, rounded up.
     pub const CPU_COMMAND_CLOCKS: u32 = 807;
     // ST-169 §2.3.8: 100 ms + oscillator settling. The functional model

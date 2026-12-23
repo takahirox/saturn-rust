@@ -2,7 +2,7 @@
 //! latches belong to the beam, independently of debugger snapshot rendering.
 use super::Vdp2;
 
-#[derive(Default, Clone, PartialEq)]
+#[derive(Default, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub(super) struct LineTables {
     pub line: Option<usize>,
     scroll: [[Option<u32>; 3]; 2],

@@ -11,6 +11,7 @@ use std::collections::VecDeque;
 mod wire;
 
 #[cfg_attr(test, derive(PartialEq, Eq))]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct FrontPatch {
     pub offset: usize,
     pub bytes: Vec<u8>,
@@ -56,7 +57,9 @@ pub enum Command {
     LineRendering(bool),
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Renderer {
+    #[serde(skip)]
     rows: crate::vdp2::RetainedRows,
     raster: Raster,
     line_rendering: bool,
@@ -75,6 +78,18 @@ impl Default for Renderer {
     }
 }
 impl Renderer {
+    pub(crate) fn state_valid(&self) -> bool {
+        self.raster.state_valid()
+            && self.video.matches_raster(&self.raster, self.line_rendering)
+            && self.video.state_valid()
+            && self.sprites.state_valid()
+    }
+
+    #[cfg(all(feature = "video-worker", target_arch = "wasm32"))]
+    pub(crate) fn video_boundary(&self) -> Vec<u8> {
+        self.video.video_boundary(&self.raster, self.line_rendering)
+    }
+
     #[cfg(test)]
     pub(super) fn vram(&self) -> &[u8] {
         &self.video.vram
@@ -279,8 +294,11 @@ pub struct Journal {
     commands: VecDeque<Command>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Domain {
+    #[serde(skip)]
     journal: Journal,
+    #[serde(skip)]
     pub(super) renderer: Renderer,
     external: bool,
     pending_clocks: u32,
@@ -289,8 +307,29 @@ pub(super) struct Domain {
     line_rendering: bool,
     quiet: Option<(u32, Vec<FrontPatch>)>,
     #[cfg(not(target_arch = "wasm32"))]
+    #[serde(with = "outgoing_state")]
     outgoing: VecDeque<Vec<u8>>,
 }
+
+// The paired renderer snapshot already includes the flushed commands. Keep
+// the native queue slot empty and discard any chunks on restore.
+#[cfg(not(target_arch = "wasm32"))]
+mod outgoing_state {
+    use super::VecDeque;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    type Chunks = VecDeque<Vec<u8>>;
+
+    pub fn serialize<S: Serializer>(_: &Chunks, serializer: S) -> Result<S::Ok, S::Error> {
+        Chunks::new().serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Chunks, D::Error> {
+        Chunks::deserialize(deserializer)?;
+        Ok(Chunks::new())
+    }
+}
+
 impl Domain {
     pub(super) fn new(video: &Vdp2, raster: &Raster, sprites: &Vdp1) -> Option<Self> {
         let mut renderer = Renderer {
@@ -447,6 +486,11 @@ impl super::Bus {
         self.vdp1.enable_display_journal(true);
         self.display_deadline = 0;
         true
+    }
+    pub(crate) fn video_mode_valid(&self) -> bool {
+        self.video_domain
+            .as_ref()
+            .is_none_or(|d| d.borrow().line_rendering == self.fast_video)
     }
     pub(crate) fn video_transport_enabled(&self) -> bool {
         self.video_domain

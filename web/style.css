@@ -68,7 +68,7 @@ button.primary:hover:not(:disabled) { background: #24407d; }
 }
 .player-stage {
   display: grid;
-  grid-template-areas: "picture picture";
+  grid-template-areas: "picture picture" "toolbar toolbar" "messages messages";
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 .display-well {
@@ -106,23 +106,38 @@ button.primary:hover:not(:disabled) { background: #24407d; }
   color: #c4cad6;
   text-align: center;
 }
-.empty-state p { padding: 0 12px; }
-.player-toolbar { margin-top: 8px; }
+#empty-actions { display: grid; gap: 8px; pointer-events: auto; }
+#empty-actions button { min-width: 124px; }
+#insert-bios { color: #d6e1ff; background: #1c2639; border-color: #495772; }
+#insert-bios:hover { background: #2b3954; }
+.picture-stack { display: contents; }
+.messages { grid-area: messages; min-width: 0; }
+.player-toolbar { grid-area: toolbar; margin-top: 8px; }
+.play-actions, .sound-actions { display: flex; align-items: center; gap: 6px; }
+.panel-links { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 106px), 1fr)); gap: 8px; }
 #secondary { display: contents; }
 #player-options {
   width: min(340px, calc(100% - var(--dialog-left) - var(--dialog-right)));
   overscroll-behavior: contain;
 }
 #player-options[open] { display: grid; gap: 10px; }
-#player-options .dialog-header { margin: 0; }
+#player-options .dialog-header {
+  position: sticky;
+  top: -16px;
+  margin: -16px -16px 0;
+  padding: 12px 16px;
+  background: Canvas;
+  z-index: 1;
+}
+#player-options { scroll-padding-block-start: 68px; }
 #player-options #secondary { display: grid; gap: 10px; border-top: 1px solid var(--line); padding-top: 10px; }
 #player-options :is(.display-filter, .audio-controls) { flex-wrap: wrap; }
 #player-options :is(#volume, select) { flex: 1; }
 #player-options #volume { min-width: 64px; }
 #player-options label:not(.visually-hidden) { font-size: .9rem; color: var(--muted); }
 .audio-controls, .display-filter { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
-#mute { display: grid; place-items: center; width: 44px; padding: 0; }
-#mute svg { pointer-events: none; }
+#mute, #fullscreen { display: grid; place-items: center; width: 44px; padding: 0; }
+.player-toolbar svg { pointer-events: none; }
 #mute[aria-pressed="false"] .mute-mark, #mute[aria-pressed="true"] .sound-waves { display: none; }
 .display-filter label { color: var(--muted); font-size: .85rem; }
 #volume { width: clamp(80px, 12vw, 116px); margin: 0; accent-color: var(--accent); }
@@ -198,7 +213,7 @@ dialog p { margin: 5px 0 14px; }
 .media-library-list li > :first-child { text-align: start; overflow-wrap: anywhere; }
 .media-library-list [aria-pressed="true"] { border-color: var(--accent); background: #e8edf8; }
 .media-library-note { color: var(--muted); font-size: .86rem; }
-:is(.visually-hidden, .player-shell:is(:fullscreen, .full-window) #player-status) { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+:is(.visually-hidden, .player-shell:is(.compact, :fullscreen, .full-window) #player-status) { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* Leave the document scrollable and native controls, dialogs and feedback selectable. */
 .player-shell, .player-stage *, .player-toolbar button {
@@ -206,24 +221,25 @@ dialog p { margin: 5px 0 14px; }
   user-select: none;
   -webkit-touch-callout: none;
 }
-.player-shell :is(input, select, textarea, [contenteditable], dialog, .player-feedback, .display-status) {
+.player-shell :is(input, select, textarea, [contenteditable], dialog, .player-feedback, .player-feedback *, .display-status) {
   -webkit-user-select: text;
   user-select: text;
   -webkit-touch-callout: default;
 }
 #touch-controls { display: contents; }
 .with-pads .player-stage {
-  gap: 6px;
-  grid-template-areas: "picture picture" "left right";
-  grid-template-columns: minmax(0, 1fr) max-content;
+  grid-template-areas: "left picture right" "toolbar toolbar toolbar" "messages messages messages";
+  grid-template-columns: 148px minmax(0, 1fr) 148px;
+  align-items: center;
 }
 .touch-left { grid-area: left; justify-self: start; }
-.touch-right { grid-area: right; justify-self: end; grid-template-columns: 68px 64px; }
-.touch-left, .touch-right { display: grid; gap: 4px; align-content: start; }
-.shoulder { width: 64px; }
-#touch-controls button, .dpad { touch-action: none; }
+.touch-right { grid-area: right; justify-self: end; justify-items: end; }
+.touch-left, .touch-right { display: grid; gap: 8px; margin-top: 8px; align-content: start; }
+.shoulder { width: 72px; }
+.touch-start { justify-self: center; width: 72px; border-radius: 24px; }
+#touch-controls button, .dpad, #screen { touch-action: none; }
 #touch-controls button { min-width: 44px; padding: 0 6px; }
-#touch-controls .pressed { background: #304d92; color: white; border-color: #304d92; }
+#touch-controls .pressed { background: var(--accent); color: white; border-color: var(--accent); }
 .dpad, .face-buttons { display: grid; grid-template-columns: repeat(3, 44px); }
 .dpad {
   position: relative;
@@ -236,8 +252,9 @@ dialog p { margin: 5px 0 14px; }
 .dpad .left { grid-area: left; }
 .dpad .right { grid-area: right; }
 .dpad .down { grid-area: down; }
-.face-buttons { grid-column: 1 / -1; gap: 2px; margin-top: 18px; }
+.face-buttons { gap: 4px; }
 .face-buttons button { border-radius: 50%; }
+.face-buttons button:nth-child(n+4) { color: #193b83; background: #e0e8fb; border-color: #b5c6ec; }
 
 .dpad[data-style="dpad"] #stick, .dpad:not([data-style="dpad"]) button { display: none; }
 .dpad:not([data-style="dpad"]) {
@@ -259,68 +276,150 @@ dialog p { margin: 5px 0 14px; }
 .dpad[data-style="floating"] #stick:not([style]), .dpad:has(button:disabled) #stick { opacity: .45; }
 
 #exit-fullscreen { display: none; }
-body:has(.full-window, #player-options[open]) { overflow: hidden; }
+body:has(.full-window, dialog[open]) { overflow: hidden; }
 .full-window { position: fixed; inset: 0; z-index: 1; height: 100dvh; }
 .player-shell:is(:fullscreen, .full-window) {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: max(6px, env(safe-area-inset-top)) max(8px, env(safe-area-inset-right)) max(6px, env(safe-area-inset-bottom)) max(8px, env(safe-area-inset-left));
-  background: #10141c;
   overflow: auto;
+  background: #f3f4f6;
 }
-.player-shell:is(:fullscreen, .full-window) .player-stage {
-  flex: 1 0 auto;
-  grid-template-rows: minmax(90px, 1fr);
-}
-.player-shell:is(:fullscreen, .full-window) .display-well { container-type: size; padding: 0; }
-.player-shell:is(:fullscreen, .full-window) .display-surround { max-width: min(100cqw, calc(100cqh * (var(--display-ratio)))); }
-.player-shell:is(:fullscreen, .full-window) .player-toolbar { flex: none; justify-content: center; gap: 6px; margin-top: 0; }
-.player-shell:is(:fullscreen, .full-window) :is(.player-toolbar #volume-value, .player-toolbar label, .display-status, .player-feedback) { color: #c4cad6; }
-.player-shell:is(:fullscreen, .full-window) .player-feedback { display: contents; }
-.player-shell:is(:fullscreen, .full-window) :is(.display-status, #error, #recovery, #save-warning, #open-save-management) { flex: none; margin: 0; }
-.player-shell:is(:fullscreen, .full-window) :is(#error, #save-warning) { color: #ffb4ab; }
-.player-shell:is(:fullscreen, .full-window) :is(#error, #save-warning):empty { position: absolute; }
 .player-shell:is(:fullscreen, .full-window) #fullscreen { display: none; }
-.player-shell:is(:fullscreen, .full-window) #exit-fullscreen { display: block; min-width: 44px; }
+.player-shell:is(:fullscreen, .full-window) #exit-fullscreen { display: block; width: 44px; padding: 0; }
 
-@media (min-width: 920px) and (pointer: fine) {
+@media (min-width: 1100px) and (pointer: fine) {
   .workspace { grid-template-columns: minmax(0, 1fr) 220px; }
 }
 @media (max-width: 1099px), (any-pointer: coarse) {
-  .player-toolbar { justify-content: center; gap: 6px; }
-  .display-well { padding: 0; overflow: hidden; }
-  /* Reserve the header and one toolbar row. In portrait the pads need
-     another 180px plus the stage gap. Let very short pages scroll. */
-  .player-stage { --picture-height: calc(100dvh - 110px - max(8px, env(safe-area-inset-top)) - env(safe-area-inset-bottom)); }
-  @media (orientation: portrait) {
-    .with-pads .player-stage { --pad-height: 186px; }
-  }
-  .display-surround {
-    max-width: calc(max(120px, var(--picture-height) - var(--pad-height, 0px)) * (var(--display-ratio)));
+  .workspace { grid-template-columns: minmax(0, 1fr); }
+  body { display: flex; flex-direction: column; }
+  .site-header { order: 1; width: 100%; padding-bottom: max(8px, env(safe-area-inset-bottom)); }
+  main { width: 100%; max-width: none; padding-inline: 0; }
+  .workspace > :not(.player-column) {
+    margin-inline: max(8px, env(safe-area-inset-left)) max(8px, env(safe-area-inset-right));
+    scroll-margin-block: env(safe-area-inset-top) env(safe-area-inset-bottom);
   }
 }
-@container player (width < 300px) {
-  .player-toolbar button { padding-inline: 6px; }
-  #play { min-width: 72px; }
+
+/* The same stage fills the usable viewport in a tab, installed window or fullscreen. */
+.player-shell:is(.compact, :fullscreen, .full-window) {
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left);
+  --usable-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom));
 }
-/* Keep all four direction targets intact by shrinking just the neutral center. */
-@container player (248px <= width < 274px) {
+.player-shell:is(.compact, :fullscreen, .full-window) .player-stage {
+  grid-template-areas: "picture picture" "toolbar toolbar";
+  grid-template-rows: minmax(min-content, 1fr) auto;
+  height: var(--usable-height);
+}
+.player-shell.with-pads:is(.compact, :fullscreen, .full-window) .player-stage {
+  grid-template-areas: "left picture right" "toolbar toolbar toolbar";
+}
+.player-shell.with-pads .picture-stack { align-self: stretch; }
+.player-shell.compact.with-pads .player-stage {
+  grid-template-areas: "picture picture" "left right" "toolbar toolbar";
+  grid-template-columns: minmax(0, 1fr) max-content;
+  align-items: stretch;
+  /* Two 44px rows, two face rows with a 4px gap, three 8px gaps and the 60px toolbar. */
+  grid-template-rows: minmax(min-content, min(75cqw, var(--usable-height) - 264px)) auto auto;
+}
+.player-shell:is(.compact, :fullscreen, .full-window) .picture-stack {
+  grid-area: picture;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+.player-shell:is(.compact, :fullscreen, .full-window) .display-well {
+  flex: 1;
+  /* Keep both media buttons inside the picture. Feedback adds to the stacked row's minimum. */
+  min-height: 108px;
+  container-type: size;
+  padding: 0;
+  border-radius: 0;
+}
+.player-shell:is(.compact, :fullscreen, .full-window) .display-surround {
+  max-width: min(100cqw, calc(100cqh * (var(--display-ratio))));
+}
+.player-shell:is(.compact, :fullscreen, .full-window) .messages {
+  max-height: 32dvh;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding-inline: 6px;
+}
+.player-shell:is(.compact, :fullscreen, .full-window) .player-toolbar {
+  justify-content: center;
+  gap: 6px;
+  margin: 8px 0;
+}
+.compact .player-toolbar button { padding-inline: 5px; font-size: 14px; }
+.compact #play { min-width: 72px; }
+.compact .player-toolbar #volume-value { display: none; }
+.compact .player-toolbar #volume { width: clamp(80px, 100cqw - 252px, 124px); }
+
+.player-shell.compact .player-stage {
+  height: auto;
+  grid-template-rows: minmax(min-content, min(75cqw, var(--usable-height) - 60px)) auto;
+}
+.compact :is(.touch-left, .touch-right) { margin-inline: clamp(0px, 50cqw - 144px, 24px); }
+@container player (width < 280px) {
   .touch-left { justify-self: stretch; }
   .dpad { grid-template-columns: 44px minmax(0, 1fr) 44px; }
   .dpad :is(.up, .down) { justify-self: center; }
 }
-@container player (width < 248px) {
-  .with-pads .player-stage { grid-template-areas: "picture picture" "left left" "right right"; }
+@container player (width < 240px) {
+  .player-shell.compact.with-pads .player-stage {
+    grid-template-areas: "picture picture" "left left" "right right" "toolbar toolbar";
+    grid-template-rows: min-content auto auto auto;
+  }
   .touch-left, .touch-right { justify-self: center; }
 }
+
+/* Both action groups and thumb clusters share the gutters. Keep the two
+   gutters equal so hiding pads cannot shift the center of the picture. */
 @media (orientation: landscape) {
-  @container player (width >= 410px) {
-    .with-pads .player-stage {
-      grid-template-areas: "left picture right";
-      grid-template-columns: max-content minmax(0, 1fr) max-content;
-      align-items: center;
+  @container player (width >= 432px) {
+    .player-shell.compact .player-stage,
+    .player-shell.compact.with-pads .player-stage {
+      --side: 1;
+      --rail: clamp(var(--minimum-rail, 62px), (100cqw - var(--usable-height) * (var(--display-ratio))) / 2, 180px);
+      height: var(--usable-height);
+      grid-template-areas: "play picture sound" "left picture right";
+      grid-template-columns: var(--rail) minmax(0, 1fr) var(--rail);
+      grid-template-rows: auto 1fr;
+      min-height: 196px;
     }
-    .display-well { align-self: stretch; }
+    .player-shell.compact.with-pads .player-stage {
+      --minimum-rail: 140px;
+      min-height: 240px;
+    }
+    @container player (width < 820px) {
+      .compact .face-buttons { gap: 2px; }
+    }
+    .compact:not(.with-pads) #play { min-width: 60px; font-size: 13px; padding-inline: 2px; }
+    .compact .player-toolbar { display: contents; }
+    .compact .play-actions { grid-area: play; }
+    .compact .sound-actions { grid-area: sound; }
+    .compact :is(.play-actions, .sound-actions) {
+      justify-content: center;
+      align-content: start;
+      flex-wrap: wrap;
+      gap: 4px;
+      padding-top: clamp(0px, (var(--usable-height) - 240px) / 8, 12px);
+    }
+    .compact .sound-actions #volume-control { order: 1; }
+    .compact .player-toolbar #volume { width: min(124px, var(--rail) - 12px); }
+    .compact :is(.touch-left, .touch-right) {
+      justify-self: center;
+      align-self: center;
+      margin: 0;
+      gap: clamp(4px, (var(--usable-height) - 232px) / 2, 16px);
+    }
+    .compact .touch-right { row-gap: clamp(6px, (var(--usable-height) - 228px) / 2, 16px); }
+    .compact .touch-start { margin-top: 2px; }
   }
 }
+
+#state-list, #state-other-list { max-height: 42dvh; overflow: auto; margin-bottom: 12px; }
+#state-list label { display: flex; align-items: center; gap: 10px; padding: 8px; cursor: pointer; }
+#state-list label:has(:checked) { background: #e4ecff; border-radius: 6px; }
+#state-picker canvas { width: 96px; height: 72px; background: black; }
+#state-other-list > div { display: flex; align-items: center; gap: 10px; padding: 8px; }
+#state-import { max-width: 100%; }

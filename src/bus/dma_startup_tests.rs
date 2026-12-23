@@ -596,3 +596,18 @@ fn executing_mov_qualifies_a_to_b_startup_only_after_store_ma_request() {
         assert_eq!(b.debug_read32(DATA), Ok(0x99aabbcc));
     }
 }
+
+#[test]
+fn restore_rejects_invalid_physical_dma_offset() {
+    crate::state::assert_rejected_progress(
+        |bus| {
+            channel(bus, 0, true, false, HIGH_WRAM);
+            bus.advance_scu_dma().unwrap();
+            bus.grant_bus_transaction();
+        },
+        |bus| {
+            let unit = bus.transactions.scu_units[0].as_mut().unwrap();
+            unit.offset = unit.cycle.width;
+        },
+    );
+}

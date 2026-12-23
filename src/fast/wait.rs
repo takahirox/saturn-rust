@@ -46,7 +46,7 @@ const LIMIT: u64 = 1 << 18;
 
 /// What a wait for the CD block reads from devices, apart from the
 /// outstanding command's completion.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Devices {
     /// The CD block's host and own change counts.
     cd: (u32, u32),
@@ -63,7 +63,7 @@ impl Devices {
 }
 
 /// An iteration being executed under the bus's record.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct Track {
     head: LoopHead,
     vbr: u32,
@@ -75,7 +75,7 @@ struct Track {
 }
 
 /// The master held at the issue of a query.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct Held {
     devices: Devices,
     /// The verified iteration read the timer status.
@@ -84,7 +84,9 @@ struct Held {
     until: u64,
 }
 
-#[derive(Default)]
+/// Saved with the machine: a hold shifts the phase of the guest's poll, so
+/// a restored machine continues as the saved one only with all of it.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Wait {
     /// Commands the CD block had been issued when the master last ran.
     issued: u32,
@@ -100,19 +102,35 @@ pub(super) struct Wait {
     round: u64,
     /// Tests compare with the wait executed, and count holds.
     #[cfg(test)]
+    #[serde(skip)]
     pub(super) disabled: bool,
     #[cfg(test)]
+    #[serde(skip)]
     pub(super) holds: u64,
     /// Tests: run once when the next record begins.
     #[cfg(test)]
+    #[serde(skip)]
     pub(super) on_record: Option<fn(&mut Machine)>,
     /// Tests: the commands issued when the wait was first held.
     #[cfg(test)]
+    #[serde(skip)]
     pub(super) first_hold: Option<u32>,
     /// Tests hold without `LIMIT` and through the block's periodic
     /// reports, so that only a change releases.
     #[cfg(test)]
+    #[serde(skip)]
     pub(super) unlimited: bool,
+}
+impl Wait {
+    /// A restored hold ends within the bound of one from `clocks`.
+    pub(super) fn state_valid(&self, clocks: u64) -> bool {
+        self.held
+            .is_none_or(|held| held.until <= clocks.saturating_add(2 * LIMIT))
+            && !(self.held.is_some() && self.track.is_some())
+    }
+    pub(super) fn tracking(&self) -> bool {
+        self.track.is_some()
+    }
 }
 #[cfg(test)]
 impl Wait {
@@ -121,6 +139,9 @@ impl Wait {
     }
     pub(super) fn recording(&self) -> bool {
         self.track.is_some()
+    }
+    pub(super) fn hold_for_test(&mut self, until: u64) {
+        self.held.as_mut().unwrap().until = until;
     }
 }
 

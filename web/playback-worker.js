@@ -3,18 +3,21 @@
 import init, { Emulator } from "./pkg/saturn_rust.js";
 import { VideoRenderClient } from "./video-render-client.js";
 import { SoundClient, SOUND_TRANSPORT_METHODS } from "./sound-client.js";
-import { ConsoleSaves } from "./console-saves.js";
+import { ConsoleSaves, StateStore } from "./console-saves.js";
 
 const REFERENCE_HZ = 26874100;
 const MAX_PACING_LAG_FIELDS = 16;
 const RESET_PACING_GAP_FIELDS = 16;
+// Half the Worklet ring leaves room for the stretcher's two-grain
+// lookahead and for PCM already collected during startup.
+const PCM_PACKET_FRAMES = 4096;
 let machine, video, sound, epoch = 0, sequence = 0, playing = false, input = {};
 let lastSize = [320, 224], peakPendingFrames = 0;
 let run = Promise.resolve(), failed = false;
 let resolvePresentation;
 const presentation = new Promise(resolve => { resolvePresentation = resolve; });
 let directPresentation = false;
-let methods, saves;
+let methods, saves, states;
 const mediaChange = method => method?.startsWith("reset_") || method?.startsWith("mount_")
   || method === "clear_media" || method === "set_cartridge";
 const liveDiscChange = method => method === "set_cd_cover_open" || method === "insert_open_disc"
@@ -59,12 +62,13 @@ const ready = init().then(async () => {
   if (persistSaves) {
     saves = new ConsoleSaves(machine, status => self.postMessage({ type: "save-status", status }));
     await saves.restore();
+    states = new StateStore(saves);
     setInterval(() => saves.poll(), 1000);
   }
   // Playback uses relaxed CPU/device interleaving for real-time speed.
   machine.set_fast_mode(true);
   methods = new Set(Object.getOwnPropertyNames(Emulator.prototype).filter(name =>
-    !name.startsWith("_") && !SOUND_TRANSPORT_METHODS.has(name) && !["constructor", "free", "enable_video_transport", "enable_video_journal", "stop_execution"].includes(name)
+    !name.startsWith("_") && !SOUND_TRANSPORT_METHODS.has(name) && !["constructor", "free", "save_state", "prepare_state", "video_boundary", "state_identity", "enable_video_transport", "enable_video_journal", "stop_execution"].includes(name)
     && typeof machine[name] === "function"));
   if (saves) {
     methods.add("export_battery_recovery");
@@ -92,6 +96,20 @@ function applyInput() {
 }
 async function drain() {
   await Promise.all([...pending.values()].map(item => item.done));
+}
+// Settlement can replay more than one ring of delayed Sound output. Send
+// it before advancing Sound again, or fresh samples can evict the oldest
+// ones. stop() has drained all fields, so only one packet needs credit.
+async function drainSettledAudio() {
+  while (playing) {
+    const pcm = machine.audio_samples(PCM_PACKET_FRAMES);
+    if (!pcm.length) break;
+    const { port1, port2 } = new MessageChannel();
+    const accepted = new Promise(resolve => { port1.onmessage = resolve; });
+    self.postMessage({ type: "audio-backlog", epoch, pcm, port: port2 }, [pcm.buffer, port2]);
+    await accepted;
+    port1.close();
+  }
 }
 // Start replay while the board finishes an expensive field. The previous
 // receipt estimates the cost of replay. Allow one millisecond for the next
@@ -134,7 +152,7 @@ async function produce(automatic = false, deadline = Infinity) {
   const fields = Number(machine.frames());
   if (fields !== beforeField + 1) throw new Error("Producer did not complete exactly one field");
   const clocks = Number(machine.peripheral_clocks());
-  const pcm = machine.audio_samples(8192);
+  const pcm = machine.audio_samples(PCM_PACKET_FRAMES);
   const id = sequence++, fieldEpoch = epoch;
   let acknowledge;
   const presented = new Promise(resolve => { acknowledge = resolve; });
@@ -223,7 +241,13 @@ async function invoke(data) {
         // Installation precedes the cold boot and transport reset, either of which can fail.
         result.value = { slot: machine.cartridge(), cartridgeError, transportError: null };
         result.reportsTransportError = true;
-      } else result.value = machine[method](...args);
+      } else {
+        result.value = machine[method](...args);
+        // Pay the one full-content hash while loading the disc. The immutable
+        // medium caches it across resets and all later running checkpoints.
+        if (states && (method.startsWith("mount_") || method.startsWith("insert_open_") ||
+            method === "reset_cue" || method === "reset_disc")) machine.state_identity();
+      }
     } catch (error) {
       const message = String(error?.message ?? error);
       if (result.reportsTransportError) result.value.transportError = message;
@@ -274,7 +298,7 @@ async function stop() {
   playing = false;
   await run;
   // Paused operations observe canonical Sound on this Machine.
-  sound?.settle();
+  await sound?.settleAtBoundary();
   try { await drain(); }
   catch (error) {
     if (error !== video.error) throw error;
@@ -298,10 +322,139 @@ async function reset(data) {
   lastSize = [320, 224];
   return snapshot();
 }
+const MAX_STATE = 32 * 1024 * 1024 + 44;
+const magic = new TextEncoder().encode("SRPLAY01");
+const identity = () => Array.from(machine.state_identity(), b => b.toString(16).padStart(2, "0")).join("");
+
+async function packState(board, renderer) {
+  const length = new DataView(new ArrayBuffer(4));
+  length.setUint32(0, board.length);
+  const body = new Blob([magic, length, board, renderer]);
+  const hash = await crypto.subtle.digest("SHA-256", await body.arrayBuffer());
+  return new Blob([body, hash], { type: "application/octet-stream" });
+}
+
+async function unpackState(blob) {
+  if (!(blob instanceof Blob) || blob.size < 132 || blob.size > MAX_STATE) throw new Error("Missing or invalid Saturn state");
+  const bytes = new Uint8Array(await blob.arrayBuffer());
+  const end = new DataView(bytes.buffer).getUint32(8) + 12;
+  if (!magic.every((byte, i) => bytes[i] === byte) || end < 56 || end > bytes.length - 76 ||
+      end - 12 > 16 * 1024 * 1024 || bytes.length - end - 32 > 16 * 1024 * 1024) {
+    throw new Error("Unsupported Saturn state format");
+  }
+  const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes.subarray(0, -32)));
+  if (!hash.every((byte, i) => bytes[bytes.length - 32 + i] === byte)) throw new Error("Damaged Saturn state");
+  return [bytes.subarray(12, end), bytes.slice(end, -32)];
+}
+
+function thumbnail({ pixels, width, height }) {
+  const preview = new Uint8ClampedArray(160 * 120 * 4);
+  for (let y = 0; y < 120; y++) {
+    for (let x = 0; x < 160; x++) {
+      const i = (Math.floor(y * height / 120) * width + Math.floor(x * width / 160)) * 4;
+      preview.set(pixels.subarray(i, i + 4), (y * 160 + x) * 4);
+    }
+  }
+  return preview;
+}
+
+async function savePoint({ action, session, target: id }) {
+  const started = performance.now();
+  await stop();
+  const automatic = action === "checkpoint";
+  await Promise.all([saves.flush(), sound.waitForSettlement()]);
+  if (saves.error) throw saves.error;
+  video.activate();
+  machine.flush_video_output();
+  const rendering = video.state("capture", { boundary: machine.video_boundary(), preview: !automatic });
+  let picture, board;
+  try { board = machine.save_state(); }
+  finally { picture = await rendering; }
+  const captureMs = performance.now() - started;
+  // All bytes are now owned. Playback can overlap hashing and strict storage.
+  if (playWanted) await start(playOptions);
+  const blob = await packState(board, picture.bytes);
+  if (automatic) await states.writeSession({ ...session, blob });
+  else id = await states.update(identity(), id, { blob, preview: thumbnail(picture) });
+  return { id, size: blob.size, captureMs };
+}
+
+async function restorePoint({ action, target: id, file }) {
+  const automatic = action === "resume";
+  const session = automatic ? await states.read("session") : null;
+  const blob = automatic ? session?.blob : file ?? await states.read("manual/" + id);
+  const [board, bytes] = await unpackState(blob);
+  const next = machine.prepare_state(board);
+  let unused = next;
+  try {
+    const picture = await video.state("prepare", { boundary: next.video_boundary(), bytes });
+    if (action === "import") {
+      return { id: await states.update(identity(), "", { blob, preview: thumbnail(picture) }) };
+    }
+    saves.restoringState = true;
+    while (saves.saving) await saves.saving;
+    if (saves.error) throw saves.error;
+    if (automatic) await states.validateResume(session, next);
+    // Drain both Sound streams before switching the Machine they write to.
+    await sound.reset();
+    await video.state("swap");
+    try {
+      if (!automatic) await states.writeSession({}, next);
+    } catch (error) {
+      await video.state("swap");
+      throw error;
+    }
+    // Commit. The renderer swap and any durable writes have succeeded.
+    // From here the page must receive the new epoch and picture.
+    unused = machine;
+    machine = next;
+    sound.remoteOn = false;
+    sound.machine = machine;
+    states.installed(machine);
+    input = {};
+    epoch++;
+    lastSize = [picture.width, picture.height];
+    return { ...picture, epoch, view: view(), coverOpen: machine.state_cover_open() };
+  } finally {
+    saves.restoringState = false;
+    // Cleanup cannot veto a commit or mask an earlier transaction error.
+    try { unused.free(); } catch (error) { console.warn("Machine cleanup failed", error); }
+    try { video.discard(); } catch (error) { console.warn("Renderer cleanup failed", error); }
+  }
+}
+
+async function stateCommand(data) {
+  if (!states) throw new Error("Local saves disabled");
+  try {
+    switch (data.action) {
+      case "session": {
+        const session = await states.session();
+        if (!session?.blob) return null;
+        const { blob, ...metadata } = session;
+        return metadata;
+      }
+      case "forget": return await states.writeSession({});
+      case "list": return await states.list(data.manageOnly ? null : identity());
+      case "delete": return await states.update(null, data.target, null);
+      case "export": return await states.read("manual/" + data.target);
+      case "recovery": return await states.read("recovery");
+      case "checkpoint": case "save":
+        return await savePoint(data);
+      case "resume": case "load": case "import":
+        await stop();
+        return await restorePoint(data);
+      default: throw new Error("Unknown save state command");
+    }
+  } finally {
+    if (playWanted && !playing) await start(playOptions);
+  }
+}
+
 async function start({ paced = true } = {}) {
   await stop();
   playing = playWanted;
   run = (async () => {
+    await drainSettledAudio();
     let due = performance.now();
     let previousCompletion = due, previousPeriod = 0;
     while (playing) {
@@ -326,6 +479,7 @@ async function start({ paced = true } = {}) {
 }
 async function dispatch(data) {
   switch (data.command) {
+    case "state": return stateCommand(data);
     case "reset": return reset(data);
     case "play": return start(data);
     case "pause": await stop(); await saves?.flush({ checkpoint: true }); return snapshot();
@@ -385,6 +539,8 @@ self.onmessage = ({ data }) => {
     reportedVideoError = false;
     playWanted = true;
     playOptions = { paced: data.paced !== false };
+  } else if (data.command === "state") {
+    if (["resume", "load"].includes(data.action)) playWanted = false;
   } else {
     playing = false;
     if (data.command !== "invoke" || data.operations?.some(op => mediaChange(op.method) || saveReplacement(op.method))) playWanted = false;

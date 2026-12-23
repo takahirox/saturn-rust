@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { waitForGuest } from "./browser-transport.mjs";
+import { denySessionDiscard } from "./save-states.mjs";
 
 export async function cdCover(browser, url) {
   const context = await browser.newContext();
@@ -36,10 +37,11 @@ export async function cdCover(browser, url) {
       document.getElementById(id).textContent === value, { id, value });
     const consoleState = () => page.evaluate(async () => {
       const { emulator: m } = await import("./app.js");
-      const [frames, clocks, pc, backup, rtc] = await Promise.all([
+      const [frames, clocks, pc, backup, rtc, coverOpen] = await Promise.all([
         m.frames(), m.peripheral_clocks(), m.special_registers(), m.export_backup_ram(), m.export_smpc_battery(),
+        m.state_cover_open(),
       ]);
-      return { frames: Number(frames), clocks: Number(clocks), pc: pc[0], backup: [...backup], rtc: [...rtc] };
+      return { frames: Number(frames), clocks: Number(clocks), pc: pc[0], backup: [...backup], rtc: [...rtc], coverOpen };
     });
     const select = async files => {
       await slot("disc-choose").click();
@@ -103,7 +105,8 @@ export async function cdCover(browser, url) {
     await slot("disc-cover").click();
     await waitText("disc-state", "Cover closed · Empty");
     assert.equal(await slot("play").textContent(), "Resume");
-    assert.deepEqual(await consoleState(), paused, "paused exchange preserves PC, clocks, saves and RTC");
+    assert.deepEqual(await consoleState(), { ...paused, coverOpen: false },
+      "paused exchange closes the cover and preserves PC, clocks, saves and RTC");
 
     await slot("play").click();
     await untilWord(3, 2);
@@ -127,6 +130,30 @@ export async function cdCover(browser, url) {
     assert.deepEqual(after.backup, before.backup);
     assert.deepEqual(after.rtc.slice(7, 12), before.rtc.slice(7, 12));
     assert.equal(requests.length, discoveryRequests, "disc exchange performs no requests");
+
+    // Deny both ways of invalidating a paused checkpoint. The drive must
+    // remain closed until a retry can retire that exact generation.
+    await slot("play").click();
+    await waitText("state-status", "Session saved locally.");
+    const session = () => page.evaluate(async () => (await import("./app.js")).emulator.saveState("session"));
+    const closed = await session();
+    const stopped = await consoleState();
+    assert.equal(stopped.coverOpen, false);
+    await denySessionDiscard(page);
+    await slot("disc-cover").click();
+    assert.match(await slot("disc-error").textContent(), /unchanged.*Retry/);
+    assert.match(await slot("state-status").textContent(), /Disc change cancelled.*Tombstone denied/);
+    assert.equal(await slot("disc-state").textContent(), "Cover closed · Disc inserted");
+    assert.deepEqual(await session(), closed);
+    assert.deepEqual(await consoleState(), stopped);
+    await slot("disc-cover").click();
+    await waitText("state-status", "Session saved locally.");
+    assert.notEqual((await session()).generation, closed.generation);
+    await page.reload();
+    await waitText("state-status", "Session restored.");
+    await waitText("disc-state", "Cover open · Disc inserted");
+    await waitText("play", "Resume");
+    assert.equal((await consoleState()).coverOpen, true);
     console.log("Live CD cover passed in Chromium: BIOS-only play, OPEN/DCHG, saved ISO insertion, invalid/cancelled selection, BUSY/TOC, paused removal, CUE drop and distinct sector reads.");
   } finally {
     await context.close();

@@ -17,8 +17,16 @@ const {values} = parseArgs({options:{
   "min-colors":{type:"string",default:"1"},label:{type:"string",default:"player"},
   unpaced:{type:"boolean",default:false},throttle:{type:"string",default:"1"},gpu:{type:"boolean",default:false},"expect-sound-worker":{type:"boolean",default:false},
   // "timed" keeps the SH-2 cache and bus models the player drops by default.
-  cpu:{type:"string"},
+  cpu:{type:"string"}, states:{type:"boolean",default:false}, "scsp-checkpoints":{type:"boolean"},
 }});
+const scspCheckpoints = values["scsp-checkpoints"];
+if (scspCheckpoints) {
+  assert(!values.bios && !values.disc, "The checkpoint regression uses the original scsp-clock guest");
+  values.states = true;
+  // Include startup, two periodic saves a full interval apart and Pause.
+  values.seconds = "31";
+  values.runs = "2";
+}
 const web = resolve(values.web), pkg = resolve(values.pkg ?? web + "/pkg"), label = values.label;
 const warmup = Number(values.warmup), seconds = Number(values.seconds), runs = Number(values.runs), minColors = Number(values["min-colors"]);
 const throttle = Number(values.throttle);
@@ -34,12 +42,13 @@ assert(!values.track?.length || values.disc?.toLowerCase().endsWith(".cue"), "tr
 let bios = values.bios ? resolve(values.bios) : null;
 if (!bios && !values.disc) {
   const buffer = Buffer.alloc(524288);
-  for (const line of (await readFile("examples/runtime-loop.hex", "utf8")).split(/\r?\n/)) {
+  const fixture = scspCheckpoints ? "tests/fixtures/scsp-clock.hex" : "examples/runtime-loop.hex";
+  for (const line of (await readFile(fixture, "utf8")).split(/\r?\n/)) {
     if (!line.trim() || line.startsWith("#")) continue;
     const [at,...words] = line.trim().split(/\s+/).map(value=>parseInt(value,16));
     words.forEach((word,i)=>buffer.writeUInt16BE(word,at+i*2));
   }
-  bios = {name:"original-runtime-loop.bin",mimeType:"application/octet-stream",buffer};
+  bios = {name:scspCheckpoints ? "scsp-clock.bin" : "original-runtime-loop.bin",mimeType:"application/octet-stream",buffer};
 }
 const events = values.buttons ? (await readFile(values.buttons,"utf8")).split(/\r?\n/).filter(line=>line.trim()&&!line.startsWith("#")).map(line=>{
   const [field,mask,extra] = line.trim().split(/\s+/), event = [Number(field),parseInt(mask,16)];
@@ -67,9 +76,10 @@ for (const file of ["saturn_rust.js", "saturn_rust_bg.wasm", "saturn_rust_compat
   // window shows which thread limits playback.
   const prelude = `{
     const factor = ${throttle - 1}; let depth = 0, debt = 0, busy = 0;
+    let memory;
     const channel = new BroadcastChannel("benchmark-busy");
-    setInterval(() => channel.postMessage({ worker: location.pathname, busy, at: performance.timeOrigin + performance.now() }), 200);
-    const wrap = exports => Object.fromEntries(Object.entries(exports).map(([name, value]) =>
+    setInterval(() => channel.postMessage({ worker: location.pathname, busy, wasmBytes:memory?.buffer.byteLength, at: performance.timeOrigin + performance.now() }), 200);
+    const wrap = exports => { memory = exports.memory; return Object.fromEntries(Object.entries(exports).map(([name, value]) =>
       [name, typeof value !== "function" ? value : function (...args) {
         if (depth++) try { return value.apply(this, args); } finally { depth--; }
         const started = performance.now();
@@ -78,7 +88,7 @@ for (const file of ["saturn_rust.js", "saturn_rust_bg.wasm", "saturn_rust_compat
           if (debt >= 1) { const spin = performance.now(), until = spin + debt; while (performance.now() < until); debt -= performance.now() - spin; }
           busy += performance.now() - started;
         }
-      }]));
+      }])); };
     const result = value => value instanceof WebAssembly.Instance ? { exports: wrap(value.exports) }
       : { ...value, instance: { exports: wrap(value.instance.exports) } };
     const streaming = WebAssembly.instantiateStreaming, instantiate = WebAssembly.instantiate;
@@ -206,6 +216,29 @@ try {
     state.timer = setInterval(() => state.ticks++, 1);
   }, events);
   if (values["display-filter"]) await page.getByLabel("Display filter", { exact: true }).selectOption(values["display-filter"]);
+  const producer = page.workers().find(worker => worker.url().endsWith("/playback-worker.js"));
+  if (scspCheckpoints) await producer.evaluate(async () => {
+    const { Emulator } = await import(new URL("./pkg/saturn_rust.js", location.href));
+    const save = Emulator.prototype.save_state;
+    self.soundCaptures = [];
+    Emulator.prototype.save_state = function () {
+      const [handoffs, returns, replays] = this.remote_sound_stats();
+      self.soundCaptures.push({ at: performance.now(), fields: Number(this.frames()), handoffs, returns, replays });
+      return save.call(this);
+    };
+  });
+  if (values.states) await page.evaluate(() => {
+    const s = playbackMeasurement, emulator = s.app.emulator;
+    const command = emulator.saveState.bind(emulator);
+    s.checkpoints = [];
+    emulator.saveState = async (action, options) => {
+      const start = performance.now(), firstGap = s.gaps.length;
+      const result = await command(action, options);
+      if (action === "checkpoint") s.checkpoints.push({ ...result, totalMs: performance.now() - start,
+        playing: options.session.playing, firstGap, lastGap: s.gaps.length });
+      return result;
+    };
+  });
   if (await page.locator("#audio-enable").isVisible()) await page.locator("#audio-enable").click();
   await playback.click();
   await page.waitForFunction(() => playbackMeasurement.app.audio.context?.state === "running");
@@ -272,6 +305,29 @@ try {
         dpr: devicePixelRatio, peakPendingFrames: producer?.peakPendingFrames },
       soundTransport:producer?.soundTransport ?? null};
   });
+  if (values.states) final.states = await page.evaluate(async () => {
+    const s = playbackMeasurement;
+    const start = performance.now();
+    await s.app.emulator.saveState("resume");
+    const restoreMs = performance.now() - start;
+    // Linear memories only grow. Wait for the next benchmark report.
+    await new Promise(resolve => setTimeout(resolve, 300));
+    const checkpoints = s.checkpoints.map(({ firstGap, lastGap, ...receipt }) => ({
+      ...receipt, maxGapMs: Math.max(0, ...s.gaps.slice(firstGap, lastGap + 1)),
+    }));
+    return { checkpoints, restoreMs,
+      wasmBytes:Object.fromEntries(Object.entries(s.busy).map(([name, data]) => [name, data.wasmBytes])) };
+  });
+  if (scspCheckpoints) {
+    const captures = final.states.soundCaptures = await producer.evaluate(() => self.soundCaptures);
+    const running = final.states.checkpoints.filter(c => c.playing);
+    assert(running.length >= 3 && captures.length === final.states.checkpoints.length);
+    const [before, after] = captures.slice(running.length - 2, running.length);
+    assert(after.at - before.at >= 29000 && after.fields > before.fields, "Full periodic interval required");
+    assert(after.returns > before.returns && after.replays === before.replays,
+      "Periodic capture must return live Sound without replaying the interval");
+    assert(windows.every(w => w.audioAfter.rendered > w.audioBefore.rendered));
+  }
   if (values.capture) await page.locator("#screen").screenshot({path:resolve(values.capture)});
   assert.equal(errors.length, 0, JSON.stringify(errors)); assert.equal(requests.length, 0);
   assert.equal(final.inputEvents.length, events.filter(event=>event[0]<=final.fields).length);

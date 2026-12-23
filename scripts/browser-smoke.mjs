@@ -91,7 +91,16 @@ let server;
 let browser;
 try {
   await symlink(resolve("web"), join(mount, "saturn-rust"), "dir");
-  server = spawn("python3", ["-u", "-m", "http.server", "0", "--bind", "127.0.0.1", "--directory", mount], { stdio: ["ignore", "pipe", "pipe"] });
+  // Chromium can open six parallel connections for the module graph. Python's
+  // default listen backlog of five can reset a request before the UI initializes.
+  server = spawn("python3", ["-u", "-c", `
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+class BrowserServer(ThreadingHTTPServer):
+    request_queue_size = 64
+with BrowserServer(("127.0.0.1", 0), SimpleHTTPRequestHandler) as server:
+    print("port", server.server_port)
+    server.serve_forever()
+`], { cwd: mount, stdio: ["ignore", "pipe", "pipe"] });
   // Worker module requests also produce server logs; never let its pipe fill.
   server.stderr.resume();
   const address = await new Promise((resolve, reject) => {
@@ -278,14 +287,15 @@ try {
       assert(Math.abs(layout.width / layout.height - 4 / 3) < 0.005);
       assert.deepEqual(layout.native, [320, 224]);
       assert.equal(layout.pixels, "pixelated");
-      const controls = isPlay ? ["view-debug", "play", "more", "fullscreen"] : ["view-play", "step", "run", "reset", "frame", "count"];
+      const controls = isPlay ? ["view-debug", "play", "more", "mute", "volume", "fullscreen"] : ["view-play", "step", "run", "reset", "frame", "count"];
       if (isPlay) {
-        if (width >= 1100) controls.push("restart");
+        if (width >= 1100) controls.push("restart", "states");
         else {
           await page.locator("#more").click();
-          for (const id of ["restart", "volume", "display-filter", "direction", "toggle-pads"]) {
+          for (const id of ["restart", "display-filter", "direction", "toggle-pads"]) {
             assert(await page.locator(`#player-options #${id}`).isVisible(), `Missing ${id} in More at ${width}`);
           }
+          assert(await page.locator("#player-options #states").isVisible(), `Missing Save state in More at ${width}`);
           await page.keyboard.press("Escape");
         }
       }

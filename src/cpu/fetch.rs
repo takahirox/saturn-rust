@@ -2,7 +2,7 @@
 //! independently of the instruction whose EX occupies that slot.
 use crate::bus::{BusError, Memory};
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Word {
     pc: u32,
     value: Value,
@@ -10,7 +10,7 @@ struct Word {
 
 // Keep exceptional device diagnostics out of the frequently cloned IF/ID
 // state. A speculative non-fetch needs no allocation or fabricated fault.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Value {
     Ready(u16),
     Pending,
@@ -26,7 +26,7 @@ impl Value {
     }
 }
 
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Fetch {
     decoded: Option<Word>,
     fetched: Option<Word>,

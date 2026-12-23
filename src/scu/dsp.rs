@@ -16,9 +16,11 @@ const CARRY: u32 = 1 << 20;
 const OVERFLOW: u32 = 1 << 19;
 const END: u32 = 1 << 18;
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub(super) struct Dsp {
+    #[serde(with = "serde_big_array::BigArray")]
     program: [u32; 256],
+    #[serde(with = "crate::state::matrix")]
     data: [[u32; 64]; 4],
     ct: [u8; 4],
     pc: u8,
@@ -41,7 +43,7 @@ pub(super) struct Dsp {
     repeat: Option<u8>,
     dma: Option<Dma>,
 }
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Dma {
     bank: u8,
     write: bool,
@@ -95,6 +97,24 @@ fn sx48(value: u32) -> u64 {
     value as i32 as i64 as u64 & MASK48
 }
 impl Dsp {
+    pub(super) fn state_valid(&self) -> bool {
+        self.ct.iter().all(|&cursor| cursor < 64)
+            && self.dma.as_ref().is_none_or(|dma| {
+                ((dma.bank < 4 && dma.cursor < 64) || (dma.bank == 4 && !dma.write))
+                    && (1..=256).contains(&dma.remaining)
+                    && (dma.add == 0 || (dma.add.is_power_of_two() && dma.add <= 64))
+                    && (dma.write || dma.latch.is_none())
+                    && dma.halfword.is_none_or(|half| {
+                        super::dma::b_bus(dma.address)
+                            && if dma.write {
+                                dma.latch == Some(half)
+                            } else {
+                                dma.add == 2 && half & 0xffff == 0
+                            }
+                    })
+            })
+    }
+
     pub(super) fn instruction_pending(&self) -> bool {
         (self.executing && !self.paused) || self.single_step
     }

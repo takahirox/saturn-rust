@@ -8,10 +8,14 @@ use super::{BusError, RamConfig, Scsp};
 #[derive(Clone)]
 #[cfg_attr(test, derive(PartialEq, Eq))]
 #[cfg_attr(any(test, feature = "kernel-experiment"), derive(Debug))]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Dsp {
+    #[serde(with = "serde_big_array::BigArray")]
     coefficients: [u16; 64],
     addresses: [u16; 32],
+    #[serde(with = "serde_big_array::BigArray")]
     program: [[u16; 4]; 128],
+    #[serde(with = "serde_big_array::BigArray")]
     temp: [i32; 128],
     mems: [i32; 32],
     pub mix: [i32; 16],
@@ -89,6 +93,23 @@ fn pack(value: i32) -> u16 {
         | ((mantissa >> 11) as u16 & 0x7FF)
 }
 impl Dsp {
+    pub(super) fn state_valid(&self) -> bool {
+        // MPRO counts individual words, while the scheduler skips whole steps.
+        let words = self.program.iter().flatten().filter(|&&w| w != 0).count();
+        (self.programmed || words == 0)
+            && usize::from(self.nonzero_program) == words
+            && self
+                .program
+                .iter()
+                .enumerate()
+                .all(|(step, instruction)| self.zero_step(step) == (*instruction == [0; 4]))
+            && usize::from(self.nonzero_temp) == self.temp.iter().filter(|&&v| v != 0).count()
+            && self
+                .validated_program
+                .get()
+                .is_none_or(|cached| cached == self.check_program())
+    }
+
     #[cfg(any(test, feature = "kernel-experiment"))]
     pub(super) fn normalize_domain_memo(&mut self) {
         self.validated_program.set(None);
@@ -236,13 +257,15 @@ impl Dsp {
         if let Some(valid) = self.validated_program.get() {
             return valid;
         }
-        let valid = self
-            .program
-            .iter()
-            .enumerate()
-            .all(|(step, &[_, b, c, _])| (b >> 6) & 63 <= 49 && (c & 0x6000 == 0 || step & 1 != 0));
+        let valid = self.check_program();
         self.validated_program.set(Some(valid));
         valid
+    }
+    fn check_program(&self) -> bool {
+        self.program
+            .iter()
+            .enumerate()
+            .all(|(step, &[_, b, c, _])| (b >> 6) & 63 <= 49 && (c & 0x6000 == 0 || step & 1 != 0))
     }
     pub fn memory_access(&self, step: usize) -> bool {
         self.programmed && step & 1 != 0 && self.program[step][2] & 0x6000 != 0

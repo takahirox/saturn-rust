@@ -103,18 +103,7 @@ fn three_d_pad_reports_and_both_direct_analog_handshakes_run_as_guest_instructio
             0xF1, 2, 0xEE, 0xF7, 0xF1, 0x16, 0x77, 0x7F, 17, 239, 146, 85
         ]
     );
-    let mut bios = vec![0; BIOS_SIZE];
-    for line in include_str!("fixtures/controller.hex").lines() {
-        if line.starts_with('#') || line.is_empty() {
-            continue;
-        }
-        let mut parts = line.split_whitespace();
-        let at = usize::from_str_radix(parts.next().unwrap(), 16).unwrap();
-        for (i, w) in parts.enumerate() {
-            bios[at + i * 2..at + i * 2 + 2]
-                .copy_from_slice(&u16::from_str_radix(w, 16).unwrap().to_be_bytes());
-        }
-    }
+    let bios = fixture_rom(include_str!("fixtures/controller.hex"));
     for _ in 0..2 {
         m.reset(Boot::ExternalBios(&bios)).unwrap();
         m.set_buttons(1 | 16 | 4096);
@@ -143,6 +132,36 @@ fn three_d_pad_reports_and_both_direct_analog_handshakes_run_as_guest_instructio
         );
         assert_eq!(m.cpu_state().r[15], 0x06100000);
     }
+}
+
+#[test]
+fn restored_direct_packet_finishes_before_the_host_reconnects() {
+    let bios = fixture_rom(include_str!("fixtures/controller.hex"));
+    let mut live = Machine::new();
+    live.reset(Boot::ExternalBios(&bios)).unwrap();
+    live.set_3d_pad(0, Some([17, 239, 146, 85]));
+    live.set_buttons(1);
+    live.set_analog(1, Some([10, 20, 30]));
+    live.set_port2_buttons(8);
+    // The guest has sampled the 3D pad but has yet to poll the joystick.
+    for _ in 0..1000 {
+        live.run_steps(1).unwrap();
+        if live.bus().read8(0x0600B001).unwrap() == 0x36 {
+            break;
+        }
+    }
+    assert_eq!(live.bus().read8(0x0600B001).unwrap(), 0x36);
+    assert_eq!(live.bus().read8(0x0600B00F).unwrap(), 0);
+    let mut restored = live.prepare_state(&live.save_state().unwrap()).unwrap();
+    live.set_buttons(0);
+    live.set_port2_buttons(0);
+    live.set_3d_pad(0, Some([128, 128, 0, 0]));
+    live.set_analog(1, Some([128, 128, 0]));
+    for machine in [&mut live, &mut restored] {
+        machine.run_steps(10000).unwrap();
+        assert_eq!(machine.bus().read32(0x0600B040).unwrap(), 0x600D);
+    }
+    assert!(restored.save_state().unwrap() == live.save_state().unwrap());
 }
 
 #[test]

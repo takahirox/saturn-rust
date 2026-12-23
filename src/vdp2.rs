@@ -22,18 +22,24 @@ mod sprite;
 mod tables;
 
 pub const CRAM: u32 = 0x05F0_0000;
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Vdp2 {
     #[cfg(test)]
     disable_linear_tiles: bool,
     /// Register halfwords at byte offset `2 * index`.
+    #[serde(with = "serde_big_array::BigArray")]
     registers: [u16; 0x90],
     validated_pal: Cell<Option<bool>>,
+    #[serde(skip)]
     access_cache: RefCell<access::AccessCache>,
     /// Line rendering: each normal screen's last resolved eight-dot group.
+    #[serde(skip)]
     cell_memo: [Cell<Option<CellMemo>>; 4],
     #[cfg(test)]
     disable_cell_memo: bool,
+    #[serde(with = "serde_bytes")]
     pub vram: Vec<u8>,
+    #[serde(with = "serde_bytes")]
     pub cram: Vec<u8>,
     pub vblank: bool,
     pub hblank: bool,
@@ -43,6 +49,7 @@ pub struct Vdp2 {
     status_odd: bool,
     latched_counters: Cell<(u16, u16)>,
     external_latched: Cell<bool>,
+    #[serde(with = "serde_bytes")]
     pub(crate) scanning: Vec<u8>,
     completed: Option<Result<Vec<u8>, String>>,
     scan_error: Option<String>,
@@ -177,6 +184,35 @@ fn rgb555(color: u16) -> [u8; 3] {
     })
 }
 impl Vdp2 {
+    pub(crate) fn matches_raster(&self, raster: &crate::timing::Raster, lines: bool) -> bool {
+        self.pal == raster.pal && self.word(0) == raster.mode && self.clocked != lines
+    }
+
+    #[cfg(any(test, all(feature = "video-worker", target_arch = "wasm32")))]
+    pub(crate) fn video_boundary(&self, raster: &crate::timing::Raster, lines: bool) -> Vec<u8> {
+        // Only the renderer consumes RPRCTL requests on raster reads. Mask
+        // them for comparison while preserving each owner's actual state.
+        let mut shared = self.registers;
+        shared[rotation::RPRCTL / 2] &= !rotation::RPRCTL_REQUESTS;
+        bincode::serialize(&(raster, lines, &shared[..])).unwrap()
+    }
+
+    pub(crate) fn state_valid(&self) -> bool {
+        let valid = |(w, h): (usize, usize), bytes: &[u8]| {
+            matches!(w, 320 | 352 | 640 | 704)
+                && matches!(h, 224 | 240 | 256 | 448 | 480 | 512)
+                && bytes.len() == w * h * 4
+        };
+        // Only the initial, unallocated scan buffer may be empty.
+        let initial =
+            self.completed.is_none() && self.scan_size == (0, 0) && self.scanning.is_empty();
+        self.vram.len() == 0x80000
+            && self.cram.len() == 0x1000
+            && self.scan_x <= self.scan_size.0
+            && (initial || valid(self.scan_size, &self.scanning))
+            && !matches!(&self.completed, Some(Ok(bytes)) if !valid(self.completed_size, bytes))
+    }
+
     #[cfg(any(test, feature = "video-worker"))]
     pub(crate) fn renderer_setup_commands(&self) -> Vec<crate::bus::video_queue::Command> {
         use crate::bus::video_queue::Command;

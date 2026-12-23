@@ -9,13 +9,16 @@ const HBLANK_CLOCK: u32 = 320 * 4;
 /// SMPC ST-169 §§1.1/2.3.9–10: the PLL clocks the SH-2s and video,
 /// independently of the fixed sound/CD/RTC domains. Public machine time stays
 /// in 26.8741 MHz reference ticks, avoiding rounding drift when switching PLLs.
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct SystemClock {
     fast: bool,
     pal: bool,
     phase: u64,
 }
 impl SystemClock {
+    pub(crate) fn matches(&self, raster: &Raster) -> bool {
+        self.phase < Self::REFERENCE && self.fast == raster.fast && self.pal == raster.pal
+    }
     pub fn is_reference(&self) -> bool {
         self.frequency() == Self::REFERENCE
     }
@@ -84,16 +87,20 @@ pub enum RasterEvent {
     VBlankIn,
     VBlankOut,
 }
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub struct Raster {
     pub line: u16,
     pub fields: u64,
     phase: u32,
     fast: bool,
     pub(crate) pal: bool,
-    mode: u16,
+    pub(crate) mode: u16,
 }
 impl Raster {
+    pub(crate) fn state_valid(&self) -> bool {
+        self.line < self.field_lines() && self.phase < self.line_clocks()
+    }
+
     #[cfg(any(test, feature = "video-worker"))]
     pub(crate) fn renderer_clock_fast(&self) -> bool {
         self.fast

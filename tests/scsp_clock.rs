@@ -18,6 +18,67 @@ fn expand(text: &str) -> Vec<u8> {
     image
 }
 
+#[cfg(feature = "sound-worker")]
+#[test]
+fn delayed_owner_pcm_survives_a_save_and_late_replies() {
+    use saturn_rust::{FieldProgress, sound::remote::RemoteOwner};
+
+    let bios = rom();
+    let boot = || {
+        let mut m = Machine::new();
+        m.set_fast_mode(true);
+        m.reset(Boot::ExternalBios(&bios)).unwrap();
+        m
+    };
+    let (mut local, mut remote) = (boot(), boot());
+    remote.set_remote_sound(true);
+    let mut owner = RemoteOwner::default();
+    let mut expected = Vec::new();
+    let mut received = Vec::new();
+    for _ in 0..24 {
+        local.advance_frame().unwrap();
+        expected.extend(local.drain_audio(8192));
+        // Let the owner follow every field but withhold its PCM until settlement.
+        loop {
+            match remote.advance_remote_sound_field().unwrap() {
+                FieldProgress::Yield => continue,
+                FieldProgress::Done => break,
+                FieldProgress::Hold => panic!("unexpected Sound read"),
+            }
+        }
+        owner.receive(&remote.take_remote_sound_messages()).unwrap();
+        received.extend(remote.drain_audio(8192));
+    }
+    let interval = owner.interval();
+    let late = owner.take_pcm();
+    assert!(late.len() > 2 * 8192);
+    remote.settle_remote_sound();
+    owner.receive(&remote.take_remote_sound_messages()).unwrap();
+    let state = remote.save_state().unwrap();
+    let mut restored = remote.prepare_state(&state).unwrap();
+    remote.push_remote_sound_pcm(interval, &late);
+    restored.push_remote_sound_pcm(interval, &late);
+    assert_eq!(received, expected[..received.len()]);
+    for chunk in expected[received.len()..].chunks(2 * 8192) {
+        assert_eq!(remote.drain_audio(8192), chunk);
+        assert_eq!(restored.drain_audio(8192), chunk);
+    }
+    assert!(remote.drain_audio(8192).is_empty());
+    assert!(restored.drain_audio(8192).is_empty());
+
+    restored.set_remote_sound(true);
+    let mut restarted = RemoteOwner::default();
+    for _ in 0..3 {
+        remote.advance_field_with_owner(&mut owner).unwrap();
+        restored.advance_field_with_owner(&mut restarted).unwrap();
+        assert_ne!(owner.interval(), interval);
+        remote.push_remote_sound_pcm(interval, &late);
+        let pcm = remote.drain_audio(8192);
+        assert!(!pcm.is_empty());
+        assert_eq!(restored.drain_audio(8192), pcm);
+    }
+}
+
 #[test]
 fn real_sound_cpu_and_dsp_replace_positive_negative_and_zero_effect_stores() {
     // ST-228 p.31, rather than a captured emulator output, defines last-store

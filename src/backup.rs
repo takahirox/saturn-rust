@@ -13,7 +13,9 @@ pub const BACKUP_WINDOW: u32 = 64 * 1024;
 /// the 32 KiB chip; the remaining addresses select the same byte lanes.
 pub const BACKUP_SELECT: u32 = 512 * 1024;
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct BackupRam {
+    #[serde(with = "serde_bytes")]
     bytes: Vec<u8>,
     revision: u32,
 }

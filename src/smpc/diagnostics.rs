@@ -3,7 +3,7 @@ use super::Smpc;
 use crate::bus::BusError;
 use std::fmt;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Rejection {
     WriteOnly,
     ReadOnly,
@@ -16,7 +16,7 @@ pub enum Rejection {
     UnsupportedRegister,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CommandState {
     pub sf: bool,
     pub busy: bool,
@@ -34,13 +34,13 @@ pub struct CommandState {
     pub command_report: u8,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ReadUnit {
     pub address: u32,
     pub width: usize,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct AccessFault {
     /// Issuing operand, before cache refill or BSC decomposition.
     pub address: u32,

@@ -6,6 +6,7 @@ const ID: u32 = 0x04FF_FFFF;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[repr(u8)]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub enum Cartridge {
     #[default]
     None,
@@ -14,9 +15,10 @@ pub enum Cartridge {
     Ram4MiB,
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CartridgeSlot {
     kind: Cartridge,
+    #[serde(with = "serde_bytes")]
     expansion: Vec<u8>,
     // Retain the detached cartridge's bytes. Only the selected cartridge
     // responds on the guest bus. An unused backup cartridge takes no RAM.
@@ -24,6 +26,20 @@ pub(crate) struct CartridgeSlot {
 }
 
 impl CartridgeSlot {
+    pub(crate) fn state_valid(&self) -> bool {
+        self.expansion.len()
+            == match self.kind {
+                Cartridge::Ram1MiB => 1 << 20,
+                Cartridge::Ram4MiB => 4 << 20,
+                _ => 0,
+            }
+            && (self.kind != Cartridge::Backup || self.backup.is_some())
+            && self
+                .backup
+                .as_ref()
+                .is_none_or(|b| b.bytes().len() == POWER_MEMORY_SIZE)
+    }
+
     pub fn kind(&self) -> Cartridge {
         self.kind
     }

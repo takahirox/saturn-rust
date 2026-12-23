@@ -10,7 +10,7 @@ use std::{cell::Cell, num::NonZeroU8};
 pub(super) type NormalSample = (usize, usize, usize, u16, u16);
 type PlannedSample = (NormalSample, (usize, usize));
 pub(super) type LinearName = (usize, [u16; 2]);
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct LinearTile {
     start: usize,
     end: usize,
@@ -21,7 +21,7 @@ struct LinearTile {
 type Words = [Cell<Option<(usize, u16)>>; 2];
 pub(super) type HeldWords = [[Words; 3]; 5];
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct PendingRequest {
     pixel: usize,
     address: usize,
@@ -34,7 +34,7 @@ struct PendingRequest {
 // The port owns its buffers; decoder queries update only individual Copy cells.
 // Buffer resizing/reset still requires exclusive Vdp2 access. No whole-pipeline
 // borrow guard is needed for each word or dot.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct DisplayFetch {
     pub(super) words: HeldWords,
     #[cfg(test)]
@@ -100,7 +100,7 @@ impl DisplayFetch {
 }
 
 #[cfg(test)]
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct DisplayRead {
     pub phase: u32,
     pub slot: usize,
@@ -112,6 +112,7 @@ pub(crate) struct DisplayRead {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(test, derive(Debug))]
+#[derive(serde::Serialize, serde::Deserialize)]
 struct CapturedWords {
     address: usize,
     bytes: NonZeroU8,
@@ -135,6 +136,7 @@ impl CapturedWords {
 // captured address/width/data directly, preserving the original read edges.
 #[derive(Clone, Copy)]
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Acquired {
     group: (usize, usize),
     data: CapturedWords,

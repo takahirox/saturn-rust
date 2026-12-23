@@ -3,7 +3,7 @@
 //! or already-published writes. Other clock domains see data at completion.
 use super::*;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Operation {
     InternalWait(u32),
     FinishClocks(u32),
@@ -47,6 +47,7 @@ impl Operation {
 
 #[derive(Clone, Copy)]
 #[cfg_attr(any(test, feature = "kernel-experiment"), derive(Debug))]
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Completed {
     key: u64,
     result: Result<u32, u32>,
@@ -57,6 +58,7 @@ struct Completed {
 
 #[derive(Default, Clone)]
 #[cfg_attr(any(test, feature = "kernel-experiment"), derive(Debug))]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Transactions {
     // Successful replay is the hot path. Keep large diagnostic errors out of
     // each completed access; their original values remain available by index.
@@ -75,6 +77,7 @@ pub(super) struct Transactions {
 }
 #[derive(Default, Clone)]
 #[cfg_attr(any(test, feature = "kernel-experiment"), derive(Debug))]
+#[derive(serde::Serialize, serde::Deserialize)]
 struct ResetSequence {
     word: usize,
     high: u16,
@@ -105,6 +108,86 @@ impl Transactions {
     pub(crate) fn at_boundary(&self) -> bool {
         self.waiting.is_none() && self.reset.is_none() && self.cpu.is_none()
     }
+    pub(super) fn request_valid(&self, sound: &Sound) -> bool {
+        if !sound
+            .cpu
+            .replay_state_valid(self.reset.as_ref().map(|reset| reset.word))
+        {
+            return false;
+        }
+        let first_request = sound.first_cpu_request.is_some();
+        let ticks = sound.cpu_ticks;
+        let Some(waiting) = self.waiting else {
+            // The cursor is scratch after retirement and is reset on the next step.
+            return self.cpu.is_none()
+                && self.completed.is_empty()
+                && self.errors.is_empty()
+                && self
+                    .reset
+                    .as_ref()
+                    .is_none_or(|reset| sound.enabled && reset.word < 6)
+                && (!first_request || self.reset.as_ref().is_some_and(|reset| reset.word == 0));
+        };
+        let Some(mut cpu) = self.cpu.clone() else {
+            return false;
+        };
+        if !sound.enabled
+            || !cpu.replay_state_valid(None)
+            || first_request
+            || self.reset.is_some()
+            || self.cursor != self.completed.len()
+            || self
+                .start
+                .checked_add(self.stalls)
+                .is_none_or(|start| start > ticks)
+            || ticks > u64::MAX / REFERENCE_HZ
+        {
+            return false;
+        }
+        if waiting == Operation::ResetOutput {
+            let Some(begin) = self
+                .start
+                .checked_add(self.stalls)
+                .and_then(|t| t.checked_add(128))
+            else {
+                return false;
+            };
+            if ticks != begin || sound.reset_output_end != Some(sound.next_cpu) {
+                return false;
+            }
+            let start = sound.cpu_origin + ((ticks - 124) * REFERENCE_HZ).div_ceil(SOUND_CPU_HZ);
+            if sound.reset_output_start != (start > sound.time).then_some(start) {
+                return false;
+            }
+        }
+        let mut errors = 0;
+        for entry in &self.completed {
+            if let Err(index) = entry.result {
+                if index as usize != errors
+                    || self
+                        .errors
+                        .get(errors)
+                        .is_none_or(|e| *e == BusError::Pending)
+                {
+                    return false;
+                }
+                errors += 1;
+            }
+        }
+        if errors != self.errors.len() {
+            return false;
+        }
+
+        // Replay only against the saved results. No RAM grant or MMIO operation
+        // is performed. A waiting finish barrier may already be due at ticks.
+        let mut probe = self.clone();
+        probe.cursor = 0;
+        probe.waiting = None;
+        let mut replay = Replay::<true>(RefCell::new(&mut probe), ticks, Some(waiting));
+        cpu.step(&mut replay);
+        probe.cursor == self.completed.len() && probe.waiting == Some(waiting)
+    }
+
     pub fn ram_request(&self, pc: u32) -> Option<memory::Request> {
         let (address, width, write) = if let Some(reset) = &self.reset {
             let address = if reset.word < 4 {
@@ -140,8 +223,8 @@ impl Transactions {
         }
     }
 }
-struct Replay<'a>(RefCell<&'a mut Transactions>, u64);
-impl Replay<'_> {
+struct Replay<'a, const CHECK: bool>(RefCell<&'a mut Transactions>, u64, Option<Operation>);
+impl<const CHECK: bool> Replay<'_, CHECK> {
     fn access(&self, operation: Operation) -> Result<u32, BusError> {
         let mut journal = self.0.borrow_mut();
         if journal.waiting.is_some() {
@@ -150,16 +233,41 @@ impl Replay<'_> {
             return Err(BusError::Pending);
         }
         if let Some(&entry) = journal.completed.get(journal.cursor) {
-            assert_eq!(
-                entry.key,
-                operation.key(),
-                "68k replay changed its bus sequence"
-            );
-            #[cfg(test)]
-            assert_eq!(
-                entry.operation, operation,
-                "packed identity must retain full operation equality"
-            );
+            if CHECK {
+                let valid = entry.key == operation.key()
+                    && match (operation, entry.result) {
+                        (Operation::Read(_, 1) | Operation::InterruptAcknowledge(_), Ok(v)) => {
+                            v <= 0xff
+                        }
+                        (Operation::Read(_, 2), Ok(v)) => v <= 0xffff,
+                        (Operation::Write(_, _, value), Ok(v)) => value == v,
+                        (
+                            Operation::Read(..)
+                            | Operation::Write(..)
+                            | Operation::InterruptAcknowledge(_),
+                            Err(_),
+                        ) => true,
+                        (_, result) => result == Ok(0),
+                    };
+                #[cfg(test)]
+                let valid = valid && entry.operation == operation;
+                if !valid {
+                    // Stop here with an unconsumed entry, even on exception entry.
+                    journal.waiting = Some(operation);
+                    return Err(BusError::Pending);
+                }
+            } else {
+                assert_eq!(
+                    entry.key,
+                    operation.key(),
+                    "68k replay changed its bus sequence"
+                );
+                #[cfg(test)]
+                assert_eq!(
+                    entry.operation, operation,
+                    "packed identity must retain full operation equality"
+                );
+            }
             journal.cursor += 1;
             return entry.result.map_err(|index| journal.errors[index as usize]);
         }
@@ -167,7 +275,7 @@ impl Replay<'_> {
         Err(BusError::Pending)
     }
 }
-impl Memory for Replay<'_> {
+impl<const CHECK: bool> Memory for Replay<'_, CHECK> {
     fn m68k_finish_clocks(&self, clocks: u32) -> Result<(), BusError> {
         let ready = {
             let journal = self.0.borrow();
@@ -176,6 +284,9 @@ impl Memory for Replay<'_> {
             #[cfg(not(test))]
             let enabled = true;
             enabled
+                && !(CHECK
+                    && journal.cursor == journal.completed.len()
+                    && self.2 == Some(Operation::FinishClocks(clocks)))
                 && journal.waiting.is_none()
                 && self.1 >= journal.start + journal.stalls + u64::from(clocks)
                 && !journal
@@ -306,7 +417,11 @@ impl Sound {
         }
         journal.cursor = 0;
         let mut execution = journal.cpu.as_ref().unwrap().clone();
-        let clocks = execution.step(&mut Replay(RefCell::new(journal), self.cpu_ticks));
+        let clocks = execution.step(&mut Replay::<false>(
+            RefCell::new(journal),
+            self.cpu_ticks,
+            None,
+        ));
         let journal = &mut self.transactions;
         if journal.waiting.is_some() {
             if let Some(state) = execution.retired_state() {
@@ -346,6 +461,33 @@ impl Sound {
             journal.errors.clear();
             journal.cpu = None;
         }
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn restore_rejects_inconsistent_sound_replay() {
+    let setup = |bus: &mut crate::bus::Bus| {
+        let sound = &mut bus.sound;
+        sound.set_enabled(true).unwrap();
+        for _ in 0..500 {
+            sound.advance(1).unwrap();
+            if !sound.transactions.completed.is_empty() && sound.transactions.waiting.is_some() {
+                return;
+            }
+        }
+        panic!("missing in-flight sound instruction");
+    };
+    for corrupt in [
+        (|j: &mut Transactions| j.cpu = None) as fn(&mut Transactions),
+        |j| j.completed[0].result = Err(0),
+        |j| j.completed[0].key ^= 1,
+        |j| j.completed[0].result = Ok(u32::MAX),
+        |j| j.cpu.as_mut().unwrap().state.instructions = u64::MAX,
+        |j| j.cursor = 0,
+        |j| j.reset = Some(ResetSequence::default()),
+    ] {
+        crate::state::assert_rejected_progress(setup, |bus| corrupt(&mut bus.sound.transactions));
     }
 }
 

@@ -14,7 +14,8 @@ automated local/CI checks; live Pages inspection is not a completion gate.
 | src/cpu.rs | Independent SH-2 interpreter, architectural registers, delayed branches and sticky faults |
 | src/bus.rs | Aligned big-endian byte/word/long accesses, RAM, ROM, VRAM and MMIO routing |
 | src/backup.rs, src/cartridge.rs | Packed backup images, dirty revisions, and exclusive decoding for Power Memory and the two expansion RAM cartridges |
-| web/console-saves.js | Worker-owned, origin-scoped battery restore and acknowledged IndexedDB commits |
+| src/state.rs | [Versioned machine and renderer snapshots](save-states.md), configuration checks and detached restore |
+| web/console-saves.js | Worker-owned, origin-scoped battery, manual state and automatic checkpoint transactions |
 | src/disc.rs | Bounded ISO9660 and Saturn IP validation, first-read executable selection |
 | src/hle.rs, src/hle/ | HLE boot tables and original guest-executed vector, callback, mask, semaphore, priority, clock and backup-library services |
 | src/media.rs | Retained CHD/cooked/raw/BIN/CUE data/audio media, track indices/gaps and bounded caller-supplied SRW1 companions |
@@ -578,6 +579,14 @@ by a stale tab. On error the Worker retains recoverable RAM. A raw replacement
 requires a successful commit before installing the bytes. The store is scoped
 to the origin and contains no game or firmware identity. The optional slot
 preference is separate from the saved images.
+
+The [save-state format](save-states.md) pairs the board with the video
+owner at the same field after Sound settlement. The state store shares the
+console database so one transaction can check the revision, retain a
+recovery copy, replace the native devices and retire the previous session.
+The automatic checkpoint has a separate generation and never writes a
+manual slot. On reopen, the player uses the retained library selections
+to stage a boot, then checks the actual media digests before restoration.
 
 ## Disc and BIOS-less HLE boot
 

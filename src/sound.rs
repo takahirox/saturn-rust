@@ -34,6 +34,7 @@ const BUFFER_FRAMES: usize = 8192;
 /// the first chip. Unconnected expansion-chip data pins read high.
 #[derive(Clone, Copy)]
 #[cfg_attr(any(test, feature = "kernel-experiment"), derive(Debug))]
+#[derive(serde::Serialize, serde::Deserialize)]
 struct RamConfig {
     four_mbit: bool,
 }
@@ -101,6 +102,7 @@ fn mix_sample(mix: &mut [i64; 2], sample: i16, send: u16, pan: u16) {
 #[derive(Default, Clone, Copy)]
 #[cfg_attr(test, derive(PartialEq, Eq))]
 #[cfg_attr(any(test, feature = "kernel-experiment"), derive(Debug))]
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Voice {
     generation: u64,
     active: bool,
@@ -117,6 +119,7 @@ struct Voice {
 }
 #[derive(Clone)]
 #[cfg_attr(any(test, feature = "kernel-experiment"), derive(Debug))]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Scsp {
     reset_held: bool,
     dsp: dsp::Dsp,
@@ -616,12 +619,16 @@ impl Scsp {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Sound {
     #[cfg(any(test, feature = "kernel-experiment"))]
+    #[serde(skip)]
     domain_trace: Option<std::rc::Rc<std::cell::RefCell<domain::Trace>>>,
     #[cfg(any(test, feature = "sound-worker"))]
+    #[serde(skip)]
     projection: Option<forecast::Projection>,
     pub cpu: M68k,
+    #[serde(with = "serde_bytes")]
     pub ram: Vec<u8>,
     pub scsp: Scsp,
     pub enabled: bool,
@@ -773,6 +780,74 @@ impl Scsp {
     }
 }
 impl Sound {
+    fn scheduler_valid(&self) -> bool {
+        // Both paths retire every SCSP slot through the capture time. Leave
+        // room for the next advance before multiplying untrusted counters.
+        if self.time > u64::MAX / DSP_HZ - u64::from(u32::MAX)
+            || self.scsp_tick != self.time * DSP_HZ / REFERENCE_HZ
+            || self.ram_busy_until > ((self.scsp_tick + 1) * REFERENCE_HZ).div_ceil(DSP_HZ)
+            || self.scsp.midi_phase >= REFERENCE_HZ * 10
+            || self.cpu_origin > self.time
+            || self.cpu_ticks > u64::MAX / REFERENCE_HZ - u64::from(u32::MAX)
+        {
+            return false;
+        }
+        let cpu_edge = |ticks: u64| self.cpu_origin + (ticks * REFERENCE_HZ).div_ceil(SOUND_CPU_HZ);
+        if self.enabled {
+            if self.cpu_ticks < 20
+                || self.next_cpu != cpu_edge(self.cpu_ticks)
+                || self.next_cpu <= self.time
+                || self.next_cpu - self.time > (256 * REFERENCE_HZ).div_ceil(SOUND_CPU_HZ)
+                || self.first_cpu_request != (self.time < cpu_edge(16)).then(|| cpu_edge(16))
+                || (self.first_cpu_request.is_some() && self.cpu_ticks != 20)
+            {
+                return false;
+            }
+        } else if self.next_cpu != u64::MAX || self.first_cpu_request.is_some() {
+            return false;
+        }
+
+        // RESET can outlive SNDOFF. Even then the external pulse must end
+        // within 124 CPU cycles of assertion and cannot strand the SCSP.
+        match (self.reset_output_start, self.reset_output_end) {
+            (None, None) => !self.scsp.reset_held,
+            (start, Some(end)) => {
+                let pulse = 124 * REFERENCE_HZ;
+                let from = start.unwrap_or(self.time);
+                self.scsp.reset_held == start.is_none()
+                    && start.is_none_or(|at| {
+                        at > self.time
+                            && at - self.time <= (4 * REFERENCE_HZ).div_ceil(SOUND_CPU_HZ)
+                            && end >= at + pulse / SOUND_CPU_HZ
+                    })
+                    && end > from
+                    && end - from <= pulse.div_ceil(SOUND_CPU_HZ)
+            }
+            _ => false,
+        }
+    }
+
+    pub(crate) fn state_valid(&self) -> bool {
+        self.scheduler_valid()
+            && self.ram.len() == SOUND_RAM_SIZE
+            // Settling a delayed remote owner can replay several drains of
+            // PCM. The state envelope bounds the whole queue, BUFFER_FRAMES
+            // only limits a single drain of that backlog.
+            && self.scsp.output.len().is_multiple_of(2)
+            && self.scsp.stack.state_valid()
+            && self.scsp.dma_state_valid()
+            && self.scsp.dsp.state_valid()
+            && self.scsp.pcm_state_valid(self.scsp_tick)
+            && self.transactions.request_valid(self)
+            && self
+                .memory
+                .state_valid(if self.first_cpu_request.is_some() {
+                    None // Initial reset cycles precede the first vector fetch.
+                } else {
+                    self.transactions.ram_request(self.cpu.state.pc)
+                })
+    }
+
     #[cfg(all(
         feature = "sound-worker",
         not(any(test, feature = "kernel-experiment"))

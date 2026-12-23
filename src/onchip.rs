@@ -35,7 +35,7 @@ pub const IPRB: u32 = 0xFFFF_FE60;
 pub const VCRC: u32 = 0xFFFF_FE66;
 pub const VCRD: u32 = 0xFFFF_FE68;
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct OnChip {
     ubc: RefCell<ubc::Ubc>,
     bsc: bsc::Bsc,

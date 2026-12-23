@@ -573,3 +573,73 @@ fn a_held_wait_reads_the_periodic_report_it_waits_for() {
     }
     assert!(holds > 0);
 }
+
+#[test]
+fn a_restored_state_continues_a_wait_as_the_saved_machine_does() {
+    // A hold shifts the phase of the guest's poll, so the wait is saved
+    // with the machine: recognising, recording and holding continue
+    // field for field, to the field in which the loop leaves.
+    let code = counting(wait_loop(0x00, STACK, until_status(6)));
+    let mut rom = vec![0; crate::bus::BIOS_SIZE];
+    rom[0..4].copy_from_slice(&START.to_be_bytes());
+    rom[4..8].copy_from_slice(&STACK_TOP.to_be_bytes());
+    let mut m = Machine::new();
+    m.set_fast_mode(true);
+    m.set_lean_cpu(true);
+    m.reset(crate::Boot::ExternalBios(&rom)).unwrap();
+    for (i, word) in code.iter().enumerate() {
+        m.bus.write16(START + 2 * i as u32, *word).unwrap();
+    }
+    let (mut holding, mut left, mut recording) = (0, None, None);
+    for field in 0..40 {
+        if field == 30 {
+            m.bus.cd.set_cover_open(true);
+        }
+        holding += usize::from(m.fast.wait.holding());
+        let saved = m.save_state().unwrap();
+        let mut restored = m.prepare_state(&saved).unwrap();
+        assert_eq!(restored.fast.wait.holding(), m.fast.wait.holding());
+        assert_eq!(restored.fast.wait.recording(), m.fast.wait.recording());
+        if m.fast.wait.recording() {
+            recording = Some(saved);
+        }
+        m.advance_frame().unwrap();
+        restored.advance_frame().unwrap();
+        assert!(m.lean_tier());
+        assert_eq!(m.cpu_state(), restored.cpu_state(), "field {field}");
+        // Every saved byte. (Once the loop has left, a test build also
+        // saves how often the counting loop after it was applied without
+        // executing, which a restored machine learns again.)
+        assert!(
+            left.is_some() || m.save_state().unwrap() == restored.save_state().unwrap(),
+            "field {field}"
+        );
+        if left.is_none() && (FOUND..=FOUND + 4).contains(&m.cpu_state().pc) {
+            left = Some(field);
+        }
+    }
+    assert!(holding >= 20, "{holding}");
+    assert!(m.fast.wait.holds >= 20, "{}", m.fast.wait.holds);
+    assert_eq!(left, Some(30));
+
+    // A record with nothing recording, a record that names anything but
+    // Work RAM, and a hold without end are not states this build leaves.
+    crate::state::assert_rejected_machine(&m, |bad| bad.bus.wait_log_for_test(0));
+    let recording = m.prepare_state(&recording.unwrap()).unwrap();
+    let cell = 0x7FFF_FFFE;
+    crate::state::assert_rejected_machine(&recording, |bad| bad.bus.wait_log_for_test(cell));
+    let mut held = Machine::new();
+    held.set_fast_mode(true);
+    held.set_lean_cpu(true);
+    held.reset(crate::Boot::ExternalBios(&rom)).unwrap();
+    for (i, word) in wait_loop(0x00, STACK, until_status(NEVER))
+        .iter()
+        .enumerate()
+    {
+        held.bus.write16(START + 2 * i as u32, *word).unwrap();
+    }
+    while !held.fast.wait.holding() {
+        held.advance_frame().unwrap();
+    }
+    crate::state::assert_rejected_machine(&held, |bad| bad.fast.wait.hold_for_test(u64::MAX));
+}

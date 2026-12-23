@@ -52,7 +52,7 @@ pub enum FieldProgress {
 /// faster compiled over the cache model than interpreted lean, and code that
 /// keeps missing the reverse, so the two take turns by workload. Every input
 /// is a guest-visible count: the choice replays identically.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Residency {
     previous: Option<(u64, u64)>,
     resident: u16,
@@ -122,7 +122,7 @@ impl Residency {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Fast {
     pub(crate) enabled: bool,
     /// See `Machine::set_lean_cpu`.
@@ -149,11 +149,13 @@ pub(crate) struct Fast {
     idle: [Option<LoopHead>; 2],
     /// One verified iteration of each CPU's idle loop (see `IdleSkip`).
     /// Boxed: the relaxed scheduler's hot state stays compact.
+    #[serde(skip)]
     idle_skip: [Option<Box<IdleSkip>>; 2],
     /// The closing instruction of the last idle direct-tier run touched a
     /// device or on-chip register.
     idle_device: bool,
     /// Each CPU's counted polling loop (see `poll`).
+    #[serde(skip)]
     poll: [poll::Poll; 2],
     /// The master's wait for the CD block (see `wait`).
     wait: wait::Wait,
@@ -190,7 +192,7 @@ pub(crate) struct Fast {
 /// Architectural state at a short loop head. Devices do not change within
 /// a slice, so an iteration that writes nothing and returns to an identical
 /// state repeats until the next device update.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct LoopHead {
     pc: u32,
     r: [u32; 16],
@@ -248,6 +250,15 @@ struct IdleSkip {
 }
 
 impl Fast {
+    pub(crate) fn between_fields(&self) -> bool {
+        self.resume.is_none() && self.held_irq_check == [None, None]
+    }
+    /// A restored wait for the CD block is one this build could have left,
+    /// and whether it records an iteration (see `Bus::wait_log_valid`).
+    pub(crate) fn wait_state_valid(&self, clocks: u64) -> Option<bool> {
+        self.wait.state_valid(clocks).then(|| self.wait.tracking())
+    }
+
     pub(crate) fn reset(&mut self) {
         #[cfg(all(target_arch = "wasm32", feature = "sound-worker"))]
         {

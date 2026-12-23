@@ -45,16 +45,25 @@ export async function mobilePlayer(browser, url) {
     };
     await load("deny");
     assert.deepEqual(await settings(), defaults);
-    await importDisc();
+    await page.locator("#insert-bios").press("Enter");
+    await page.locator("#bios-picker").waitFor();
+    await page.keyboard.press("Escape");
+    assert(await page.locator("#insert-bios").evaluate(node => node === document.activeElement));
+    await page.locator("#insert-disc").tap();
+    const [files] = await Promise.all([page.waitForEvent("filechooser"), page.locator("#disc-open-local").tap()]);
+    await files.setFiles("web/star-collector.iso");
+    await page.waitForFunction(() => !document.getElementById("play").disabled);
+    assert.equal(await page.locator("#play").textContent(), "Play");
+    assert.equal(await page.locator("#player-status").textContent(), "Disc ready");
     assert.match(await status.textContent(), /not granted/);
     await importDisc();
     assert.equal(await page.evaluate(() => window.requests), 1);
-    await more.focus();
-    await page.keyboard.press("Enter");
-    assert(await menu.isVisible());
     await page.locator("#volume").press("Home");
     await page.locator("#volume").press("ArrowRight");
     await page.locator("#mute").tap();
+    await more.focus();
+    await page.keyboard.press("Enter");
+    assert(await menu.isVisible());
     await page.locator("#direction").selectOption("floating");
     await page.locator("#display-filter").selectOption("clean");
     await toggle.tap();
@@ -70,24 +79,39 @@ export async function mobilePlayer(browser, url) {
     assert.equal(await page.evaluate(() => window.requests), 1);
 
     const cdp = await context.newCDPSession(page);
-    await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 14, left: 44, right: 44, bottom: 20 } });
+    const insets = { top: 14, left: 44, right: 44, bottom: 20 };
+    await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets });
     const picture = page.locator("#screen");
     const full = page.locator("#fullscreen");
     const enterFullscreen = async fallback => {
-      if (fallback) await page.evaluate(() => {
-        Object.defineProperty(document, "fullscreenEnabled", { value: false });
-      });
+      await page.evaluate(fallback => {
+        if (fallback) Object.defineProperty(document, "fullscreenEnabled", { value: false, configurable: true });
+        else delete document.fullscreenEnabled;
+      }, fallback);
       await full.tap();
       await page.waitForFunction(() => document.activeElement.id === "screen");
       assert.equal(await page.evaluate(() => Boolean(document.fullscreenElement)), !fallback);
     };
-    for (const fallback of [false, true]) {
-      await enterFullscreen(fallback);
+    const geometry = () => page.evaluate(() => {
+      const shell = document.getElementById("player-shell");
+      return [...shell.querySelectorAll("#screen, #dpad, button, #volume")].filter(node => node.offsetWidth)
+        .map(node => node.getBoundingClientRect().toJSON());
+    });
+    await page.evaluate(() => scrollTo(0, 0));
+    const hidden = await geometry();
+    let visible;
+    for (const fallback of [null, false, true]) {
+      if (fallback !== null) await enterFullscreen(fallback);
+      assert.deepEqual(await geometry(), hidden, "Same pad-free controls and image as the normal page");
       const large = await picture.boundingBox();
       await more.tap();
       assert.equal(await toggle.textContent(), "Show touch pads");
       await toggle.tap();
       const small = await picture.boundingBox();
+      visible ??= await geometry();
+      assert.deepEqual(await geometry(), visible, "Same pads, actions and image as the normal page");
+      assert.equal(small.x + small.width / 2, 284);
+      assert.equal(small.y + small.height / 2, 157);
       assert(large.width > small.width && Math.abs(large.width / large.height - 4/3) < .001);
       assert(await page.evaluate(() => {
         const shell = document.getElementById("player-shell");
@@ -99,8 +123,10 @@ export async function mobilePlayer(browser, url) {
         });
       }), "Picture, pads and toolbar fit within all four safe insets");
       await more.tap();
+      assert(await menu.locator("#volume").isVisible(), "Short gutters move the slider to More");
       await toggle.tap();
       assert.deepEqual(await picture.boundingBox(), large);
+      if (fallback === null) continue;
       if (fallback) await page.keyboard.press("Escape");
       else await page.locator("#exit-fullscreen").tap();
       await page.waitForFunction(() => document.activeElement.id === "fullscreen");
@@ -120,6 +146,32 @@ export async function mobilePlayer(browser, url) {
     assert.deepEqual(await settings(), defaults);
     await importDisc();
     assert.match(await status.textContent(), /unavailable/);
+
+    // With less than 432px of usable width, the pads and toolbar stack below the picture.
+    await page.setViewportSize({ width: 480, height: 240 });
+    await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets });
+    const play = page.locator("#play");
+    for (const [mode, fallback] of [["normal", null], ["fullscreen", false], ["full window", true]]) {
+      await load("blocked");
+      await importDisc();
+      if (fallback !== null) await enterFullscreen(fallback);
+      assert(await page.locator("#dpad").isVisible());
+      for (const action of ["Play", "Resume"]) {
+        assert.equal(await play.textContent(), action);
+        await play.evaluate(button => button.scrollIntoView({ block: "end" }));
+        assert(await picture.evaluate(node => node.getBoundingClientRect().bottom <= 0),
+          `${mode} scrolls the picture out of view to reach ${action}`);
+        await play.tap();
+        await page.waitForFunction(() => document.getElementById("play").textContent === "Pause");
+        const box = await picture.boundingBox();
+        assert(box && box.height > 0 && box.y >= insets.top && box.y + box.height <= 240 - insets.bottom,
+          `${mode} ${action} restores the picture inside the safe area: ${JSON.stringify(box)}`);
+        await play.tap();
+        await page.waitForFunction(() => document.getElementById("play").textContent === "Resume");
+      }
+      if (fallback !== null) await page.locator("#exit-fullscreen").tap();
+    }
+
     await load("blocked");
     assert.deepEqual(await settings(), defaults);
     assert.match(await status.textContent(), /unavailable/);
@@ -133,12 +185,16 @@ export async function mobilePlayer(browser, url) {
       await page.locator("#disc-choose").tap();
       const [picker] = await Promise.all([page.waitForEvent("filechooser"), page.locator("#disc-open-local").tap()]);
       await picker.setFiles("web/prism-courier.iso");
+      await page.waitForFunction(() => !document.getElementById("play").disabled);
+      // Storage notices can push Play entirely offscreen. Reproduce a
+      // partially scrolled player without relying on Playwright auto-scroll.
+      await page.evaluate(() => scrollTo(0, 100));
       await page.locator("#play").tap();
       await page.waitForFunction(() => document.getElementById("empty-state").hidden);
-      assert(await page.evaluate(() => scrollY > 0), "Rotate from scrolled landscape playback");
+      assert.equal(await page.evaluate(() => scrollY), 0, "Play returns from Media to the full-height stage");
     };
     const checkPlayer = async (transition, width, top, bottom) => {
-      for (const selector of ["#screen", ".touch-left", ".touch-right", ".player-toolbar"]) {
+      for (const selector of ["#screen", ".touch-left", ".touch-right", ".play-actions", ".sound-actions"]) {
         const box = await page.locator(selector).evaluate(node => node.getBoundingClientRect().toJSON());
         assert(box.width > 0 && box.height > 0 && box.left >= 0 && box.right <= width &&
           box.top >= top && box.bottom <= bottom, `${transition} keeps ${selector} inside safe bounds: ${JSON.stringify(box)}`);
@@ -219,16 +275,15 @@ export async function mobilePlayer(browser, url) {
 
       await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: {} });
       await page.setViewportSize({ width: 568, height: 320 });
-      assert(await page.evaluate(() => scrollY > 0), "Start fullscreen from scrolled playback");
+      await page.evaluate(() => scrollTo(0, 40));
       await enterAndExit(fallback);
       assert(await page.evaluate(() => {
         const stage = document.querySelector(".player-stage").getBoundingClientRect();
-        const toolbar = document.querySelector(".player-toolbar").getBoundingClientRect();
-        return stage.top >= 0 && toolbar.bottom <= innerHeight;
+        return stage.top >= 0 && stage.bottom <= innerHeight;
       }), `Player and toolbar visible after exiting ${fallback ? "full window" : "fullscreen"}`);
     }
-    await more.tap();
     await page.locator("#mute").tap();
+    await more.tap();
     assert.deepEqual(await settings(), [1, true, "s-video", "dpad", false]);
     await page.keyboard.press("Escape");
     assert(await menu.isHidden());
@@ -266,13 +321,42 @@ export async function mobilePlayer(browser, url) {
     await settleLayout();
     assert(await picture.evaluate(node => node.getBoundingClientRect().bottom <= 0),
       "Resizing after scrolling down to media leaves the player offscreen");
+    // Let the user select the validation error before session retirement triggers reset.
+    await page.evaluate(async () => {
+      const { emulator } = await import("./app.js");
+      const saveState = emulator.saveState;
+      emulator.saveState = async function (action, ...args) {
+        if (action === "forget") {
+          emulator.saveState = saveState;
+          await new Promise(resolve => { window.releaseForget = resolve; });
+        }
+        return saveState.call(this, action, ...args);
+      };
+    });
     await page.locator("#bios").setInputFiles({ name: "bad.bin", mimeType: "application/octet-stream", buffer: Buffer.alloc(1) });
+    await page.waitForFunction(() => Boolean(window.releaseForget));
     await page.locator("#error").waitFor();
-    assert.match(await selectText("#error"), /raw/);
-    await page.locator("#show-help").click();
+    const selectedError = await selectText("#error");
+    assert.match(selectedError, /raw/);
+    await page.evaluate(() => window.releaseForget());
+    await page.waitForFunction(() => document.getElementById("player-status").textContent === "Stopped");
+    assert.equal(await page.evaluate(() => getSelection().toString()), selectedError,
+      "Reset preserves the selected BIOS error text");
+    await more.click();
+    await page.locator("#open-help").press("Enter");
     const selectedHelp = await selectText("#help p");
     assert(selectedHelp.trim() && (await page.locator("#help p").first().textContent()).includes(selectedHelp),
       "Dragging across Help selects text from the paragraph");
+    await page.keyboard.press("Escape");
+    assert.equal(await page.evaluate(() => document.activeElement.id), "more");
+    for (const [button, target] of [["media", "setup"], ["advanced", "settings"], ["debug", "debug-view"]]) {
+      await enterFullscreen(button === "debug");
+      await more.tap();
+      await page.locator("#open-" + button).press("Enter");
+      await page.waitForFunction(id => document.activeElement.id === id, target);
+      assert(!await page.evaluate(() => document.fullscreenElement || !!document.querySelector(".full-window")));
+      assert(await page.locator("#" + target).evaluate(node => node.getBoundingClientRect().top < innerHeight));
+    }
     assert.deepEqual(errors, []);
   } finally {
     await context.close();

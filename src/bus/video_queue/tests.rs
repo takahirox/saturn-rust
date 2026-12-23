@@ -16,6 +16,44 @@ fn original_image(source: &str) -> Vec<u8> {
 }
 
 #[test]
+fn saving_before_video_delivery_does_not_replay_the_captured_field() {
+    fn deliver(board: &mut crate::Machine, renderer: &mut Renderer) {
+        for chunk in board.take_video_chunks() {
+            renderer.replay_bytes(&chunk).unwrap();
+        }
+        assert_eq!(renderer.frames(), board.frames());
+    }
+
+    let image = original_image(include_str!("../../../tests/fixtures/slave-raster.hex"));
+    for (fast, lean) in [(true, true), (true, false), (false, false)] {
+        let mut board = crate::Machine::new();
+        let mut renderer = Renderer::default();
+        assert!(board.enable_video_transport(true));
+        board.set_fast_mode(fast);
+        board.set_lean_cpu(lean);
+        board.reset(crate::Boot::ExternalBios(&image)).unwrap();
+        board.advance_video_field().unwrap();
+        deliver(&mut board, &mut renderer);
+
+        // Capture the board first, then deliver the flushed field to the renderer.
+        board.advance_video_field().unwrap();
+        let state = board.save_state().unwrap();
+        deliver(&mut board, &mut renderer);
+        assert_eq!(renderer.frames(), 2);
+        assert!(state == board.save_state().unwrap());
+        let mut restored = board.prepare_state(&state).unwrap();
+        let mut screen = Renderer::prepare_state(&renderer.save_state().unwrap()).unwrap();
+
+        board.advance_video_field().unwrap();
+        restored.advance_video_field().unwrap();
+        deliver(&mut board, &mut renderer);
+        deliver(&mut restored, &mut screen);
+        assert_eq!(screen.frames(), 3);
+        assert!(screen.framebuffer().unwrap() == renderer.framebuffer().unwrap());
+    }
+}
+
+#[test]
 fn long_paused_self_refresh_run_stays_within_each_video_chunk_clock_budget() {
     let mut image = original_image(include_str!("../../../tests/fixtures/refresh.hex"));
     assert_eq!(&image[0x4242..0x4244], &0x2A92u16.to_be_bytes());

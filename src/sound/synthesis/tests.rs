@@ -142,3 +142,20 @@ fn modulation_uses_recent_or_past_generation_after_five_slot_pipeline_clocks() {
     stack.begin_slot(5);
     assert_eq!(stack.data[0], 123); // STWINH preserves committed data.
 }
+
+#[test]
+fn restore_rejects_invalid_stack_banks() {
+    let setup = |bus: &mut crate::bus::Bus| {
+        let stack = &mut bus.sound.scsp.stack;
+        stack.end_frame();
+        stack.write(0, 42, false);
+        stack.begin_slot(5);
+        stack.write(31, 17, false);
+    };
+    crate::state::assert_rejected_progress(setup, |bus| {
+        bus.sound.scsp.stack.frame_bank = 64;
+    });
+    crate::state::assert_rejected_progress(setup, |bus| {
+        bus.sound.scsp.stack.bank[31] = 1;
+    });
+}

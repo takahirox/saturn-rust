@@ -4,7 +4,7 @@ use super::{Bus, BusError, Cache, Cell, Memory, Processor, cached::ordinary_memo
 use crate::cache::CacheTouch;
 use crate::cpu::{CachedInstruction, Cpu, PreparedBranch};
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CachedLoad {
     pub(crate) plan: CachedInstruction,
     pub(crate) future: u16,
@@ -12,14 +12,14 @@ pub(crate) struct CachedLoad {
     pub(super) cd_word: bool,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CachedStore {
     pub(crate) plan: CachedInstruction,
     pub(crate) future: u16,
     pub(crate) value: u32,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CachedBranch {
     plan: PreparedBranch,
     touches: [Option<CacheTouch>; 5],
@@ -137,6 +137,80 @@ impl Memory for BranchMemory<'_> {
 }
 
 impl Bus {
+    // Rebuild plans from the held CPU, without issuing any guest bus accesses.
+    // Comparing the private IF result also proves every cache set and way before
+    // commit_cached_branch can use the saved touches as indices.
+    pub(crate) fn cached_issue_valid(
+        &self,
+        index: usize,
+        cpu: &Cpu,
+        issue: &crate::CachedIssue,
+    ) -> bool {
+        let Some(op) = cpu.decoded_opcode() else {
+            return false;
+        };
+        if !cpu.cached_pipeline_valid()
+            || !ordinary_memory(cpu.state().pc)
+            || self.main_clocks > u64::MAX - 16
+        {
+            return false;
+        }
+        match issue {
+            crate::CachedIssue::Branch(branch) => {
+                let Some((clock, end)) = self.cached_branch_window(index) else {
+                    return false;
+                };
+                let mut memory = BranchMemory {
+                    cache: &self.cache[index].borrow(),
+                    clock,
+                    end,
+                    touches: Cell::new([None; 5]),
+                    retained: Cell::new(self.instruction_word[index].get()),
+                };
+                cpu.prepare_cached_control(&mut memory)
+                    .is_some_and(|plan| memory.clock == end && memory.into_branch(plan) == *branch)
+            }
+            crate::CachedIssue::Load(load) => {
+                let Some((address, width)) = load.plan.operand else {
+                    return false;
+                };
+                let start = load.plan.issue_at();
+                start <= self.main_clocks
+                    && cpu.cached_load_address(op) == Some(address)
+                    && cpu.prepare_cached_instruction(op, start).as_ref() == Some(&load.plan)
+                    && load.scheduled != self.cache[index].borrow().read_hit(address)
+                    && load.cd_word
+                        == (load.scheduled && width == 2 && self.cached_cd_address(address))
+            }
+            crate::CachedIssue::Store(store) => {
+                let Some((address, _)) = store.plan.operand else {
+                    return false;
+                };
+                let start = store.plan.issue_at();
+                start <= self.main_clocks
+                    && super::cached::buffered_memory(address)
+                    && cpu.prepare_cached_store(op, start).as_ref() == Some(&store.plan)
+                    && store.plan.store_value() == Some(store.value)
+            }
+        }
+    }
+
+    fn cached_cd_address(&self, address: u32) -> bool {
+        let physical = Bus::physical(address);
+        #[cfg(any(test, feature = "kernel-experiment"))]
+        let prepared_cd_load = self.prepared_cd_load;
+        #[cfg(not(any(test, feature = "kernel-experiment")))]
+        let prepared_cd_load = true;
+        prepared_cd_load
+            && (0x2000_0000..0x4000_0000).contains(&address)
+            && (matches!(physical, crate::cd::DATA | crate::cd::WORD_DATA)
+                || physical == crate::cd::DATA + 2
+                || matches!(
+                    physical.wrapping_sub(crate::cd::REGISTERS),
+                    8 | 12 | 0x18 | 0x1C | 0x20 | 0x24
+                ))
+    }
+
     pub(crate) fn prepare_cached_load(
         &mut self,
         processor: Processor,
@@ -151,18 +225,7 @@ impl Bus {
         // A CHCR read arms a later write to clear TE. Sample CHCR on the
         // ordinary peripheral bus, where an internal DMA beat can delay it.
         let dmac_control = matches!(address.wrapping_sub(crate::onchip::DMAC), 0xC | 0x1C);
-        #[cfg(any(test, feature = "kernel-experiment"))]
-        let prepared_cd_load = self.prepared_cd_load;
-        #[cfg(not(any(test, feature = "kernel-experiment")))]
-        let prepared_cd_load = true;
-        let cd = prepared_cd_load
-            && (0x2000_0000..0x4000_0000).contains(&address)
-            && (matches!(physical, crate::cd::DATA | crate::cd::WORD_DATA)
-                || physical == crate::cd::DATA + 2
-                || matches!(
-                    physical.wrapping_sub(crate::cd::REGISTERS),
-                    8 | 12 | 0x18 | 0x1C | 0x20 | 0x24
-                ));
+        let cd = self.cached_cd_address(address);
         let chip = &self.onchip[index];
         let admitted = if dmac_control {
             chip.resident_issue_allowed()
@@ -348,4 +411,43 @@ impl CachedBranch {
     pub(crate) fn private_code_addresses(&self) -> [Option<u32>; 2] {
         self.plan.private_code_addresses()
     }
+}
+
+#[cfg(test)]
+#[test]
+fn restore_rejects_invalid_cached_continuations() {
+    use crate::{
+        BootMode, CachedIssue, scheduling_tests::cached_pair, state::assert_rejected_machine,
+    };
+
+    let mut m = cached_pair(&[0x60F2, 0xAFFD, 9], &[0xE211, 0x2F22, 0x7201, 0xAFFC, 9]);
+    m.mode = Some(BootMode::HlePrototype);
+    let mut seen = [false; 3];
+    for _ in 0..512 {
+        m.step_inner_with_idle(true).unwrap();
+        for (index, issue) in m.cached_issue.iter().enumerate() {
+            let kind = match issue {
+                Some(CachedIssue::Load(_)) => 0,
+                Some(CachedIssue::Store(_)) => 1,
+                Some(CachedIssue::Branch(_)) => 2,
+                None => continue,
+            };
+            if !seen[kind] {
+                assert_rejected_machine(&m, |candidate| {
+                    match candidate.cached_issue[index].as_mut().unwrap() {
+                        CachedIssue::Load(load) => load.plan.operand = None,
+                        CachedIssue::Store(store) => store.plan.operand.as_mut().unwrap().1 = 3,
+                        CachedIssue::Branch(branch) => {
+                            branch.touches[0] = Some(bincode::deserialize(&[64, 4]).unwrap());
+                        }
+                    }
+                });
+                seen[kind] = true;
+            }
+        }
+        if seen == [true; 3] {
+            return;
+        }
+    }
+    panic!("missing cached continuations: {seen:?}");
 }

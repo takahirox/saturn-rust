@@ -4,7 +4,7 @@ use crate::bus::BusError;
 use std::cell::Cell;
 
 pub const BSC: u32 = 0xFFFF_FFE0;
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Access {
     area: u32,
     read: bool,
@@ -20,6 +20,7 @@ enum Interface {
 }
 #[derive(Clone)]
 #[cfg_attr(test, derive(Debug, PartialEq, Eq))]
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(super) struct Bsc {
     registers: [u16; 7],
     slave: bool,

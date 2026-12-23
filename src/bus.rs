@@ -42,7 +42,7 @@ pub const WRAM_SIZE: usize = 1024 * 1024;
 pub const LOW_WRAM: u32 = 0x0020_0000;
 pub const HIGH_WRAM: u32 = 0x0600_0000;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Processor {
     Master = 0,
     Slave = 1,
@@ -52,7 +52,7 @@ pub enum Processor {
 /// Lean playback: the master's stores and device accesses between two
 /// issues of a CD block query, recorded to tell whether the iteration left
 /// everything it can read as it found it (see `fast::wait`).
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct WaitLog {
     /// The Work RAM longword each store changed, with its contents before
     /// the store. Bit 31 selects High Work RAM.
@@ -130,7 +130,7 @@ impl Memory for ExternalBus<'_> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BusError {
     Smpc(crate::smpc::diagnostics::AccessFault),
     /// Internal scheduler suspension; never an architectural address error.
@@ -449,17 +449,24 @@ pub trait Memory {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Bus {
     #[cfg(any(test, feature = "sound-worker"))]
+    #[serde(skip)]
     pub(crate) sound_rendezvous: sound_rendezvous::Rendezvous,
     #[cfg(any(test, feature = "sound-worker"))]
+    #[serde(skip)]
     pub(crate) remote_sound: remote_sound::RemoteSound,
+    #[serde(skip)]
     loop_probe: Option<Box<loop_probe::LoopProbe>>,
     transactions: transactions::Transactions,
     inline: Option<transactions::InlineProgress>,
     // Retain host retirement-buffer capacity between cached bursts.
+    #[serde(skip)]
     cached_retirement_points: Vec<cached::Retirement>,
+    #[serde(skip)]
     cached_fill_storage: crate::cache::CachedLines,
+    #[serde(skip)]
     cached_bus_events: Vec<cached::BusEvent>,
     #[cfg(test)]
     cached_idle_division_reads: bool,
@@ -473,11 +480,13 @@ pub struct Bus {
     hirq_regional_fold_counts: [u64; 4],
     #[cfg(test)]
     hirq_window_resident_words: bool,
+    #[serde(skip)]
     cached_passive_checkpoints: cached::PassiveCheckpoints,
     #[cfg(test)]
     pub(crate) hirq_early_entry_enabled: bool,
     #[cfg(test)]
     pub(crate) hirq_early_entry_counts: [u64; 4],
+    #[serde(skip)]
     hirq_early_entries: [Option<cached::hirq_entry::Hint>; 16],
     #[cfg(any(test, feature = "kernel-experiment"))]
     pub(crate) allow_cached_neutral_cd_write: bool,
@@ -548,9 +557,13 @@ pub struct Bus {
     #[cfg(test)]
     cached_resident_multiplier_prefix: u64,
     // Opt-in, first 64 completed legacy-DSTP transactions; no guest reads.
+    #[serde(skip)]
     pub(crate) dstp_trace: Option<Vec<String>>,
+    #[serde(skip)]
     pub(crate) bios: Option<Vec<u8>>,
+    #[serde(with = "serde_bytes")]
     low: Vec<u8>,
+    #[serde(with = "serde_bytes")]
     high: Vec<u8>,
     pub(crate) vdp2: Vdp2,
     pub(crate) vdp1: Vdp1,
@@ -582,6 +595,8 @@ pub struct Bus {
     skipped_blocked_local_dma_writes: u64,
     #[cfg(test)]
     dmac_terminal_reads: u64,
+    /// Reference clocks before the last SYSRES or PLL change reset Sound.
+    sound_origin: u64,
     pub sound: Sound,
     pub cd: crate::cd::CdBlock,
     pub(crate) smpc: Smpc,
@@ -610,6 +625,10 @@ pub struct Bus {
     /// purge count the map follows, the map, and unclaimed operand refills.
     lean_line: [u32; 2],
     lean_purges: [u32; 2],
+    #[serde(
+        serialize_with = "crate::state::matrix::serialize",
+        deserialize_with = "crate::state::matrix::boxed"
+    )]
     lean_warm: Box<[[Cell<u32>; 256]; 2]>,
     lean_debt: [Cell<u32>; 2],
     /// The CPU whose relaxed run is issuing accesses.
@@ -648,6 +667,7 @@ pub struct Bus {
     onchip: [OnChip; 2],
     cache: [RefCell<Cache>; 2],
     instruction_word: [Cell<Option<(u32, u16)>>; 2],
+    #[serde(skip)]
     poll_templates: Vec<poll_cycle::PollTemplate>,
     external_owner: Cell<Option<Processor>>,
     pub(crate) slave_enabled: bool,
@@ -690,7 +710,7 @@ pub struct Bus {
     pub(crate) prepared_cd_loads: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) enum InterruptSource {
     Internal,
     Break,
@@ -698,7 +718,7 @@ pub(crate) enum InterruptSource {
     Scu,
     Slave,
 }
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct InterruptRequest {
     pub level: u8,
     pub vector: u8,
@@ -842,6 +862,7 @@ impl Default for Bus {
             skipped_blocked_local_dma_writes: 0,
             #[cfg(test)]
             dmac_terminal_reads: 0,
+            sound_origin: 0,
             sound: Sound::default(),
             cd: crate::cd::CdBlock::default(),
             smpc: Smpc::default(),
@@ -988,6 +1009,28 @@ mod cpu_dma_clock_tests {
 }
 
 impl Bus {
+    pub(crate) fn state_memory_valid(&self, clocks: u64, fast: bool) -> bool {
+        self.low.len() == WRAM_SIZE
+            && self.high.len() == WRAM_SIZE
+            && self.cache.iter().all(|c| c.borrow().state_valid())
+            && self.sound_origin.checked_add(self.sound.time) == Some(clocks)
+            && self.sound.state_valid()
+            && self.sound.main_request_valid(self.sound_ram_request())
+            && self.onchip.iter().all(|chip| chip.dma.state_valid())
+            && self.scu.state_valid()
+            && self.transactions.state_valid(&self.scu)
+            && self.cd.state_valid()
+            && self.backup.bytes().len() == crate::backup::BACKUP_SIZE
+            && self.cartridge.state_valid()
+            && self.vdp1.state_valid()
+            && self.vdp2.state_valid()
+            && self.fast_video == fast
+            && self.system_clock.matches(&self.raster)
+            && self.raster.state_valid()
+            && self.vdp2.matches_raster(&self.raster, fast)
+            && self.smpc.state_valid()
+    }
+
     fn release_external_bus(&self) {
         self.external_owner.set(None);
         for chip in &self.onchip {
@@ -1025,6 +1068,7 @@ impl Bus {
         std::mem::take(&mut self.slave_strobed)
     }
     /// The slave's catch-up was interrupted; finish it before the master.
+    #[cfg(any(test, feature = "sound-worker"))]
     pub(crate) fn keep_slave_strobe(&mut self) {
         self.slave_strobed = true;
     }
@@ -1163,6 +1207,23 @@ impl Bus {
     }
     pub(crate) fn end_wait_log(&mut self) {
         self.wait_log = None;
+    }
+    /// A restored record names only longwords of Work RAM, and exists
+    /// exactly while an iteration is being recorded.
+    pub(crate) fn wait_log_valid(&self, recording: bool) -> bool {
+        self.wait_log.as_ref().map_or(!recording, |log| {
+            recording
+                && log.cells.len() <= WaitLog::CELLS
+                && log
+                    .cells
+                    .iter()
+                    .all(|&(cell, _)| (cell & 0x7FFF_FFFF) as usize <= WRAM_SIZE - 4)
+        })
+    }
+    /// Tests: a record of a store to `cell`.
+    #[cfg(test)]
+    pub(crate) fn wait_log_for_test(&mut self, cell: u32) {
+        self.wait_log.get_or_insert_default().cells.push((cell, 0));
     }
     /// Whether everything written since `begin_wait_log`, `writes` stores
     /// by any writer, was a recorded store, the device accesses were ones
@@ -2025,6 +2086,7 @@ impl Bus {
         self.raster.configure(0);
         self.scu = Scu::default();
         self.cancel_scu_transaction();
+        self.sound_origin += self.sound.time;
         self.sound = Sound::default();
         self.set_slave_enabled(false);
     }
@@ -2343,6 +2405,7 @@ impl Bus {
         let mut smpc = std::mem::take(&mut self.smpc);
         smpc.system_reset();
         *self = Self {
+            sound_origin: self.sound_origin + self.sound.time,
             #[cfg(any(test, feature = "sound-worker"))]
             sound_rendezvous,
             #[cfg(any(test, feature = "sound-worker"))]
@@ -4679,6 +4742,27 @@ mod scu_timing_tests {
 #[cfg(test)]
 mod system_clock_tests {
     use super::*;
+
+    #[test]
+    fn restore_accounts_for_sound_restarts_at_pll_change_and_sysres() {
+        let mut m = crate::Machine::new();
+        m.reset(crate::Boot::ExternalBios(&vec![0; BIOS_SIZE]))
+            .unwrap();
+        for reset in [false, true] {
+            m.bus.advance_clocks(1234).unwrap();
+            m.clocks += 1234;
+            if reset {
+                m.bus.system_reset();
+            } else {
+                m.bus.change_system_clock(true);
+            }
+            m.bus.advance_clocks(321).unwrap();
+            m.clocks += 321;
+            assert_eq!(m.bus.sound.time, 321);
+            crate::state::assert_rejected_machine(&m, |bad| bad.bus.sound_origin -= 1);
+            m = m.prepare_state(&m.save_state().unwrap()).unwrap();
+        }
+    }
 
     #[test]
     fn changed_pll_clocks_frt_and_raster_but_not_the_sample_rate() {

@@ -596,6 +596,35 @@ async function denyStorageOnStartup(page, url, now) {
   return worker;
 }
 
+async function compactSaveWarning(browser, url) {
+  const context = await browser.newContext({
+    viewport: { width: 480, height: 240 }, isMobile: true, hasTouch: true, serviceWorkers: "block",
+  });
+  try {
+    const page = await context.newPage();
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 14, left: 44, right: 44, bottom: 20 } });
+    await page.goto(url);
+    await denyStorageOnStartup(page, url);
+    assert(await page.locator("#dpad").isVisible());
+    assert.equal((await page.locator(".player-stage").boundingBox()).width, 392);
+    assert.match(await text(page, "save-warning"), /Could not restore local saves/);
+    const unobstructed = node => {
+      const { x, width, top, bottom } = node.getBoundingClientRect();
+      return [top + 2, (top + bottom) / 2, bottom - 2].every(y =>
+        document.elementFromPoint(x + width / 2, y) === node);
+    };
+    for (const id of ["insert-disc", "insert-bios", "save-warning"]) {
+      assert(await page.locator("#" + id).evaluate(unobstructed), `${id} is unobstructed on startup`);
+    }
+    const recovery = page.locator("#open-save-management");
+    await recovery.scrollIntoViewIfNeeded();
+    assert(await recovery.evaluate(unobstructed), "The entire recovery button is reachable below the media actions");
+    await recovery.tap();
+    await page.waitForFunction(() => document.activeElement.id === "backup-controls");
+  } finally { await context.close(); }
+}
+
 async function retryAfterGuestRead(browser, url) {
   const context = await browser.newContext();
   try {
@@ -673,22 +702,23 @@ async function exportAfterPlaybackFailure(browser, url) {
 }
 
 async function sessionRecovery(page, url, storedImages) {
-  const storedHead = () => page.evaluate(async () => {
-    const db = await new Promise((resolve, reject) => {
-      const request = indexedDB.open("saturn-rust-console");
+  const storedRevision = () => page.evaluate(async () => {
+    const read = request => new Promise((resolve, reject) => {
       request.onsuccess = () => resolve(request.result);
       request.onerror = () => reject(request.error);
     });
+    const db = await read(indexedDB.open("saturn-rust-console"));
     try {
-      return await new Promise((resolve, reject) => {
-        const request = db.transaction("battery").objectStore("battery").get("head");
-        request.onsuccess = () => resolve(request.result);
-        request.onerror = () => reject(request.error);
-      });
+      const tx = db.transaction(["battery", "states"]);
+      const [head, session] = await Promise.all([
+        read(tx.objectStore("battery").get("head")),
+        read(tx.objectStore("states").get("session")),
+      ]);
+      return { head, generation: session?.generation };
     } finally { db.close(); }
   });
   await standby(page);
-  const head = await storedHead();
+  const revision = await storedRevision();
   const worker = await denyStorageOnStartup(page, url, 100000);
   await openRecovery(page, /Could not restore local saves/);
   const sessionOnly = page.getByRole("checkbox", { name: "Import for this session only" });
@@ -709,16 +739,32 @@ async function sessionRecovery(page, url, storedImages) {
     const [, exported] = await download(page, `${id}-export`);
     assert.deepEqual(exported, bytes);
   }
+  // Toolbar Reset must boot the imported devices while startup storage
+  // remains denied. Even after recovery the old durable session is separate.
+  assert.equal(await text(page, "player-status"), "Reset required");
+  await page.locator("#more").click();
+  await page.locator("#restart").click();
+  await standby(page);
+  assert.equal(await page.locator("#play").isEnabled(), true);
+  assert.match(await text(page, "state-status"), /Automatic resume is disabled/);
+  assert.deepEqual(await digests(page), recovered.map(checksum));
+  assert.deepEqual(await storedRevision(), revision);
   // Restore access in the same Worker. Explicit Retry and reset must still
   // leave the stored revision untouched until the session is discarded.
   await worker.evaluate(() => { self.testStorageDenied = false; });
   await page.evaluate(async () => (await import("./app.js")).emulator.retrySaves());
+  await page.locator("#play").click();
+  await waitForGuest(page, async () => (await import("./app.js")).emulator.state.frames > 0);
+  await page.locator("#play").click();
+  await standby(page);
+  assert.match(await text(page, "state-status"), /Automatic resume is disabled/);
+  assert.deepEqual(await storedRevision(), revision);
   await page.locator("#view-debug").click();
   await page.locator("#reset").click();
   await standby(page);
   await status(page, "Console changes are kept in this session.");
   assert.deepEqual(await digests(page), recovered.map(checksum));
-  assert.deepEqual(await storedHead(), head);
+  assert.deepEqual(await storedRevision(), revision);
 
   const expectedClock = await download(page, "smpc-battery-export");
   await failNextVideoFrame(worker, false);
@@ -737,14 +783,14 @@ async function sessionRecovery(page, url, storedImages) {
     assert.deepEqual(exported, recovered[index], `${id} remains downloadable after renderer failure`);
   }
   assert.deepEqual(await download(page, "smpc-battery-export"), expectedClock, "Clock settings remain downloadable after renderer failure");
-  assert.deepEqual(await storedHead(), head);
+  assert.deepEqual(await storedRevision(), revision);
   await page.unroute(url + "playback-worker.js");
   await page.reload();
   await ready(page);
   assert.deepEqual(await digests(page), storedImages);
 }
 
-async function bios(fixture = "cartridge") {
+export async function bios(fixture = "cartridge") {
   const bytes = Buffer.alloc(524288);
   for (const line of (await readFile(`tests/fixtures/${fixture}.hex`, "utf8")).trim().split("\n").slice(1)) {
     const [at, ...words] = line.split(/\s+/).map(word => parseInt(word, 16));
@@ -1299,6 +1345,7 @@ async function storageFailures(browser, url) {
 }
 
 export async function consoleSaves(browser, url) {
+  await compactSaveWarning(browser, url);
   await cartridgeAfterSoundFailure(browser, url);
   await clockCheckpointAfterRollback(browser, url);
   await replacementAfterSoundFailure(browser, url);

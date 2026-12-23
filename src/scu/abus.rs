@@ -3,7 +3,7 @@
 //! than the normal/burst wait fields belonging to the other three selects.
 use std::cell::Cell;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Previous {
     address: u32,
     width: usize,
@@ -11,7 +11,7 @@ struct Previous {
     busy: u32,
     precharge: u32,
 }
-#[derive(Default, Clone, Debug, PartialEq, Eq)]
+#[derive(Default, Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Abus {
     config: [u16; 4],
     refresh: u8,

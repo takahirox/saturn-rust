@@ -6,7 +6,7 @@ use std::collections::VecDeque;
 
 pub const BASE: u32 = 0xFFFF_FF40;
 
-#[derive(Clone, Copy, Default)]
+#[derive(Clone, Copy, Default, serde::Serialize, serde::Deserialize)]
 struct Conditions {
     address: [u32; 2],
     mask: [u32; 2],
@@ -16,7 +16,7 @@ struct Conditions {
     control: u16,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Ubc {
     address: [u32; 2],
     mask: [u32; 2],
@@ -31,7 +31,7 @@ pub(super) struct Ubc {
     last_write: u32,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum Master {
     Cpu,
     Dma,

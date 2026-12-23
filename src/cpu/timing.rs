@@ -258,7 +258,7 @@ pub(super) fn instruction(opcode: u16) -> Instruction {
 /// Programming Manual §7.5/fig.7.9. WB follows the successor's EX stage.
 /// A conflicting successor splits the slot once; repeated loads and MAC use
 /// the documented MA forwarding path. The state belongs to each CPU.
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct LoadPipeline {
     /// Bit index in the next instruction's EX register-use masks.
     dependency: u8,
@@ -270,6 +270,10 @@ pub(super) struct LoadPipeline {
     pub issue_overlap: u32,
 }
 impl LoadPipeline {
+    pub(super) fn state_valid(&self) -> bool {
+        self.dependency <= 33 && self.next_ex != Some(u64::MAX)
+    }
+
     /// A split IF has already consumed the preceding load's WB interlock.
     /// A retained MA/EX clock still needs the ordinary issue path.
     pub fn scalar_ready(&self) -> bool {

@@ -2,6 +2,27 @@
 use super::*;
 
 #[test]
+fn restore_rejects_inconsistent_sound_clocks_and_deadlines() {
+    let setup = |bus: &mut crate::bus::Bus| {
+        bus.sound.advance(1000).unwrap();
+        bus.sound.set_enabled(true).unwrap();
+        bus.sound.advance(10).unwrap();
+    };
+    for corrupt in [
+        (|s: &mut Sound| s.time += 1000) as fn(&mut Sound),
+        |s| s.time += 1, // Same SCSP tick, different board clock.
+        |s| s.scsp_tick += 1,
+        |s| s.next_cpu += 1,
+        |s| s.cpu_ticks = u64::MAX,
+        |s| s.first_cpu_request = Some(s.time),
+        |s| s.reset_output_end = Some(s.time - 1),
+        |s| s.ram_busy_until = u64::MAX,
+    ] {
+        crate::state::assert_rejected_progress(setup, |bus| corrupt(&mut bus.sound));
+    }
+}
+
+#[test]
 fn idle_sound_deadlines_keep_every_distributed_and_terminal_slot() {
     // Existing OP/LFO/output edge schedule, including both final edges.
     // Check every reference-clock position, including an unconsumed edge
