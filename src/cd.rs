@@ -144,6 +144,13 @@ pub struct CdBlock {
     response_latched: Cell<bool>,
     pending: Option<([u16; 4], u32)>,
     pending_cancelled: bool,
+    /// Commands the host has issued, and its accesses that changed the
+    /// block: neither is hardware state. Relaxed playback compares them
+    /// (see `wait_state`).
+    issued: u32,
+    host: Cell<u32>,
+    /// Changes the block made by itself, other than completing a command.
+    edges: Cell<u32>,
     status: u8,
     fad: u32,
     // Seek Home has no public position. Keep its origin separate from the
@@ -343,6 +350,9 @@ impl Default for CdBlock {
             report_phase: 0,
             pause_clocks: 0,
             quiet_clocks: None,
+            issued: 0,
+            host: Cell::new(0),
+            edges: Cell::new(0),
             #[cfg(any(test, feature = "kernel-experiment"))]
             quiet_clock_enabled: false,
             #[cfg(any(test, feature = "kernel-experiment"))]
@@ -396,6 +406,7 @@ impl Default for CdBlock {
 
 impl CdBlock {
     pub fn mount(&mut self, media: Media) {
+        self.edge();
         if self.cover_open {
             self.replace_open_media(Some(media));
             return;
@@ -429,6 +440,7 @@ impl CdBlock {
         if self.cover_open == open {
             return;
         }
+        self.edge();
         self.settle_quiet_clocks();
         self.cover_open = open;
         self.software_tray_open = false;
@@ -454,6 +466,7 @@ impl CdBlock {
         if !self.cover_open {
             return false;
         }
+        self.edge();
         self.settle_quiet_clocks();
         self.media = media;
         self.audio_track_at.set(None);
@@ -564,6 +577,7 @@ impl CdBlock {
         self.media.as_ref()
     }
     pub fn set_enabled(&mut self, enabled: bool) {
+        self.edge();
         if self.enabled && !enabled {
             self.settle_quiet_clocks();
             let media = self.media.take();
@@ -601,7 +615,70 @@ impl CdBlock {
         BusError::UnsupportedDevice { address, width }
     }
     fn raise(&self, bits: u16) {
+        if bits & !CMOK & !self.hirq.get() != 0 {
+            self.edge();
+        }
         self.hirq.set(self.hirq.get() | bits);
+    }
+    #[cfg(test)]
+    pub(crate) fn raise_for_test(&self, bits: u16) {
+        self.raise(bits);
+    }
+    #[cfg(test)]
+    pub(crate) fn edge_for_test(&self) {
+        self.edge();
+    }
+    fn edge(&self) {
+        self.edges.set(self.edges.get().wrapping_add(1));
+    }
+    fn host_access(&self) {
+        self.host.set(self.host.get().wrapping_add(1));
+    }
+    /// Commands issued so far, modulo 2^32.
+    pub(crate) fn issued(&self) -> u32 {
+        self.issued
+    }
+    /// Two counts that both stand still while the host can read nothing new
+    /// from the block but the completion of the outstanding command: the
+    /// host's own accesses that changed the block, and the block's own
+    /// changes (a sector, a drive or status transition, an interrupt
+    /// factor other than CMOK).
+    pub(crate) fn wait_state(&self) -> (u32, u32) {
+        (self.host.get(), self.edges.get())
+    }
+    /// The interrupt factors other than the command's completion.
+    pub(crate) fn wait_factors(&self) -> u16 {
+        self.hirq.get() & !CMOK
+    }
+    /// The host has just issued a query that changes nothing in the block:
+    /// Get CD Status or Get Sector Number, still outstanding, after it read
+    /// the previous response.
+    pub(crate) fn awaits_query(&self) -> bool {
+        self.enabled
+            && !self.response_latched.get()
+            && self
+                .pending
+                .is_some_and(|(command, _)| Self::plain_query(command))
+    }
+    /// The request registers hold such a query.
+    pub(crate) fn requests_query(&self) -> bool {
+        Self::plain_query(self.request)
+    }
+    fn plain_query(command: [u16; 4]) -> bool {
+        matches!(command[0] >> 8, 0x00 | 0x51)
+    }
+    /// Relaxed playback held the host at the issue of a query while the
+    /// block ran on. Issue it again now, as the host's next identical
+    /// iteration would have: the response is the present one. A query
+    /// still outstanding is left to complete.
+    pub(crate) fn reissue_query(&mut self) {
+        if !self.enabled || self.pending.is_some() || !self.requests_query() {
+            return;
+        }
+        self.settle_quiet_clocks();
+        self.hirq.set(self.hirq.get() & !CMOK);
+        self.response_latched.set(false);
+        self.pending = Some((self.request, 1075));
     }
     pub fn interrupt(&self) -> bool {
         self.enabled && self.hirq.get() & self.mask != 0
@@ -756,6 +833,7 @@ impl CdBlock {
     pub fn read16(&self, address: u32) -> Result<u16, BusError> {
         let value = self.peek16(address)?;
         if data_port(address) {
+            self.host_access();
             if let Some(t) = self
                 .transfer
                 .borrow_mut()
@@ -766,6 +844,7 @@ impl CdBlock {
                 t.position += 2;
             }
         } else if address == REGISTERS + 0x24 {
+            self.host_access();
             self.response_latched.set(false);
         }
         Ok(value)
@@ -814,6 +893,7 @@ impl CdBlock {
         if address & 1 != 0 {
             return Err(BusError::Unaligned { address, width: 2 });
         }
+        self.host_access();
         if data_port(address) {
             if let Some(t) = self.transfer.get_mut().as_mut().filter(|t| t.put.is_some())
                 && t.position + 2 <= t.bytes.len()
@@ -837,6 +917,7 @@ impl CdBlock {
                     // Bounded functional command latency within the documented
                     // command response envelope; no instantaneous host callback.
                     self.pending = Some((self.request, 1075));
+                    self.issued = self.issued.wrapping_add(1);
                 }
             }
             _ => return Err(Self::error(address, 2)),
@@ -919,11 +1000,15 @@ impl CdBlock {
             let drive_hz = 75 * u64::from(self.drive_speed());
             let report_hz = self.report_hz(drive_hz);
             let delta = self.phase_deadline(self.command_deadline(clocks), drive_hz);
+            if self.rw_active || !self.rw.is_idle() {
+                self.edge();
+            }
             self.rw.advance(delta, self.media.as_ref());
             if self.status == 1 && !self.playing {
                 self.pause_clocks += u64::from(delta);
                 if self.pause_clocks >= u64::from(self.standby_seconds) * HZ {
                     self.status = 2;
+                    self.edge();
                 }
             } else {
                 self.pause_clocks = 0;
@@ -932,9 +1017,11 @@ impl CdBlock {
             self.seeking = self.seeking.saturating_sub(delta);
             if was_seeking && self.seeking == 0 {
                 self.status = if self.playing { 3 } else { 1 };
+                self.edge();
             }
             if let Some((left, result)) = self.authentication {
                 if delta >= left {
+                    self.edge();
                     self.authentication = None;
                     self.authenticated = result;
                     self.status = 1;
@@ -949,6 +1036,7 @@ impl CdBlock {
             while self.phase >= HZ {
                 self.phase -= HZ;
                 if let Some((reverse, _)) = self.scan {
+                    self.edge();
                     // As with playback, replacement media bounds movement
                     // without overwriting retained host settings. The old
                     // lower bound can also be beyond the new disc's end.
@@ -971,6 +1059,7 @@ impl CdBlock {
                         self.raise(PEND);
                     }
                 } else if self.playing && self.seeking == 0 {
+                    self.edge();
                     self.drive_frame();
                 }
             }
@@ -988,6 +1077,7 @@ impl CdBlock {
             if let Some(job) = &mut self.copying {
                 job.clocks -= delta;
                 if job.clocks == 0 {
+                    self.edge();
                     self.copy_sector();
                 }
             }
@@ -997,6 +1087,7 @@ impl CdBlock {
                 if delta >= left {
                     self.pending = None;
                     if std::mem::take(&mut self.pending_cancelled) {
+                        self.edge();
                         self.report(false);
                         self.wait();
                     } else if !self.execute(cmd) {
@@ -1020,6 +1111,7 @@ impl CdBlock {
                     // priority over the older deferred command.
                     self.recognition = Some(remaining);
                 } else {
+                    self.edge();
                     self.recognition = None;
                     self.recognize_medium();
                     if let Some(packet) = self.deferred_drive.take() {
@@ -1463,6 +1555,7 @@ impl CdBlock {
         let Ok(raw) = media.raw_sector(self.fad) else {
             self.status = 9;
             self.playing = false;
+            self.edge();
             return [0; 2];
         };
         let i = self.audio_index * 4;
@@ -2633,6 +2726,144 @@ impl CdBlock {
         }
         self.fad = job.next;
         Some(false)
+    }
+}
+
+#[cfg(test)]
+mod wait_tests {
+    use super::*;
+
+    fn playing() -> CdBlock {
+        let data = [0; 2048 * 8];
+        let media = Media::cue(
+            "FILE \"data.bin\" BINARY\n  TRACK 01 MODE1/2048\n    INDEX 01 00:00:00\n",
+            &[("data.bin", &data)],
+        )
+        .unwrap();
+        let mut cd = CdBlock::default();
+        cd.mount(media);
+        cd.playing = true;
+        cd.status = 3;
+        cd.fad = 150;
+        cd.play_start = 150;
+        cd.end = 158;
+        cd
+    }
+    fn issue(cd: &mut CdBlock, command: u16) {
+        cd.write16(REGISTERS + 8, !CMOK).unwrap();
+        for (offset, word) in [(0x18, command << 8), (0x1C, 0), (0x20, 0), (0x24, 0)] {
+            cd.write16(REGISTERS + offset, word).unwrap();
+        }
+    }
+
+    #[test]
+    fn a_plain_query_changes_neither_count_by_completing() {
+        for command in [0x00, 0x51] {
+            let mut cd = CdBlock::default();
+            cd.write16(REGISTERS + 8, 0).unwrap();
+            let issued = cd.issued();
+            issue(&mut cd, command);
+            assert_eq!(cd.issued(), issued + 1);
+            assert!(cd.awaits_query() && cd.requests_query());
+            let (state, factors) = (cd.wait_state(), cd.wait_factors());
+            cd.advance(1075);
+            assert_eq!(cd.peek16(REGISTERS + 8).unwrap() & CMOK, CMOK);
+            assert_eq!(cd.wait_state(), state, "command {command:#x}");
+            assert_eq!(cd.wait_factors(), factors);
+            // The completed query is no longer awaited.
+            assert!(!cd.awaits_query());
+        }
+    }
+
+    #[test]
+    fn the_host_count_follows_every_access_that_changes_the_block() {
+        let mut cd = CdBlock::default();
+        let host = |cd: &CdBlock| cd.wait_state().0;
+        let before = host(&cd);
+        // Reads of the factors, the mask and CR1 to CR3 change nothing.
+        for offset in [8, 12, 0x18, 0x1C, 0x20] {
+            cd.read16(REGISTERS + offset).unwrap();
+        }
+        assert_eq!(host(&cd), before);
+        // The read of CR4 releases the response; every write counts.
+        cd.read16(REGISTERS + 0x24).unwrap();
+        assert_eq!(host(&cd), before + 1);
+        issue(&mut cd, 0);
+        assert_eq!(host(&cd), before + 6);
+        // The block's own count did not move.
+        assert_eq!(cd.wait_state().1, CdBlock::default().wait_state().1);
+    }
+
+    #[test]
+    fn the_blocks_own_count_follows_what_a_query_can_report() {
+        // A sector: the position and the buffer change.
+        let mut cd = playing();
+        cd.write16(REGISTERS + 8, 0xFFFF).unwrap();
+        let (edges, fad) = (cd.wait_state().1, cd.fad);
+        let to_sector = cd.clocks_to_event();
+        cd.advance(to_sector - 1);
+        assert_eq!((cd.wait_state().1, cd.fad), (edges, fad));
+        cd.advance(1);
+        assert_ne!(cd.fad, fad);
+        assert_ne!(cd.wait_state().1, edges);
+
+        // An interrupt factor that was clear, but not one that stays set.
+        let cd = CdBlock::default();
+        cd.hirq.set(0);
+        let edges = cd.wait_state().1;
+        cd.raise(SCDQ);
+        assert_eq!(cd.wait_state().1, edges + 1);
+        cd.raise(SCDQ);
+        cd.raise(CMOK);
+        assert_eq!(cd.wait_state().1, edges + 1);
+        assert_eq!(cd.wait_factors(), SCDQ);
+
+        // The cover, the medium and a seek's end.
+        let mut cd = playing();
+        let edges = cd.wait_state().1;
+        cd.set_cover_open(true);
+        assert_ne!(cd.wait_state().1, edges);
+        let mut cd = playing();
+        cd.seeking = 100;
+        let edges = cd.wait_state().1;
+        cd.advance(100);
+        assert_ne!(cd.wait_state().1, edges);
+    }
+
+    #[test]
+    fn a_reissued_query_answers_with_the_present_state() {
+        let mut cd = CdBlock::default();
+        issue(&mut cd, 0);
+        let status = |cd: &CdBlock| cd.peek16(REGISTERS + 0x18).unwrap() >> 8;
+        // Still outstanding: left to complete.
+        cd.advance(1000);
+        cd.reissue_query();
+        cd.advance(75);
+        assert_eq!(cd.peek16(REGISTERS + 8).unwrap() & CMOK, CMOK);
+        let closed = status(&cd);
+        // Completed, and the cover opened since: issued again, it reports
+        // the open cover after the command latency.
+        cd.set_cover_open(true);
+        assert_eq!(status(&cd), closed);
+        let (issued, host) = (cd.issued(), cd.wait_state().0);
+        cd.reissue_query();
+        assert_eq!(cd.peek16(REGISTERS + 8).unwrap() & CMOK, 0);
+        assert!(cd.awaits_query());
+        // Neither a command of the host's nor one of its accesses.
+        assert_eq!((cd.issued(), cd.wait_state().0), (issued, host));
+        cd.advance(1074);
+        assert_eq!(cd.peek16(REGISTERS + 8).unwrap() & CMOK, 0);
+        cd.advance(1);
+        assert_eq!(cd.peek16(REGISTERS + 8).unwrap() & CMOK, CMOK);
+        assert_eq!(status(&cd), 6);
+
+        // Any other request is not issued again.
+        let mut cd = CdBlock::default();
+        issue(&mut cd, 0x01);
+        cd.advance(1075);
+        cd.reissue_query();
+        assert!(!cd.awaits_query());
+        assert_eq!(cd.peek16(REGISTERS + 8).unwrap() & CMOK, CMOK);
     }
 }
 
