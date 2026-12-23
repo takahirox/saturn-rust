@@ -2879,7 +2879,36 @@ impl CpuBus<'_> {
         }
         LEAN_REFILL
     }
+    // Lean playback's accesses outside Work RAM, and stores the bus must
+    // see: kept out of the run loop, which is faster in Wasm without them.
+    #[cold]
+    #[inline(never)]
+    fn lean_fetch_bios(&self, pc: u32) -> Option<u16> {
+        Some(u16::from_be_bytes(self.bus.read::<2>(pc).ok()?))
+    }
+    #[cold]
+    #[inline(never)]
+    fn lean_read_bios(&self, address: u32, width: u32) -> u32 {
+        match width {
+            1 => u32::from(self.bus.read::<1>(address).expect("BIOS read")[0]),
+            2 => u32::from(u16::from_be_bytes(
+                self.bus.read::<2>(address).expect("BIOS read"),
+            )),
+            _ => u32::from_be_bytes(self.bus.read::<4>(address).expect("BIOS read")),
+        }
+    }
+    #[cold]
+    #[inline(never)]
+    fn lean_write_bus(&mut self, address: u32, width: u32, value: u32) {
+        match width {
+            1 => self.write(address, [value as u8]),
+            2 => self.write(address, (value as u16).to_be_bytes()),
+            _ => self.write(address, value.to_be_bytes()),
+        }
+        .expect("RAM writes cannot fail");
+    }
     /// The Work RAM behind a cacheable or cache-through address.
+    #[inline(always)]
     fn lean_ram(&self, address: u32) -> Option<(&[u8; WRAM_SIZE], usize)> {
         let ram = if address & HIGH_MASK == HIGH_WRAM {
             &self.bus.high
@@ -3638,7 +3667,7 @@ impl Memory for CpuBus<'_> {
         if pc & BIOS_MASK != 0 {
             return None;
         }
-        Some(u16::from_be_bytes(self.bus.read::<2>(pc).ok()?))
+        self.lean_fetch_bios(pc)
     }
     #[inline(always)]
     fn lean_read(&self, address: u32, width: u32) -> u32 {
@@ -3650,13 +3679,7 @@ impl Memory for CpuBus<'_> {
             debt.set(debt.get() + self.lean_refill(address >> 4));
         }
         let Some((ram, offset)) = self.lean_ram(address) else {
-            return match width {
-                1 => u32::from(self.bus.read::<1>(address).expect("BIOS read")[0]),
-                2 => u32::from(u16::from_be_bytes(
-                    self.bus.read::<2>(address).expect("BIOS read"),
-                )),
-                _ => u32::from_be_bytes(self.bus.read::<4>(address).expect("BIOS read")),
-            };
+            return self.lean_read_bios(address, width);
         };
         match width {
             1 => u32::from(ram[offset]),
@@ -3687,12 +3710,7 @@ impl Memory for CpuBus<'_> {
             }
             return;
         }
-        match width {
-            1 => self.write(address, [value as u8]),
-            2 => self.write(address, (value as u16).to_be_bytes()),
-            _ => self.write(address, value.to_be_bytes()),
-        }
-        .expect("RAM writes cannot fail");
+        self.lean_write_bus(address, width, value);
     }
     fn lean_enter(&mut self) {
         // Only an on-chip access, which ends a lean run, changes either.
