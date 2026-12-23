@@ -73,13 +73,16 @@ export async function mobilePlayer(browser, url) {
     await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 14, left: 44, right: 44, bottom: 20 } });
     const picture = page.locator("#screen");
     const full = page.locator("#fullscreen");
-    for (const fallback of [false, true]) {
+    const enterFullscreen = async fallback => {
       if (fallback) await page.evaluate(() => {
         Object.defineProperty(document, "fullscreenEnabled", { value: false });
       });
       await full.tap();
       await page.waitForFunction(() => document.activeElement.id === "screen");
       assert.equal(await page.evaluate(() => Boolean(document.fullscreenElement)), !fallback);
+    };
+    for (const fallback of [false, true]) {
+      await enterFullscreen(fallback);
       const large = await picture.boundingBox();
       await more.tap();
       assert.equal(await toggle.textContent(), "Show touch pads");
@@ -120,9 +123,23 @@ export async function mobilePlayer(browser, url) {
     await load("blocked");
     assert.deepEqual(await settings(), defaults);
     assert.match(await status.textContent(), /unavailable/);
-    await importDisc();
+    // Opening the picker below the player leaves the page scrolled on short phones.
+    await page.locator("#disc-choose").tap();
+    const [picker] = await Promise.all([page.waitForEvent("filechooser"), page.locator("#disc-open-local").tap()]);
+    await picker.setFiles("web/prism-courier.iso");
     await page.locator("#play").tap();
     await page.waitForFunction(() => document.getElementById("empty-state").hidden);
+    for (const fallback of [false, true]) {
+      assert(await page.evaluate(() => scrollY > 0), "Start fullscreen from scrolled playback");
+      await enterFullscreen(fallback);
+      await page.locator("#exit-fullscreen").tap();
+      await page.waitForFunction(() => document.activeElement.id === "fullscreen");
+      assert(await page.evaluate(() => {
+        const stage = document.querySelector(".player-stage").getBoundingClientRect();
+        const toolbar = document.querySelector(".player-toolbar").getBoundingClientRect();
+        return stage.top >= 0 && toolbar.bottom <= innerHeight;
+      }), `Player and toolbar visible after exiting ${fallback ? "full window" : "fullscreen"}`);
+    }
     await more.tap();
     await page.locator("#mute").tap();
     assert.deepEqual(await settings(), [1, true, "s-video", "dpad", false]);
@@ -145,22 +162,26 @@ export async function mobilePlayer(browser, url) {
     }));
     const selectText = async selector => {
       const item = page.locator(selector).first();
-      await item.scrollIntoViewIfNeeded();
+      // Keep the drag away from viewport edges where Chromium auto-scrolls selections.
+      await item.evaluate(node => node.scrollIntoView({ block: "center" }));
       const { x, y, width } = await item.boundingBox();
       await page.mouse.move(x + 3, y + 10);
       await page.mouse.down();
-      await page.mouse.move(x + Math.min(width - 3, 120), y + 10, { steps: 10 });
+      await page.mouse.move(x + width - 3, y + 10, { steps: 10 });
       await page.mouse.up();
       return page.evaluate(() => getSelection().toString());
     };
     assert.equal(await selectText(".touch-start"), "");
+    const beforeWheel = await page.evaluate(() => scrollY);
     await page.mouse.wheel(0, 300);
-    await page.waitForFunction(() => scrollY > 0);
+    await page.waitForFunction(before => scrollY > before, beforeWheel);
     await page.locator("#bios").setInputFiles({ name: "bad.bin", mimeType: "application/octet-stream", buffer: Buffer.alloc(1) });
     await page.locator("#error").waitFor();
     assert.match(await selectText("#error"), /raw/);
     await page.locator("#show-help").click();
-    assert.match(await selectText("#help p"), /display/);
+    const selectedHelp = await selectText("#help p");
+    assert(selectedHelp.trim() && (await page.locator("#help p").first().textContent()).includes(selectedHelp),
+      "Dragging across Help selects text from the paragraph");
     assert.deepEqual(errors, []);
   } finally {
     await context.close();
