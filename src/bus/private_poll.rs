@@ -665,6 +665,62 @@ impl Machine {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn restored_private_code_proof_expires_in_a_fresh_process() {
+        // Isolate both counters from other tests. The reader must allocate
+        // revision 1 when rebuilding the proof, before the first code write.
+        const PHASE: &str = "SATURN_POLL_STATE_PHASE";
+        const FILE: &str = "SATURN_POLL_STATE_FILE";
+        let Ok(phase) = std::env::var(PHASE) else {
+            let path =
+                std::env::temp_dir().join(format!("saturn-poll-{}.state", std::process::id()));
+            for phase in ["save", "load"] {
+                let status = std::process::Command::new(std::env::current_exe().unwrap())
+                    .arg("--exact")
+                    .arg(std::thread::current().name().unwrap())
+                    .env(PHASE, phase)
+                    .env(FILE, &path)
+                    .status()
+                    .unwrap();
+                if phase == "load" {
+                    std::fs::remove_file(&path).unwrap();
+                }
+                assert!(status.success(), "{phase}");
+            }
+            return;
+        };
+        let path = std::env::var_os(FILE).unwrap();
+        let mut m = crate::scheduling_tests::cached_pair(
+            &[0x7001, 0x7101, 0x7201, 0xAFFB, 9],
+            &[0x60F0, 0xC880, 0x89FC, 0xAFFB, 9],
+        );
+        m.mode = Some(crate::BootMode::HlePrototype);
+        m.slave = Cpu::start(HIGH_WRAM + 0x100, onchip::FRT + 1);
+        m.slave.prime_fetch(&m.bus.for_cpu(Processor::Slave));
+        if phase == "load" {
+            m = m.prepare_state(&std::fs::read(&path).unwrap()).unwrap();
+        }
+        let mut context = Context::default();
+        let index = context.prepare(&m, m.bus.private_probe_span()).unwrap();
+        assert!(context.templates[index].matches(&m));
+        assert_eq!(context.templates[index].code_revision.get(), 1);
+        if phase == "save" {
+            use std::io::Write;
+            std::fs::File::create_new(path)
+                .unwrap()
+                .write_all(&m.save_state().unwrap())
+                .unwrap();
+        }
+        m.bus
+            .for_cpu(Processor::Slave)
+            .write16(HIGH_WRAM + 0x106, 0xE011)
+            .unwrap();
+        assert!(!context.templates[index].matches_code(&m.bus.cache[1].borrow()));
+        assert_eq!(m.bus.cache[1].borrow().code_revision(), 2);
+        assert!(!context.templates[index].matches(&m));
+    }
+
     #[test]
     fn private_poll_templates_recheck_ftcsr_and_resident_code() {
         for change in [0, 1, 2] {

@@ -298,7 +298,7 @@ async function stop() {
   playing = false;
   await run;
   // Paused operations observe canonical Sound on this Machine.
-  sound?.settle();
+  await sound?.settleAtBoundary();
   try { await drain(); }
   catch (error) {
     if (error !== video.error) throw error;
@@ -359,10 +359,11 @@ function thumbnail({ pixels, width, height }) {
 }
 
 async function savePoint({ action, session, target: id }) {
+  const started = performance.now();
+  await stop();
   const automatic = action === "checkpoint";
   await Promise.all([saves.flush(), sound.waitForSettlement()]);
   if (saves.error) throw saves.error;
-  const started = performance.now();
   video.activate();
   machine.flush_video_output();
   const rendering = video.state("capture", { boundary: machine.video_boundary(), preview: !automatic });
@@ -438,7 +439,6 @@ async function stateCommand(data) {
       case "export": return await states.read("manual/" + data.target);
       case "recovery": return await states.read("recovery");
       case "checkpoint": case "save":
-        await stop();
         return await savePoint(data);
       case "resume": case "load": case "import":
         await stop();

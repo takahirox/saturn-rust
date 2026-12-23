@@ -4,7 +4,7 @@ const clock = words => BigInt(words[0]) | BigInt(words[1]) << 32n;
 const pumpChannel = new MessageChannel();
 let actor = null, owned = false, job = 0, end = 0n, first = true, finished = false;
 // Relaxed playback: follows Main's ordered records (sound/remote.rs).
-let remote = null;
+let remote = null, pcmReplies = 0;
 const ready = init().then(() => {
   actor=new SoundDeltaOwner(); remote=new RemoteSoundOwner(); self.postMessage({type:"ready"});
 })
@@ -29,12 +29,15 @@ function relaxed(data) {
     if (data.type==="remote-records") {
       remote.receive(data.records);
       const pcm=remote.take_pcm();
-      if (pcm.length) self.postMessage({type:"remote-pcm",interval:remote.interval(),pcm},[pcm.buffer]);
+      if (pcm.length) {
+        self.postMessage({type:"remote-pcm",interval:remote.interval(),pcm},[pcm.buffer]);
+        pcmReplies++;
+      }
     } else if (data.type==="remote-finish") {
       const packet=remote.finish(data.at), pcm=remote.take_pcm();
-      self.postMessage({type:"remote-state",job:data.job,pcm,packet},[pcm.buffer,packet.buffer]);
+      self.postMessage({type:"remote-state",job:data.job,pcmReplies,pcm,packet},[pcm.buffer,packet.buffer]);
     } else {
-      remote.free(); remote=new RemoteSoundOwner();
+      remote.free(); remote=new RemoteSoundOwner(); pcmReplies=0;
     }
   } catch(error) { self.postMessage({type:"remote-error",message:String(error?.message??error).slice(0,1024)}); }
 }

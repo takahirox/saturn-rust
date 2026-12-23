@@ -16,8 +16,12 @@ the preview. Delete requires confirmation. Export before clearing site data.
 
 The playback Worker serializes commands. It finishes an in-flight field,
 takes canonical Sound back (including recorded writes and pending sample
-work), and waits for the bounded presentation and PCM receipts. A Sound
-acknowledgment follows all preceding records and replies. A renderer
+work), and waits for the bounded presentation and PCM receipts. In relaxed
+playback the active Sound owner returns its state at the final field clock
+after the preceding writes and PCM replies. Main checks the reply count
+before accepting the delta. A failed return or missing audio falls back to
+local replay of the outstanding interval, which can still stall playback.
+A Sound acknowledgment fences earlier replies before encoding. A renderer
 request follows the last flushed video chunk on the same ordered channel.
 The renderer checks the field count and captures its own raster, scanout,
 sprites and memory. The board keeps its producer-side journal state.
@@ -33,7 +37,9 @@ optimizations are excluded. Controller protocol work already sampled by
 the guest remains part of the device. The CPU compiler starts with an
 empty map and fresh profiling data. If compilation failed before capture,
 resident workloads stay on lean timing after restore. Fresh video row
-caches rebuild on scanout.
+caches rebuild on scanout. The SH-2 cache keeps its resident instructions,
+but its process-local code revision is written as zero and ignored on load.
+Rebuilt polling templates must check the actual instruction bytes again.
 
 Loading prepares a separate board against the already mounted immutable
 media and stages a separate renderer. The player validates both records,
@@ -112,7 +118,9 @@ states, then retry. Clearing site data removes all local copies.
 
 ## Reproducing the checks
 
-Run `cargo test --locked --all-features --test save_states --test cdda --test chd --test scsp_dma`.
+Run `cargo test --locked --all-features --lib -- private_poll remote_sound_tests`
+for the fresh-process polling regression and Sound owner checks. Run
+`cargo test --locked --all-features --test save_states --test cdda --test chd --test scsp_dma`.
 These original guests exercise the two processors, ordered video and Sound,
 mid-transfer DMA and 68000 output, mixed data and audio, mid-sector
 de-emphasis, open cover and ejection, and media and format rejection.
@@ -124,6 +132,12 @@ configuration and media mismatches, and offline Play and Pause.
 The full browser suite also checks raw save management, local libraries,
 live disc exchange and playback.
 
+Run `BROWSER_CHANNEL=chrome node scripts/benchmark-player.mjs --scsp-checkpoints`
+to exercise the original scsp-clock guest through startup, two scheduled
+saves 30 seconds apart and Pause. The regression checks that Sound returns
+from the worker without local replay over the full interval. Timing is
+reported separately so a busy host does not set the performance target.
+
 ## Local measurements
 
 On an Apple Silicon desktop host, the all-feature native Hardware Lab
@@ -131,16 +145,30 @@ round trips used 5,353,953 to 5,364,232 bytes including Power Memory.
 One run took 14–15 ms to capture and about 12 ms to prepare. Concurrent
 test load increased individual observations to 29 ms.
 
+Browser capture time includes stopping at a field boundary, settling Sound,
+draining presentation, flushing console saves and capturing both records.
+The full request includes hashing and the IndexedDB commit. The longest
+presentation gap overlapping each request includes the next frame after
+the receipt. Playback can restart before the commit.
+
+In Chrome 159, scsp-clock advanced 1,794 fields in 30.002 seconds between
+scheduled saves. Sound returned once over that interval with zero local
+replays. The second scheduled save used 6,443,186 bytes, took 25.5 ms to
+capture and 35.6 ms through commit, and had a 31.4 ms presentation gap.
+The startup save had a 71.7 ms gap. Neither 31-second window added audio
+underflows or dropped frames. The earlier synchronous replay had produced
+a 1,907 ms gap and 75,264 additional underflow frames in review.
+
 The original runtime-loop workload in Chrome 159 with
 `node scripts/benchmark-player.mjs --states --warmup=30 --seconds=4 --runs=2`
-produced a 6,440,230-byte running checkpoint. Capture took 32.9 ms and
-the full request took 57.2 ms. The paused checkpoint took 11.7 and 20 ms
-respectively. Restore took 48.3 ms. Wasm linear memory high-water marks
+produced a 6,440,242-byte running checkpoint. Capture took 51.2 ms and
+the full request took 61.2 ms. The paused checkpoint took 12 and 19.4 ms
+respectively. Restore took 77.3 ms. Wasm linear memory high-water marks
 were 21,102,592 bytes for playback, 13,041,664 for video and 4,259,840 for
 Sound. These exclude JS, browser storage buffers and graphics allocations.
-The two windows averaged 59.6 fields/s with no observed audio drops or
-underflows. Maximum presentation gaps were 52.2 ms during the window with
-capture and 22.4 ms during the next window. The 30-second interval limits
+The two windows averaged 59.5 fields/s with no observed audio drops or
+underflows. Maximum presentation gaps were 61.5 ms during the window with
+capture and 19 ms during the next window. The 30-second interval limits
 these hitches and write volume while leaving room for lifecycle saves.
 The player hashes large media on mount, which can increase load time.
 Pixel 7-class performance and installed mobile PWA storage behavior still

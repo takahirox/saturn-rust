@@ -168,9 +168,26 @@ struct LoopTouches {
     contents_version: u64,
 }
 
+// Keep the SRMACH04 word, but never reuse proofs from another process's
+// NEXT_CODE_REVISION sequence, including those in earlier state files.
+mod revision_state {
+    use super::AtomicU32;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    pub fn serialize<S: Serializer>(_: &AtomicU32, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_u32(0)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<AtomicU32, D::Error> {
+        u32::deserialize(deserializer)?;
+        Ok(AtomicU32::new(0))
+    }
+}
+
 #[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct Cache {
     loop_touches: Option<LoopTouches>,
+    #[serde(with = "revision_state")]
     code_revision: AtomicU32,
     control: u8,
     /// Lean relaxed playback: every access misses and nothing is filled, as
