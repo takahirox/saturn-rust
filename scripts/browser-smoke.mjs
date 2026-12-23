@@ -274,6 +274,9 @@ with BrowserServer(("127.0.0.1", 0), SimpleHTTPRequestHandler) as server:
   const responsive = async (isPlay) => {
     for (const [width, height] of [[1440, 900], [768, 1024], [390, 844]]) {
       await page.setViewportSize({ width, height });
+      // The page moves its controls on a media query change and scrolls the
+      // stage from a ResizeObserver, both in the frame after the resize.
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       const layout = await page.evaluate(() => {
         const canvas = document.getElementById("screen");
         const rect = canvas.getBoundingClientRect();
@@ -304,9 +307,13 @@ with BrowserServer(("127.0.0.1", 0), SimpleHTTPRequestHandler) as server:
         const control = page.locator(`#${id}`);
         assert(await control.isVisible(), `Missing ${id} at ${width}`);
         // Chromium can round the intersection of a control clipped by <1 CSS px
-        // to "fully visible". Center explicitly before checking exact bounds.
-        await control.evaluate((element) => element.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" }));
-        const rect = await control.boundingBox();
+        // to "fully visible". Center explicitly before checking exact bounds,
+        // and read them in the same task so nothing the page does comes between.
+        const rect = await control.evaluate((element) => {
+          element.scrollIntoView({ block: "center", inline: "nearest", behavior: "instant" });
+          const { x, y, width, height } = element.getBoundingClientRect();
+          return { x, y, width, height };
+        });
         assert(rect.x >= 0 && rect.x + rect.width <= width && rect.y >= 0 && rect.y + rect.height <= height, `Clipped ${id} at ${width}×${height}: ${JSON.stringify(rect)}`);
       }
       const boxes = await page.evaluate((ids) => ids.map((id) => {
