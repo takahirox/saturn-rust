@@ -9435,8 +9435,8 @@ Against the exact scheduler the count register is never behind and at
 most one unit ahead at every step, and a block ends at the same clock:
 for 320 units over 81 refresh periods from 52 to 1,012 clocks and
 without a timer, under two patterns of span lengths, and for the 9,200
-units of a page upload at three timer settings. The exact scheduler and
-relaxed playback outside the lean tier do not hold.
+units of a page upload at two timer periods and without a timer. The
+exact scheduler and relaxed playback outside the lean tier do not hold.
 
 The relaxed single beats, which relaxed playback outside the lean tier
 takes for whatever is not a whole unit and which the other tests
@@ -9570,7 +9570,7 @@ keeping a hold through a cancelled transaction; rejecting a restored
 hold, or accepting one of any length or for any processor; sending the
 renderer less than a unit; miscounting the fast writes or the Sound
 rendezvous; and taking a unit with less than a unit left to count.
-Seven are not shown to be needed by a test and are kept as conservative
+Ten are not shown to be needed by a test and are kept as conservative
 or redundant: the flush before a run of units (the tests compare VRAM,
 not pictures, and Machi's route gives the same picture in every field
 without it, with the renderer on the video transport or inside the
@@ -9578,8 +9578,13 @@ board); releasing the bus in the timing plan before a unit's first
 shared beat (the refresh that leaves the bus unowned has already reset
 the BSC's history); the two refusals of burst mode (no whole unit was
 taken in a burst with either or both removed); the refusal of a second
-enabled channel and of mirrored addresses; and reading the bank's
-access timings over the whole span instead of what is left of it.
+enabled channel and of mirrored addresses; reading the bank's access
+timings over the whole span instead of what is left of it; keeping an
+on-chip access of the holding processor from starting during a hold, in
+the CPU's and in the DMAC's allocation (the DMAC's own request for the
+internal bus already keeps a journalled access out until the hold and
+the next unit's reads are over, and lean playback issues none); and
+refusing to hold a unit of more than 1,024 clocks (none is that long).
 
 A save state can hold a unit in flight. `Owner::DmacUnit` is appended
 to the owner's variants, so boards of revision 05 written before this
