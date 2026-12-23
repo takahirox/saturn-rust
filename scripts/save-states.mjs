@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { waitForLoadedDisc, waitForGuest } from "./browser-transport.mjs";
+import { bios } from "./console-saves.mjs";
 
 // CRC-32/ISO-HDLC for the state records. Node 18 lacks zlib.crc32.
 const crcTable = Uint32Array.from({ length: 256 }, (_, value) => {
@@ -117,7 +118,44 @@ export async function denySessionDiscard(page) {
   });
 }
 
+async function rotationStates(browser, base) {
+  const buffer = await bios("sprite-rotation16");
+  for (const query of ["", "?cpu=timed", "?timing=exact"]) {
+    const context = await browser.newContext();
+    try {
+      const page = await context.newPage();
+      await page.goto(base + query);
+      await page.waitForFunction(() => !document.querySelector("#backup-controls").disabled);
+      await page.locator("#bios").setInputFiles({ name: "rotation.bin", mimeType: "application/octet-stream", buffer });
+      await page.waitForFunction(() => !document.querySelector("#play").disabled);
+      await page.evaluate(async () => {
+        const { emulator } = await import("./app.js");
+        const advance = fields => emulator.client.advance(fields, { inspect: false });
+        const same = (a, b) => a.length === b.length && a.every((byte, i) => byte === b[i]);
+        // Field 2 has consumed the guest's last RPRCTL requests in the
+        // renderer. The board still holds the written value.
+        await advance(2);
+        const captured = await emulator.framebuffer();
+        const { id } = await emulator.saveState("save");
+        await emulator.saveState("checkpoint", { session: { playing: false } });
+        await advance(1);
+        const next = await emulator.framebuffer();
+        if (same(captured, next)) throw new Error("Expected rotation guest to change the next field");
+        for (const action of ["resume", "load"]) {
+          const restored = await emulator.saveState(action, action === "load" ? { id } : {});
+          if (restored.view.frames !== 2 || !same(restored.pixels, captured)) {
+            throw new Error(action + " lost the captured rotation field");
+          }
+          await advance(1);
+          if (!same(await emulator.framebuffer(), next)) throw new Error(action + " changed rotation continuation");
+        }
+      });
+    } finally { await context.close(); }
+  }
+}
+
 export async function saveStates(browser, base) {
+  await rotationStates(browser, base);
   const context = await browser.newContext({ serviceWorkers: "allow" });
   const page = await context.newPage();
   const errors = [];
