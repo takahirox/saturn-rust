@@ -6,6 +6,9 @@ use super::{Layer, Vdp2};
 use crate::vdp1::Vdp1;
 use std::cell::RefCell;
 
+pub(super) const RPRCTL: usize = 0xB2;
+pub(super) const RPRCTL_REQUESTS: u16 = 0x0707;
+
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(super) struct RotationSample {
     pub image: super::fetch::NormalSample,
@@ -103,7 +106,7 @@ impl Vdp2 {
                 .previous
                 .map_or(image_y, |old| image_y.saturating_sub(row(old)));
             for parameter in 0..2 {
-                let control = self.word(0xB2) >> (parameter * 8);
+                let control = self.word(RPRCTL) >> (parameter * 8);
                 for (i, offset) in [0, 4, 0x54].into_iter().enumerate() {
                     let raw = self.rotation_long(parameter, offset);
                     let start = if i == 2 {
@@ -140,7 +143,7 @@ impl Vdp2 {
         // ST-058-R2 §6.3 pp.157–158: each request clears simultaneously
         // with the next parameter read (including field initialization).
         // Only raster reads enter here; writes and debugger renders do not.
-        self.registers[0xB2 / 2] &= !0x0707;
+        self.registers[RPRCTL / 2] &= !RPRCTL_REQUESTS;
         self.rotation_read.previous = Some(y);
         self.rotation_read.line = Some(y);
         // The line-start coefficient is read whatever the bank roles. It
@@ -186,7 +189,7 @@ impl Vdp2 {
             signed(raw & 0x1FFFFFC0, 29)
         };
         start
-            + if self.word(0xB2) >> (parameter * 8) & (1 << index) == 0 {
+            + if self.word(RPRCTL) >> (parameter * 8) & (1 << index) == 0 {
                 self.rotation_delta(parameter, index) * y as i64
             } else {
                 0
@@ -238,7 +241,7 @@ impl Vdp2 {
         }
     }
     pub(super) fn validate_rotation(&self) -> Result<(), String> {
-        if self.word(0xB2) & !0x707 != 0 {
+        if self.word(RPRCTL) & !RPRCTL_REQUESTS != 0 {
             return Err("Reserved VDP2 rotation parameter reload bits".into());
         }
         if self.word(0x20) & 0x30 == 0 {
@@ -726,6 +729,21 @@ mod tests {
                 v.literal_rotation_coordinates(0, 23, y, None, false)
             );
         }
+    }
+
+    #[test]
+    fn video_boundary_excludes_only_one_shot_requests() {
+        let raster = crate::timing::Raster::default();
+        let mut v = Vdp2::default();
+        let initial = v.video_boundary(&raster, true);
+        v.write16(VDP2 + 0xB2, 0x0707).unwrap();
+        assert_eq!(v.video_boundary(&raster, true), initial);
+        assert_eq!(v.word(0xB2), 0x0707);
+        v.write16(VDP2 + 0xB2, 0x0800).unwrap();
+        assert_ne!(v.video_boundary(&raster, true), initial);
+        v.write16(VDP2 + 0xB2, 0).unwrap();
+        v.write16(VDP2 + 0xB0, 1).unwrap();
+        assert_ne!(v.video_boundary(&raster, true), initial);
     }
 
     #[test]

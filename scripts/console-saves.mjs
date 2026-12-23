@@ -761,7 +761,7 @@ async function sessionRecovery(page, url, storedImages) {
   assert.deepEqual(await digests(page), storedImages);
 }
 
-async function bios(fixture = "cartridge") {
+export async function bios(fixture = "cartridge") {
   const bytes = Buffer.alloc(524288);
   for (const line of (await readFile(`tests/fixtures/${fixture}.hex`, "utf8")).trim().split("\n").slice(1)) {
     const [at, ...words] = line.split(/\s+/).map(word => parseInt(word, 16));

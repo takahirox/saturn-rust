@@ -188,10 +188,13 @@ impl Vdp2 {
         self.pal == raster.pal && self.word(0) == raster.mode && self.clocked != lines
     }
 
-    #[cfg(all(feature = "video-worker", target_arch = "wasm32"))]
+    #[cfg(any(test, all(feature = "video-worker", target_arch = "wasm32")))]
     pub(crate) fn video_boundary(&self, raster: &crate::timing::Raster, lines: bool) -> Vec<u8> {
-        // Compare the exact shared state, including the full u64 field count.
-        bincode::serialize(&(raster, lines, &self.registers[..])).unwrap()
+        // Only the renderer consumes RPRCTL requests on raster reads. Mask
+        // them for comparison while preserving each owner's actual state.
+        let mut shared = self.registers;
+        shared[rotation::RPRCTL / 2] &= !rotation::RPRCTL_REQUESTS;
+        bincode::serialize(&(raster, lines, &shared[..])).unwrap()
     }
 
     pub(crate) fn state_valid(&self) -> bool {
