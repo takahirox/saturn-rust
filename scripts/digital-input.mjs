@@ -570,7 +570,7 @@ async function touchInput(browser, url, rom) {
 
     await rotate(320, 568);
     await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { left: 30, right: 30 } });
-    await wait(() => document.getElementById("player-shell").clientWidth === 260);
+    await wait(() => document.querySelector(".player-stage").clientWidth === 260);
     await page.evaluate(() => scrollTo(0, 0));
     await down(await point("#dpad", 1, .97, .83));
     await packet([0x5f, 0xff], false, "Inset portrait lower-right D-pad corner sends Down+Right");

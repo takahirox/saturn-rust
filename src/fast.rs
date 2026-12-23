@@ -775,13 +775,27 @@ impl Machine {
         if !self.bus.relaxed_tier_allowed(processor) {
             return Relaxed::Declined;
         }
+        // One copy of the run loop a tier: each inlines its own step.
+        if self.fast.lean_now && self.bus.lean_allowed(processor) {
+            self.fast_tier_run::<true>(processor, end, single)
+        } else {
+            self.fast_tier_run::<false>(processor, end, single)
+        }
+    }
+    #[inline(never)]
+    fn fast_tier_run<const LEAN: bool>(
+        &mut self,
+        processor: Processor,
+        end: u64,
+        single: bool,
+    ) -> Relaxed {
         let i = processor as usize;
         let cpu = if processor == Processor::Slave {
             &mut self.slave
         } else {
             &mut self.cpu
         };
-        let lean = self.fast.lean_now && self.bus.lean_allowed(processor);
+        let lean = LEAN;
         let mut bus = self.bus.for_cpu(processor);
         let time = &mut self.fast.time[i];
         let mut retired = 0;
@@ -803,7 +817,7 @@ impl Machine {
         loop {
             bus.set_fast_time(*time);
             let pc = cpu.state().pc;
-            let step = if lean {
+            let step = if LEAN {
                 cpu.step_lean(&mut bus)
             } else {
                 cpu.step_relaxed(&mut bus)
