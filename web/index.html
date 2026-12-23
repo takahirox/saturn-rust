@@ -24,11 +24,32 @@
       <section class="player-column" aria-label="Saturn player">
         <div id="player-shell" class="player-shell">
           <div class="player-stage">
-            <div class="display-well">
-              <div class="display-surround">
-                <canvas id="screen" width="320" height="224" tabindex="0" aria-label="Emulated Saturn display" aria-description="Focus to use keyboard and gamepad controls.">Your browser needs Canvas support.</canvas>
-                <canvas id="crt-screen" aria-hidden="true" hidden></canvas>
-                <div id="empty-state" class="empty-state"><p id="empty-title">Insert a disc or BIOS</p></div>
+            <div class="picture-stack">
+              <div class="display-well">
+                <div class="display-surround">
+                  <canvas id="screen" width="320" height="224" tabindex="0" aria-label="Emulated Saturn display" aria-description="Focus to use keyboard and gamepad controls.">Your browser needs Canvas support.</canvas>
+                  <canvas id="crt-screen" aria-hidden="true" hidden></canvas>
+                  <div id="empty-state" class="empty-state">
+                    <p id="empty-title">Loading…</p>
+                    <div id="empty-actions" hidden>
+                      <button id="insert-disc" class="primary" type="button" aria-haspopup="dialog">Insert Disc</button>
+                      <button id="insert-bios" type="button" aria-haspopup="dialog">Select BIOS</button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+              <div class="messages">
+                <p id="audio-warning" class="visually-hidden" role="status"></p>
+                <button id="audio-enable" type="button" hidden>Enable audio</button>
+                <p id="fullscreen-status" class="display-status" role="status"></p>
+                <p id="display-filter-status" class="display-status" role="status"></p>
+                <div class="player-feedback">
+                  <p id="player-status" role="status">Loading emulator…</p>
+                  <p id="save-warning" role="status"></p>
+                  <button id="open-save-management" type="button" aria-controls="backup-controls" hidden>Open Save management</button>
+                  <p id="error" role="alert"></p>
+                  <p id="recovery" hidden>Replace or clear a rejected image. See Debug for machine details.</p>
+                </div>
               </div>
             </div>
             <div id="touch-controls" role="group" aria-label="Player 1 touch controller">
@@ -43,7 +64,6 @@
                 </div>
               </div>
               <div class="touch-right">
-                <button class="touch-start" type="button" tabindex="-1" data-mask="128" aria-label="Saturn Start" disabled>Start</button>
                 <button class="shoulder" type="button" tabindex="-1" data-mask="4096" aria-label="R shoulder" disabled>R</button>
                 <div class="face-buttons" role="group" aria-label="Face buttons">
                   <button type="button" tabindex="-1" data-mask="1024" disabled>X</button>
@@ -53,17 +73,15 @@
                   <button type="button" tabindex="-1" data-mask="16" disabled>B</button>
                   <button type="button" tabindex="-1" data-mask="32" disabled>C</button>
                 </div>
+                <button class="touch-start" type="button" tabindex="-1" data-mask="128" aria-label="Saturn Start" disabled>Start</button>
               </div>
             </div>
-          </div>
-          <div class="player-toolbar" role="group" aria-label="Playback controls">
-            <button id="play" class="primary" type="button" disabled>Play</button>
-            <p id="audio-warning" class="visually-hidden" role="status"></p>
-            <button id="audio-enable" type="button" hidden>Enable audio</button>
-            <div id="secondary">
-              <button id="restart" type="button" disabled>Reset</button>
-              <button id="states" type="button" aria-haspopup="dialog" disabled>Save state</button>
-              <div class="audio-controls" role="group" aria-label="Audio">
+            <div class="player-toolbar" role="group" aria-label="Playback controls">
+              <div class="play-actions">
+                <button id="play" class="primary" type="button" disabled>Play</button>
+                <button id="more" type="button" aria-haspopup="dialog" aria-controls="player-options">More</button>
+              </div>
+              <div class="sound-actions">
                 <button id="mute" type="button" aria-label="Mute" aria-pressed="false">
                   <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                     <path d="M11 4 5 9H2v6h3l6 5Z"/>
@@ -71,23 +89,31 @@
                     <path class="mute-mark" d="m16 9 6 6m0-6-6 6"/>
                   </svg>
                 </button>
-                <label for="volume" class="visually-hidden">Volume</label>
-                <input id="volume" type="range" min="0" max="100" value="100" aria-valuetext="100%">
-                <output id="volume-value" for="volume" aria-hidden="true">100%</output>
+                <div class="audio-controls" id="volume-control">
+                  <label for="volume" class="visually-hidden">Volume</label>
+                  <input id="volume" type="range" min="0" max="100" value="100" aria-valuetext="100%">
+                  <output id="volume-value" for="volume" aria-hidden="true">100%</output>
+                </div>
+                <button id="fullscreen" type="button" aria-label="Fullscreen" title="Fullscreen">
+                  <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2">
+                    <path d="M9 4H4v5m11-5h5v5M4 15v5h5m11-5v5h-5"/>
+                  </svg>
+                </button>
+                <button id="exit-fullscreen" type="button" aria-label="Exit fullscreen">Exit</button>
               </div>
-              <div class="display-filter">
-                <label for="display-filter">Display filter</label>
-                <select id="display-filter" aria-describedby="display-filter-status">
-                  <option value="clean">Clean</option>
-                  <option value="composite">CRT Composite</option>
-                  <option value="s-video" selected>CRT S-Video</option>
-                  <option value="rgb">CRT RGB</option>
-                </select>
+              <div id="secondary">
+                <button id="restart" type="button" disabled>Reset</button>
+                <div class="display-filter">
+                  <label for="display-filter">Display filter</label>
+                  <select id="display-filter" aria-describedby="display-filter-status">
+                    <option value="clean">Clean</option>
+                    <option value="composite">CRT Composite</option>
+                    <option value="s-video" selected>CRT S-Video</option>
+                    <option value="rgb">CRT RGB</option>
+                  </select>
+                </div>
               </div>
             </div>
-            <button id="more" type="button" aria-haspopup="dialog" aria-controls="player-options">More</button>
-            <button id="fullscreen" type="button">Fullscreen</button>
-            <button id="exit-fullscreen" type="button" aria-label="Exit fullscreen">Exit</button>
           </div>
           <p id="state-status" class="display-status" role="status"></p>
           <dialog id="player-options" aria-labelledby="options-title">
@@ -95,6 +121,7 @@
               <h2 id="options-title">Player settings</h2>
               <button>Close</button>
             </form>
+            <button id="states" type="button" aria-haspopup="dialog" disabled>Save state</button>
             <button id="toggle-pads" type="button" aria-controls="touch-controls">Hide touch pads</button>
             <label for="direction">Direction control</label>
             <select id="direction">
@@ -102,19 +129,16 @@
               <option value="fixed">Fixed joystick</option>
               <option value="floating">Floating joystick</option>
             </select>
+            <div class="panel-links">
+              <button id="open-media" type="button" aria-controls="setup">Media</button>
+              <button id="open-advanced" type="button" aria-controls="settings">Advanced</button>
+              <button id="open-help" type="button" aria-haspopup="dialog">Help</button>
+              <button id="open-debug" type="button" aria-controls="debug-view">Debug</button>
+            </div>
           </dialog>
-          <p id="fullscreen-status" class="display-status" role="status"></p>
-          <p id="display-filter-status" class="display-status" role="status"></p>
-          <div class="player-feedback">
-            <p id="player-status" role="status">Loading emulator…</p>
-            <p id="save-warning" role="status"></p>
-            <button id="open-save-management" type="button" aria-controls="backup-controls" hidden>Open Save management</button>
-            <p id="error" role="alert"></p>
-            <p id="recovery" hidden>Replace or clear a rejected image. See Debug for machine details.</p>
-          </div>
         </div>
       </section>
-      <aside id="setup" class="media-panel" aria-label="Media">
+      <aside id="setup" tabindex="-1" class="media-panel" aria-label="Media">
         <fieldset id="controls" disabled>
           <section id="disc-drop" class="media-slot" aria-labelledby="disc-heading">
             <h2 id="disc-heading">Disc</h2>
@@ -155,7 +179,7 @@
           <button id="view-debug" type="button" aria-pressed="false" aria-controls="debug-view register-panel">Debug</button>
           <button id="view-play" type="button" aria-pressed="true" aria-controls="debug-view register-panel" hidden>Close debug</button>
         </div>
-        <details id="settings" class="panel settings">
+        <details id="settings" tabindex="-1" class="panel settings">
           <summary>Advanced</summary>
           <div class="settings-body">
             <p id="boot-method">Auto · BIOS-less HLE</p>
@@ -213,7 +237,7 @@
           </div>
         </details>
       </section>
-      <section id="debug-view" class="debug-panel panel" aria-labelledby="debug-heading" hidden>
+      <section id="debug-view" tabindex="-1" class="debug-panel panel" aria-labelledby="debug-heading" hidden>
         <h2 id="debug-heading">Execution</h2>
         <dl class="machine-state">
           <div><dt>Active mode</dt><dd id="active-mode">Loading Wasm…</dd></div>
@@ -324,12 +348,13 @@
       </div>
       <h3>Controls</h3>
       <p>Focus the display to use the keyboard. Player 1 uses the arrows for directions, Z/X/C for A/B/C, A/S/D for X/Y/Z, Q/W for L/R and Enter for Start. Keys use physical positions. Player 2 uses I/K/J/L for up/down/left/right, U/O/P for A/B/C and Right Shift for Start.</p>
-      <p>Use More for player settings, including Reset, Save state, sound and display options on small screens. Fullscreen uses the whole browser window when native fullscreen is unavailable. Choose Exit to return.</p>
+      <p>Choose Insert Disc or Select BIOS in the empty picture, then Play. In landscape, Play and More are on the left. Mute and Fullscreen are on the right. In portrait, look below the picture and pads. More includes volume when space is tight, plus Reset and the display filter on small screens.</p>
+      <p>Fullscreen uses the whole browser window when native fullscreen is unavailable. Choose Exit to return. More → Media opens the disc, BIOS and cartridge slots. Media, Advanced and Debug return to the page. Help, Advanced and Debug pause playback.</p>
       <p>Choose D-pad, Fixed joystick (centered) or Floating joystick (starts under your thumb). Drag in any of eight directions. Both sticks send digital presses. Hide touch pads to make room for the picture and use Show touch pads to bring them back. Connecting a controller leaves the layout unchanged.</p>
       <p>This browser remembers volume, mute, filter, direction control and pad visibility when local preferences are available.</p>
       <p>The first two gamepads fill free ports. Standard buttons 0–5 map to A/B/C/X/Y/Z, 7/6 to L/R, 9 to Start and 12–15 to the D-pad. On touch screens, slide across the D-pad to press diagonals and hold several buttons at once.</p>
       <h3>Save state and resume</h3>
-      <p>Choose New state or a preview and press Save. Only Load restores a state. Loading replaces shared saves and clock settings. Download the previous data from Recovery before loading again. Export your states before clearing browser storage.</p>
+      <p>On touch and smaller screens, choose More → Save state. On wide desktops, choose Save state on the toolbar. Choose New state or a preview and press Save. Only Load restores a state. Loading replaces shared saves and clock settings. Download the previous data from Recovery before loading again. Export your states before clearing browser storage.</p>
       <p>One separate checkpoint remembers Play or Pause and the selected target. Reopening needs the same local media, timing, cartridge and unchanged console saves. Reset discards that checkpoint. A sudden exit may lose the last 30 seconds or more. Select Enable audio after automatic playback starts.</p>
       <h3>Install and play offline</h3>
       <p>On Android, open the browser menu and choose Install app or Add to Home screen. In Safari on iPhone or iPad, choose Share → Add to Home Screen. On desktop, look for Install in the address bar or browser menu.</p>

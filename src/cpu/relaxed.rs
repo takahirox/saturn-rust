@@ -65,6 +65,37 @@ pub(super) fn store(opcode: u16, s: &super::CpuState) -> Option<(u32, u32, u32)>
     })
 }
 
+/// A device or on-chip operand, through the ordinary memory operations.
+/// Kept out of the step: few instructions reach it, and the run loop is
+/// faster in Wasm without the bus paths inlined into it.
+#[cold]
+#[inline(never)]
+fn device_read(
+    bus: &mut impl Memory,
+    address: u32,
+    width: u32,
+) -> Result<u32, crate::bus::BusError> {
+    match width {
+        1 => Memory::read8(bus, address).map(u32::from),
+        2 => Memory::read16(bus, address).map(u32::from),
+        _ => Memory::read32(bus, address),
+    }
+}
+#[cold]
+#[inline(never)]
+fn device_write(
+    bus: &mut impl Memory,
+    address: u32,
+    width: u32,
+    value: u32,
+) -> Result<(), crate::bus::BusError> {
+    match width {
+        1 => bus.write8(address, value as u8),
+        2 => bus.write16(address, value as u16),
+        _ => bus.write32(address, value),
+    }
+}
+
 impl Cpu {
     /// SH-2 clocks retired so far, for relaxed playback's idle loops.
     pub(crate) fn retired_clocks(&self) -> u64 {
@@ -247,11 +278,7 @@ impl Cpu {
                     Memory::relaxed_read(bus, address, width).expect(READ)
                 });
             }
-            match width {
-                1 => Memory::read8(bus, address).map(u32::from),
-                2 => Memory::read16(bus, address).map(u32::from),
-                _ => Memory::read32(bus, address),
-            }
+            device_read(bus, address, width)
         };
         match operation {
             Operation::Load(address, width, outside) => {
@@ -275,12 +302,7 @@ impl Cpu {
                 device: outside,
             } => {
                 if outside {
-                    let result = match width {
-                        1 => bus.write8(address, value as u8),
-                        2 => bus.write16(address, value as u16),
-                        _ => bus.write32(address, value),
-                    };
-                    if let Err(source) = result {
+                    if let Err(source) = device_write(bus, address, width, value) {
                         return fault(s, source);
                     }
                 } else if LEAN {

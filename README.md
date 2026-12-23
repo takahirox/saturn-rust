@@ -32,6 +32,10 @@ even when permission is granted.
 
 ## Playing
 
+Choose **Insert Disc** or **Select BIOS** in the empty picture to open your
+library, then **Play** when ready. **More → Media** takes you to the Disc,
+BIOS and Cartridge slots, including from fullscreen.
+
 - **Disc** accepts a supported self-contained CHD v5 CD-ROM, a cooked ISO, or
   a CUE and all referenced BINARY tracks. **Insert/Change** opens **My discs**,
   where you can select a saved copy or choose **Open local disc…**. You can also
@@ -53,11 +57,15 @@ even when permission is granted.
   (4 MiB)** to insert or exchange a cartridge, or **None** to remove it. A
   change cold-boots the loaded media and leaves playback paused.
 
-The display is beside the media slots on desktop and above them on narrow
-screens. The picture keeps the Saturn's 4:3 TV shape across resolutions.
-On touch screens, Player 1 has a D-pad, A/B/C, X/Y/Z, L/R and Start.
-Slide across the D-pad for diagonals and hold multiple controls at once.
-In wide landscape layouts the controls flank the screen.
+On desktop, the media slots sit beside the 4:3 picture. On phones, they
+follow the player. In portrait, the controls sit below the picture. In
+landscape, use **Play** and **More** on the left and the speaker and
+fullscreen buttons on the right. The same layout applies in fullscreen and
+in the installed app. Very small windows can require scrolling.
+
+On touch screens, slide across the D-pad for diagonals and hold several
+buttons at once. L and R sit above their respective thumb controls.
+Start sits below the X/Y/Z and A/B/C rows.
 
 Open **More** to choose **D-pad** (default), **Fixed joystick** (move from
 the center) or **Floating joystick** (drag from where you touch). Both
@@ -71,9 +79,10 @@ for directions, U/O/P for A/B/C and Right Shift for Start. Standard gamepads
 provide full digital controls on both ports. See **Help** for the physical
 gamepad mapping and media details.
 
-The toolbar offers **Play**, **Pause** or **Resume**, **More** and **Fullscreen**.
-On touch and smaller screens, find **Reset**, **Save state**, **Mute**, **Volume** and
-**Display filter** under **More**. On wide desktops these appear inline.
+**Play** changes to **Pause** or **Resume**. Use **More** for **Reset**
+and **Display filter** on small screens. On wide desktops these appear inline.
+Volume moves into **More** when space is tight. **Help**, **Advanced** and
+**Debug** pause playback. Select **Resume** to continue.
 Play starts audio and shows **Enable audio** if the browser blocks it.
 Mute preserves the volume setting. Fullscreen fills the browser window when
 native fullscreen is unavailable. Choose **Exit** to return.
@@ -81,12 +90,12 @@ native fullscreen is unavailable. Choose **Exit** to return.
 When local preferences are available, the player remembers volume, mute,
 display filter, direction control and your choice to hide or show the pads.
 
-**Save state** pauses the session while you choose a target. Select **New
-state** or a dated preview and press **Save**. Only **Load** restores the
+Choose **More → Save state** on touch and smaller screens or **Save state**
+on the desktop toolbar. Playback pauses while you choose a target. Select
+**New state** or a dated preview and press **Save**. Only **Load** restores the
 selected point. **Export** downloads an `.srs` file and **Import** adds a
-separate entry. Exit fullscreen on small screens to see the picker. Import
-only trusted states and keep exports private because they contain live
-console memory.
+separate entry. Import only trusted states and keep exports private because
+they contain live console memory.
 
 **Loading replaces shared saves for every game**, including detached Power
 Memory and the clock. Cancel the prompt to keep current progress. After a
