@@ -713,6 +713,7 @@ async function sessionRecovery(page, url, storedImages) {
   // Toolbar Reset must boot the imported devices while startup storage
   // remains denied. Even after recovery the old durable session is separate.
   assert.equal(await text(page, "player-status"), "Reset required");
+  await page.locator("#more").click();
   await page.locator("#restart").click();
   await standby(page);
   assert.equal(await page.locator("#play").isEnabled(), true);

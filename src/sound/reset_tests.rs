@@ -218,6 +218,7 @@ fn reset_instruction_holds_devices_for_124_clocks_with_four_clock_tail() {
         sound.cpu.state.d[3] = 0x12345678;
         sound.set_enabled(true).unwrap();
         until(&mut sound, 43, chunk);
+        assert!(sound.state_valid());
         assert!(!sound.scsp.reset_held);
         assert_eq!(sound.scsp.common[0], 0x20F);
         until(&mut sound, 44, chunk);
@@ -227,6 +228,7 @@ fn reset_instruction_holds_devices_for_124_clocks_with_four_clock_tail() {
         assert_eq!(sound.scsp.common[0], 0);
         assert!(!sound.scsp.receive_midi(0x3A));
         until(&mut sound, 167, chunk);
+        assert!(sound.state_valid());
         assert!(sound.scsp.reset_held);
         assert_eq!(sound.cpu.state.d[0], 0);
         until(&mut sound, 168, chunk);
@@ -253,6 +255,7 @@ fn disabling_cpu_during_reset_output_does_not_strand_external_devices_in_reset()
         until(&mut sound, edge, 1);
         assert!(sound.scsp.reset_held);
         sound.set_enabled(false).unwrap();
+        assert!(sound.state_valid());
         until(&mut sound, 168, 7);
         assert!(!sound.scsp.reset_held);
         assert_eq!(sound.cpu.state.instructions, 0);

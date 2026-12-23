@@ -144,6 +144,22 @@ impl Transactions {
         {
             return false;
         }
+        if waiting == Operation::ResetOutput {
+            let Some(begin) = self
+                .start
+                .checked_add(self.stalls)
+                .and_then(|t| t.checked_add(128))
+            else {
+                return false;
+            };
+            if ticks != begin || sound.reset_output_end != Some(sound.next_cpu) {
+                return false;
+            }
+            let start = sound.cpu_origin + ((ticks - 124) * REFERENCE_HZ).div_ceil(SOUND_CPU_HZ);
+            if sound.reset_output_start != (start > sound.time).then_some(start) {
+                return false;
+            }
+        }
         let mut errors = 0;
         for entry in &self.completed {
             if let Err(index) = entry.result {

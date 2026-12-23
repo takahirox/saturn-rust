@@ -104,7 +104,7 @@ function sendPlayerOneInput() {
 let pendingActions = 0;
 let pauseRevision = 0;
 let bootGeneration = 0;
-let resetting = false, resetPending = false;
+let resetting = false, resetPending = false, retiringMedia;
 let queuedAudio = [];
 const screen = $("screen");
 const shell = $("player-shell");
@@ -388,7 +388,7 @@ const timing = () => {
 
 function checkpoint(intent = playing) {
   clearTimeout(checkpointTimer);
-  if (resetPending || saveStorage.state === "session-only") return;
+  if (resetPending || retiringMedia || saveStorage.state === "session-only") return;
   if (restoringSession || !sessionStarted || !bootValid || resetting || changingLiveDisc || loadingFile() || deferredDisc) return;
   if ((loadedDisc && !discId) || (biosBytes && !biosId) || debugFixture) {
     stateStatus("Resume needs locally retained media.");
@@ -588,6 +588,7 @@ function openStateList() {
 }
 $("state-retry").onclick = openStateList;
 $("states").onclick = () => {
+  if (options.open) options.close();
   pickerPlaying = playing;
   picker.showModal();
   void openStateList();
@@ -995,10 +996,31 @@ function cancelBackupReadForBoot() {
   backupReadStatus = null;
 }
 
+// Cold changes must retire the observed session before publishing a new
+// selection, clearing the screen or touching the mounted media. Startup
+// itself opens the retained media to validate that very session.
+async function retireMedia(action) {
+  if (restoringSession) return true;
+  if (resetPending) return false;
+  // Independent BIOS and disc reads can finish together. Both wait for the
+  // same discard, then each checks its own selection generation.
+  if (!retiringMedia) {
+    let retired = false;
+    retiringMedia = act(async () => {
+      // Allow an initial boot when storage never opened and there is no
+      // active session. An observed checkpoint always needs a discard.
+      const initial = saveStorage.state === "restore-error" && !bootValid && !checkpointGeneration;
+      retired = await forgetSession({ action: initial ? undefined : action });
+    }, { clearError: false }).then(() => retired).finally(() => { retiringMedia = null; });
+  }
+  return retiringMedia;
+}
+
 // Both Reset controls must secure the previous checkpoint before clearing
 // the running machine or mounting a deferred disc.
 async function resetFromControl(restart) {
-  if (restoringSession || resetPending) return;
+  if (restoringSession || resetPending || retiringMedia) return;
+  if (restart && options.open) options.close();
   if (restart && sessionStarted) enableAudio();
   const revision = pauseRevision;
   const previous = bootGeneration;
@@ -1020,7 +1042,7 @@ async function resetFromControl(restart) {
         }
         loadingBios = loadingDisc = false;
       }
-      await reset({ sessionForgotten: true });
+      await reset();
       if (restart && pauseRevision === revision && previous + 1 === bootGeneration && !document.hidden && !$("help").open &&
           sessionStarted && bootValid && !selectionError() && playerInputReady() && canExecute() && !$("settings").open && view === "play") {
         await startPlaying();
@@ -1029,7 +1051,7 @@ async function resetFromControl(restart) {
   } finally { resetPending = false; }
 }
 
-async function reset({ clearMedia = false, sessionForgotten = false } = {}) {
+async function reset({ clearMedia = false } = {}) {
   const generation = ++bootGeneration;
   visibilityPause = null;
   resetting = true;
@@ -1051,7 +1073,6 @@ async function reset({ clearMedia = false, sessionForgotten = false } = {}) {
   saveResetRequired = false;
   const mode = effectiveBootMode(), rom = biosBytes;
   await act(async () => {
-    if (!sessionForgotten) await forgetSession();
     if (clearMedia) await emulator.clear_media();
     if (!current()) return;
     // The rejected empty ROM clears execution while retaining mounted media.
@@ -1114,7 +1135,22 @@ async function selectBios({ file, id, name = "", restore = false }) {
   const generation = ++biosGeneration;
   const current = () => generation === biosGeneration;
   const previousBoot = bootGeneration;
-  if (playing && !biosBytes) void act(pause, { clearError: false });
+  const previous = { name: selectionNames.bios, error: selectionErrors.bios, notice: biosNotice, debugFixture };
+  const retire = async () => {
+    const retired = await retireMedia("BIOS change");
+    if (!current()) return false;
+    if (!retired) {
+      loadingBios = false;
+      selectionNames.bios = previous.name;
+      selectionErrors.bios = previous.error;
+      biosNotice = previous.notice;
+      debugFixture = previous.debugFixture;
+      $("error").textContent = selectionError();
+      render();
+    }
+    return retired;
+  };
+  if (playing && !biosBytes) void act(() => pause({ checkpoint: false }), { clearError: false });
   loadingBios = true;
   debugFixture = false;
   biosNotice = selectionErrors.bios = "";
@@ -1123,7 +1159,13 @@ async function selectBios({ file, id, name = "", restore = false }) {
   render();
 
   if (file && file.size !== BIOS_SIZE) {
-    await rejectBios(`Select a raw 512 KiB BIOS (524288 bytes); received ${file.size} bytes.`, null);
+    // Publish the synchronous validation failure and cancel pending imports
+    // immediately, even while storage is deciding whether boot can change.
+    const message = `Select a raw 512 KiB BIOS (524288 bytes); received ${file.size} bytes.`;
+    cancelBackupReadForBoot();
+    selectionErrors.bios = $("error").textContent = message;
+    render();
+    if (await retire()) await rejectBios(message, null);
     return;
   }
   if (file) requestPersistence();
@@ -1132,13 +1174,15 @@ async function selectBios({ file, id, name = "", restore = false }) {
     entry = file ? { name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) } : await readBios(id);
     if (!validBios(entry.bytes)) throw new Error("BIOS read did not contain 524288 bytes");
   } catch (error) {
-    if (current()) await rejectBios(file
+    if (current() && await retire()) await rejectBios(file
       ? `Could not read BIOS locally: ${error}. Select the file again.`
       : savedBiosError, id ?? null);
     return;
   }
   if (!current()) return;
 
+  const sameBios = bootValid && biosBytes && entry.bytes.every((byte, offset) => byte === biosBytes[offset]);
+  if ((!sameBios || previousBoot !== bootGeneration) && !await retire()) return;
   let notice = "";
   if (!restore) {
     try {
@@ -1155,13 +1199,12 @@ async function selectBios({ file, id, name = "", restore = false }) {
   }
   if (!current()) return;
 
-  const unchanged = bootValid && biosBytes && entry.bytes.every((byte, offset) => byte === biosBytes[offset]);
   biosBytes = entry.bytes;
   biosId = entry.id ?? null;
   selectionNames.bios = entry.name;
   biosNotice = notice;
   loadingBios = false;
-  if (unchanged && previousBoot === bootGeneration) render();
+  if (sameBios && previousBoot === bootGeneration) render();
   else {
     sessionStarted = false;
     await reset();
@@ -1182,6 +1225,7 @@ async function restoreBios() {
 async function clearBios({ removed = false } = {}) {
   const generation = ++biosGeneration;
   const current = () => generation === biosGeneration;
+  if (!removed && (!await retireMedia("BIOS change") || !current())) return;
   biosBytes = biosId = null;
   loadingBios = debugFixture = sessionStarted = false;
   selectionNames.bios = selectionErrors.bios = "";
@@ -1239,6 +1283,7 @@ async function refreshBiosPicker(message = "") {
     remove.addEventListener("click", async () => {
       $("bios-picker-actions").disabled = true;
       try {
+        if (entry.id === biosId && !await retireMedia("BIOS change")) return;
         await removeBios(entry.id, entry.id === biosId);
         const removedSelection = entry.id === biosId;
         if (removedSelection) await clearBios({ removed: true });
@@ -1369,10 +1414,8 @@ async function selectDisc({ files, entry, sessionForgotten = false }) {
   const current = () => selectionCurrent() && (!live || boot === bootGeneration);
   const name = entry?.name ?? files.map(file => file.name).join("\n");
   if (!live) {
-    debugFixture = sessionStarted = false;
     discCandidate = name;
-    pendingDisc = null;
-    if (playing) void act(pause);
+    if (playing) void act(() => pause({ checkpoint: false }));
   }
   const reject = message => {
     loadingDisc = false;
@@ -1420,6 +1463,16 @@ async function selectDisc({ files, entry, sessionForgotten = false }) {
       media.files = files;
     }
     if (!current()) return false;
+    if (!live && !sessionForgotten) {
+      const retired = await retireMedia("Disc change");
+      if (!current()) return false;
+      if (!retired) {
+        loadingDisc = false;
+        discCandidate = "";
+        render();
+        return false;
+      }
+    }
     loadingDisc = false;
     if (live) {
       await act(() => changeLiveDisc(async () => {
@@ -1428,8 +1481,9 @@ async function selectDisc({ files, entry, sessionForgotten = false }) {
         await acceptDisc(media, referenced, selectionCurrent);
       }, entry ? detail => rejectDiscCopy(entry, detail) : undefined));
     } else {
+      debugFixture = sessionStarted = false;
       pendingDisc = media;
-      await reset({ sessionForgotten });
+      await reset();
     }
   } catch (error) {
     if (current()) reject(entry ? rejectDiscCopy(entry) : `Could not read disc locally: ${error}. Select the file again.`);
@@ -1437,20 +1491,20 @@ async function selectDisc({ files, entry, sessionForgotten = false }) {
   return current() && bootValid && !deferredDisc && !selectionError() && !liveDiscError;
 }
 
-function chooseDiscCopy(entry) {
+async function chooseDiscCopy(entry) {
   if (liveDiscSession()) {
     void selectDisc({ entry });
     return;
   }
-  discGeneration++;
-  if (playing) void act(pause, { clearError: false });
+  const generation = ++discGeneration;
+  if (!await retireMedia("Disc change") || generation !== discGeneration) return;
+  if (playing) void act(() => pause({ checkpoint: false }), { clearError: false });
   else visibilityPause = null;
   loadingDisc = debugFixture = sessionStarted = false;
   pendingDisc = discMount = null;
   discCandidate = discNotice = selectionErrors.disc = "";
   // A cold selection can be displayed and remembered before touching OPFS.
   // Play or an explicit Reset will mount it using the normal loader.
-  void forgetSession();
   deferredDisc = entry;
   discId = entry.id;
   selectionNames.disc = entry.name;
@@ -1484,6 +1538,7 @@ async function removeDisc({ deleted = false } = {}) {
           await clearSelection();
         });
       } else {
+        if (!deleted && (!await retireMedia("Disc change") || !current())) return;
         debugFixture = sessionStarted = false;
         const preference = clearSelection();
         await reset({ clearMedia: true }).finally(() => preference);
@@ -1536,7 +1591,7 @@ async function refreshDiscPicker(message = "") {
     select.disabled = Boolean(removalPending);
     select.addEventListener("click", () => {
       discPicker.close();
-      chooseDiscCopy({ id, name });
+      void chooseDiscCopy({ id, name });
     });
     const remove = document.createElement("button");
     remove.type = "button";
@@ -1545,6 +1600,7 @@ async function refreshDiscPicker(message = "") {
     remove.addEventListener("click", () => void act(async () => {
       $("disc-picker-actions").disabled = true;
       try {
+        if (id === discId && !liveDiscSession() && !await retireMedia("Disc change")) return;
         const removed = await removeDiscCopy(id);
         unreadableDiscCopies.delete(id);
         if (id === discId) await removeDisc({ deleted: true });
@@ -1620,6 +1676,7 @@ try {
     const slot = Number(select.value);
     if (slot === cartridge) return;
     const restoreFocus = document.activeElement === select;
+    if (!await retireMedia("Cartridge change")) return;
     pendingCartridge = slot;
     await reset();
     if (restoreFocus && document.activeElement === document.body && !select.disabled) select.focus();
@@ -1750,7 +1807,8 @@ try {
     sessionStarted = true;
     void act(startPlaying);
   });
-  $("fixture").addEventListener("click", () => {
+  $("fixture").addEventListener("click", async () => {
+    if (!await retireMedia("Media change")) return;
     sessionStarted = false;
     biosGeneration++;
     discGeneration++;

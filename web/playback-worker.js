@@ -65,7 +65,7 @@ const ready = init().then(async () => {
   // Playback uses relaxed CPU/device interleaving for real-time speed.
   machine.set_fast_mode(true);
   methods = new Set(Object.getOwnPropertyNames(Emulator.prototype).filter(name =>
-    !name.startsWith("_") && !SOUND_TRANSPORT_METHODS.has(name) && !["constructor", "free", "save_state", "prepare_state", "state_identity", "enable_video_transport", "enable_video_journal", "stop_execution"].includes(name)
+    !name.startsWith("_") && !SOUND_TRANSPORT_METHODS.has(name) && !["constructor", "free", "save_state", "prepare_state", "video_boundary", "state_identity", "enable_video_transport", "enable_video_journal", "stop_execution"].includes(name)
     && typeof machine[name] === "function"));
   if (saves) {
     methods.add("export_battery_recovery");
@@ -348,7 +348,7 @@ async function savePoint({ action, session, target: id }) {
   const started = performance.now();
   video.activate();
   machine.flush_video_output();
-  const rendering = video.state("capture", { fields: Number(machine.frames()), preview: !automatic });
+  const rendering = video.state("capture", { boundary: machine.video_boundary(), preview: !automatic });
   let picture, board;
   try { board = machine.save_state(); }
   finally { picture = await rendering; }
@@ -369,7 +369,7 @@ async function restorePoint({ action, target: id, file }) {
   const next = machine.prepare_state(board);
   let unused = next;
   try {
-    const picture = await video.state("prepare", { fields: Number(next.frames()), bytes });
+    const picture = await video.state("prepare", { boundary: next.video_boundary(), bytes });
     if (action === "import") {
       return { id: await states.update(identity(), "", { blob, preview: thumbnail(picture) }) };
     }

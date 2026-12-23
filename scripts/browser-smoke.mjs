@@ -280,10 +280,10 @@ try {
       assert.equal(layout.pixels, "pixelated");
       const controls = isPlay ? ["view-debug", "play", "more", "fullscreen"] : ["view-play", "step", "run", "reset", "frame", "count"];
       if (isPlay) {
-        if (width >= 1100) controls.push("restart");
+        if (width >= 1100) controls.push("restart", "states");
         else {
           await page.locator("#more").click();
-          for (const id of ["restart", "volume", "display-filter", "direction", "toggle-pads"]) {
+          for (const id of ["restart", "states", "volume", "display-filter", "direction", "toggle-pads"]) {
             assert(await page.locator(`#player-options #${id}`).isVisible(), `Missing ${id} in More at ${width}`);
           }
           await page.keyboard.press("Escape");

@@ -58,12 +58,11 @@
           </div>
           <div class="player-toolbar" role="group" aria-label="Playback controls">
             <button id="play" class="primary" type="button" disabled>Play</button>
-            <button id="restart" type="button" disabled>Reset</button>
-            <button id="states" type="button" aria-haspopup="dialog" disabled>Save state</button>
             <p id="audio-warning" class="visually-hidden" role="status"></p>
             <button id="audio-enable" type="button" hidden>Enable audio</button>
             <div id="secondary">
               <button id="restart" type="button" disabled>Reset</button>
+              <button id="states" type="button" aria-haspopup="dialog" disabled>Save state</button>
               <div class="audio-controls" role="group" aria-label="Audio">
                 <button id="mute" type="button" aria-label="Mute" aria-pressed="false">
                   <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -91,6 +90,19 @@
             <button id="exit-fullscreen" type="button" aria-label="Exit fullscreen">Exit</button>
           </div>
           <p id="state-status" class="display-status" role="status"></p>
+          <dialog id="player-options" aria-labelledby="options-title">
+            <form method="dialog" class="dialog-header">
+              <h2 id="options-title">Player settings</h2>
+              <button>Close</button>
+            </form>
+            <button id="toggle-pads" type="button" aria-controls="touch-controls">Hide touch pads</button>
+            <label for="direction">Direction control</label>
+            <select id="direction">
+              <option value="dpad">D-pad</option>
+              <option value="fixed">Fixed joystick</option>
+              <option value="floating">Floating joystick</option>
+            </select>
+          </dialog>
           <p id="fullscreen-status" class="display-status" role="status"></p>
           <p id="display-filter-status" class="display-status" role="status"></p>
           <div class="player-feedback">
@@ -304,7 +316,7 @@
       </div>
       <h3>Controls</h3>
       <p>Focus the display to use the keyboard. Player 1 uses the arrows for directions, Z/X/C for A/B/C, A/S/D for X/Y/Z, Q/W for L/R and Enter for Start. Keys use physical positions. Player 2 uses I/K/J/L for up/down/left/right, U/O/P for A/B/C and Right Shift for Start.</p>
-      <p>Use More for player settings, including Reset, sound and display options on small screens. Fullscreen uses the whole browser window when native fullscreen is unavailable. Choose Exit to return.</p>
+      <p>Use More for player settings, including Reset, Save state, sound and display options on small screens. Fullscreen uses the whole browser window when native fullscreen is unavailable. Choose Exit to return.</p>
       <p>Choose D-pad, Fixed joystick (centered) or Floating joystick (starts under your thumb). Drag in any of eight directions. Both sticks send digital presses. Hide touch pads to make room for the picture and use Show touch pads to bring them back. Connecting a controller leaves the layout unchanged.</p>
       <p>This browser remembers volume, mute, filter, direction control and pad visibility when local preferences are available.</p>
       <p>The first two gamepads fill free ports. Standard buttons 0–5 map to A/B/C/X/Y/Z, 7/6 to L/R, 9 to Start and 12–15 to the D-pad. On touch screens, slide across the D-pad to press diagonals and hold several buttons at once.</p>

@@ -71,11 +71,15 @@ for directions, U/O/P for A/B/C and Right Shift for Start. Standard gamepads
 provide full digital controls on both ports. See **Help** for the physical
 gamepad mapping and media details.
 
-The toolbar has a single **Play**, **Pause** or **Resume** action, plus
-**Reset**, **Save state**, a speaker button for **Mute**, **Volume**, **Display filter** and **Fullscreen**.
-Play also starts audio and shows **Enable audio** if the browser blocks it.
-Mute preserves the volume setting. Fullscreen fits the picture to the window
-and includes **Exit fullscreen**.
+The toolbar offers **Play**, **Pause** or **Resume**, **More** and **Fullscreen**.
+On touch and smaller screens, find **Reset**, **Save state**, **Mute**, **Volume** and
+**Display filter** under **More**. On wide desktops these appear inline.
+Play starts audio and shows **Enable audio** if the browser blocks it.
+Mute preserves the volume setting. Fullscreen fills the browser window when
+native fullscreen is unavailable. Choose **Exit** to return.
+
+When local preferences are available, the player remembers volume, mute,
+display filter, direction control and your choice to hide or show the pads.
 
 **Save state** pauses the session while you choose a target. Select **New
 state** or a dated preview and press **Save**. Only **Load** restores the

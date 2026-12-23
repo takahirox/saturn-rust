@@ -36,10 +36,16 @@ self.onmessage = ({ data }) => {
       return;
     }
     if (data.type === "state") {
+      const checkBoundary = owner => {
+        const boundary = owner.video_boundary();
+        if (boundary.length !== data.boundary?.length || !boundary.every((b, i) => b === data.boundary[i])) {
+          throw new Error("Invalid or incompatible Saturn state (video boundary)");
+        }
+      };
       try {
         let bytes, pixels, width, height;
         if (data.action === "capture") {
-          if (Number(renderer.frames()) !== data.fields) throw new Error("Video boundary changed");
+          checkBoundary(renderer);
           bytes = renderer.save_state();
           if (data.preview) {
             pixels = renderer.framebuffer();
@@ -49,7 +55,7 @@ self.onmessage = ({ data }) => {
         } else if (data.action === "prepare") {
           discardStaged(); // Also recover from an undelivered discard.
           staged = VideoRenderer.prepare_state(data.bytes);
-          if (Number(staged.frames()) !== data.fields) throw new Error("Mismatched renderer field");
+          checkBoundary(staged);
           pixels = staged.framebuffer();
           width = staged.width();
           height = staged.height();

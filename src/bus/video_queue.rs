@@ -79,7 +79,15 @@ impl Default for Renderer {
 }
 impl Renderer {
     pub(crate) fn state_valid(&self) -> bool {
-        self.raster.state_valid() && self.video.state_valid() && self.sprites.state_valid()
+        self.raster.state_valid()
+            && self.video.matches_raster(&self.raster, self.line_rendering)
+            && self.video.state_valid()
+            && self.sprites.state_valid()
+    }
+
+    #[cfg(all(feature = "video-worker", target_arch = "wasm32"))]
+    pub(crate) fn video_boundary(&self) -> Vec<u8> {
+        self.video.video_boundary(&self.raster, self.line_rendering)
     }
 
     #[cfg(test)]
@@ -457,6 +465,11 @@ impl super::Bus {
         self.vdp1.enable_display_journal(true);
         self.display_deadline = 0;
         true
+    }
+    pub(crate) fn video_mode_valid(&self) -> bool {
+        self.video_domain
+            .as_ref()
+            .is_none_or(|d| d.borrow().line_rendering == self.fast_video)
     }
     pub(crate) fn video_transport_enabled(&self) -> bool {
         self.video_domain

@@ -479,6 +479,12 @@ impl Emulator {
     pub fn enable_video_transport(&mut self, enabled: bool) -> bool {
         self.machine.enable_video_transport(enabled)
     }
+    pub fn video_boundary(&self) -> Vec<u8> {
+        let board = &self.machine.bus;
+        board
+            .vdp2
+            .video_boundary(&board.raster, self.machine.fast_mode())
+    }
     pub fn video_transport_enabled(&self) -> bool {
         self.machine.video_transport_enabled()
     }
@@ -513,6 +519,9 @@ impl VideoRenderer {
             inner: crate::bus::video_queue::Renderer::prepare_state(bytes)
                 .map_err(JsValue::from_str)?,
         })
+    }
+    pub fn video_boundary(&self) -> Vec<u8> {
+        self.inner.video_boundary()
     }
     pub fn replay(&mut self, bytes: &[u8]) -> Result<(), JsValue> {
         self.inner

@@ -9,7 +9,7 @@ import { waitForLoadedDisc, waitForGuest } from "./browser-transport.mjs";
 function invalidPcmWork(bytes) {
   const copy = Buffer.from(bytes);
   const board = copy.subarray(12, 12 + copy.readUInt32BE(8));
-  assert.equal(board.toString("ascii", 0, 8), "SRMACH02");
+  assert.equal(board.toString("ascii", 0, 8), "SRMACH03");
   const matches = [];
   for (let i = 40; i + 36 < board.length - 4; i++) {
     if (board[i] !== 1 || board[i + 1] >= 32 || board[i + 36] !== 0) continue;
@@ -24,6 +24,19 @@ function invalidPcmWork(bytes) {
   assert.equal(matches.length, 1);
   board[matches[0] + 5] = 8;
   board.writeUInt32LE(crc32(board.subarray(0, -4)), board.length - 4);
+  createHash("sha256").update(copy.subarray(0, -32)).digest().copy(copy, copy.length - 32);
+  return copy;
+}
+
+// SRVIDE01 begins with line (u16), fields (u64), phase (u32), PLL,
+// PAL, TVMD (u16) and line rendering. Leave the field count unchanged.
+function mismatchedVideo(bytes, offset) {
+  const copy = Buffer.from(bytes);
+  const renderer = copy.subarray(12 + copy.readUInt32BE(8), -32);
+  assert.equal(renderer.toString("ascii", 0, 8), "SRVIDE01");
+  assert.equal(renderer[40 + 15], 0); // NTSC
+  renderer[40 + offset] ^= 1;
+  renderer.writeUInt32LE(crc32(renderer.subarray(0, -4)), renderer.length - 4);
   createHash("sha256").update(copy.subarray(0, -32)).digest().copy(copy, copy.length - 32);
   return copy;
 }
@@ -184,6 +197,7 @@ export async function saveStates(browser, base) {
     assert(await clocks() > at);
     // Exercise both Import and Load with each independently malformed file.
     const beforeLoad = await clocks();
+    const beforeScreen = await screen();
     const progress = await storedProgress(page);
     const input = page.locator("#state-import");
     const rejectLoad = () => assert.rejects(input.evaluate(async input => {
@@ -192,6 +206,9 @@ export async function saveStates(browser, base) {
     }), /Invalid or incompatible Saturn state/);
     for (const [name, buffer] of [
       ["pcm.srs", invalidPcmWork(bytes)],
+      ["pal.srs", mismatchedVideo(bytes, 15)],
+      ["phase.srs", mismatchedVideo(bytes, 10)],
+      ["lines.srs", mismatchedVideo(bytes, 18)],
       ["empty-frame.srs", emptyFrame(Buffer.from(bytes), width, height)],
     ]) {
       await input.evaluate(input => input.addEventListener("change", () => {
@@ -203,6 +220,7 @@ export async function saveStates(browser, base) {
       assert.equal(await rows.count(), 2);
       await rejectLoad();
       assert.equal(await clocks(), beforeLoad);
+      assert.equal(await screen(), beforeScreen);
       assert.deepEqual(await storedProgress(page), progress);
     }
     // Interrupt the transaction after the replacement device puts and
@@ -415,6 +433,45 @@ export async function saveStates(browser, base) {
     await page.reload();
     await ready();
     assert.equal(await clocks(), 0);
+
+    // Reopening identical media is a new boot even though the fingerprint
+    // is unchanged. Exercise both the file loader and the deferred library.
+    for (const fromLibrary of [false, true]) {
+      await click("play");
+      await waitForGuest(page, async () => (await import("./app.js")).emulator.state.frames > 2);
+      await click("play");
+      await saved();
+      const stopped = await clocks();
+      const picture = await screen();
+      const previous = await storedProgress(page);
+      const replace = async () => {
+        await click("disc-choose");
+        if (fromLibrary) {
+          await page.locator("#disc-list [data-disc-id]").first().click();
+        } else {
+          const chooser = page.waitForEvent("filechooser");
+          await click("disc-open-local");
+          await (await chooser).setFiles("web/star-collector.iso");
+        }
+        await page.waitForFunction(() => !document.getElementById("play").disabled);
+        await idle();
+      };
+      await denySessionDiscard(page);
+      await replace();
+      assert.match(await page.locator("#state-status").textContent(), /Disc change cancelled.*Retry.*Tombstone denied/);
+      assert.equal(await page.locator("#play").textContent(), "Resume");
+      assert.equal(await clocks(), stopped);
+      assert.equal(await screen(), picture);
+      assert.deepEqual(await storedProgress(page), previous);
+      await replace();
+      assert.equal(await page.locator("#play").textContent(), "Play");
+      assert.notEqual((await storedProgress(page)).generation, previous.generation);
+      if (!fromLibrary) assert.equal(await clocks(), 0);
+      await page.reload();
+      await ready();
+      assert.equal(await clocks(), 0);
+      assert.equal(await page.locator("#play").textContent(), "Play");
+    }
 
     // A second owner commits new native data while the manual picker is
     // open. Neither an explicit Load nor automatic resume can overwrite it.

@@ -133,6 +133,10 @@ export async function mobilePlayer(browser, url) {
       await page.locator("#disc-choose").tap();
       const [picker] = await Promise.all([page.waitForEvent("filechooser"), page.locator("#disc-open-local").tap()]);
       await picker.setFiles("web/prism-courier.iso");
+      await page.waitForFunction(() => !document.getElementById("play").disabled);
+      // Storage notices can push Play entirely offscreen. Reproduce a
+      // partially scrolled player without relying on Playwright auto-scroll.
+      await page.evaluate(() => scrollTo(0, 100));
       await page.locator("#play").tap();
       await page.waitForFunction(() => document.getElementById("empty-state").hidden);
       assert(await page.evaluate(() => scrollY > 0), "Rotate from scrolled landscape playback");

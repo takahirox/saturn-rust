@@ -1028,7 +1028,7 @@ async function playerLayouts(browser, desktop, url) {
     assert.deepEqual(await mobile.evaluate(async () => ({
       local: Object.keys(localStorage), session: sessionStorage.length, databases: await indexedDB.databases(),
       caches: await caches.keys(), cookies: document.cookie,
-    })), { local: 0, session: 0, databases: [{ name: "saturn-rust-bios", version: 1 }, { name: "saturn-rust-console", version: 2 }, { name: "saturn-rust-discs", version: 1 }], caches: [], cookies: "" });
+    })), { local: ["saturn-rust-player"], session: 0, databases: [{ name: "saturn-rust-bios", version: 1 }, { name: "saturn-rust-console", version: 2 }, { name: "saturn-rust-discs", version: 1 }], caches: [], cookies: "" });
 
     await mobile.setViewportSize({ width: 844, height: 390 });
     await enterFullscreen(mobile);

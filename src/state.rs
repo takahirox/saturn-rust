@@ -159,19 +159,19 @@ impl Machine {
             }
             self.flush_video_output();
         }
-        encode(b"SRMACH02", &self.state_identity(), self)
+        encode(b"SRMACH03", &self.state_identity(), self)
     }
 
     /// Prepare a replacement without touching the running board or remounting media.
     pub fn prepare_state(&self, bytes: &[u8]) -> Result<Self, &'static str> {
-        let mut next: Self = decode(b"SRMACH02", &self.state_identity(), bytes)?;
+        let mut next: Self = decode(b"SRMACH03", &self.state_identity(), bytes)?;
         // Validate pending drive work against the retained medium. Only the
         // candidate gets a reference, without mounting or resetting the drive.
         next.bus.cd.reattach(self.bus.cd.media());
         if self.mode.is_none()
             || next.state_config() != self.state_config()
             || !next.fast.between_fields()
-            || !next.bus.state_memory_valid()
+            || !next.bus.state_memory_valid(next.clocks, next.fast_mode())
             || !next.cached_issue.iter().enumerate().all(|(i, issue)| {
                 issue.as_ref().is_none_or(|issue| {
                     let cpu = if i == 0 { &next.cpu } else { &next.slave };
@@ -181,6 +181,10 @@ impl Machine {
                 })
             })
         {
+            return Err(INVALID);
+        }
+        #[cfg(any(test, feature = "video-worker"))]
+        if !next.bus.video_mode_valid() {
             return Err(INVALID);
         }
         next.bus.bios.clone_from(&self.bus.bios);
@@ -216,6 +220,8 @@ pub(crate) fn assert_rejected_progress(
     live.reset(crate::Boot::ExternalBios(&vec![0; crate::bus::BIOS_SIZE]))
         .unwrap();
     setup(&mut live.bus);
+    // Device fixtures advance Sound directly, without running the CPUs.
+    live.clocks = live.bus.sound.time;
     assert_rejected_machine(&live, |candidate| corrupt(&mut candidate.bus));
 }
 

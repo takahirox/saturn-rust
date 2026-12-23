@@ -16,6 +16,9 @@ pub(crate) struct SystemClock {
     phase: u64,
 }
 impl SystemClock {
+    pub(crate) fn matches(&self, raster: &Raster) -> bool {
+        self.phase < Self::REFERENCE && self.fast == raster.fast && self.pal == raster.pal
+    }
     pub fn is_reference(&self) -> bool {
         self.frequency() == Self::REFERENCE
     }
@@ -91,7 +94,7 @@ pub struct Raster {
     phase: u32,
     fast: bool,
     pub(crate) pal: bool,
-    mode: u16,
+    pub(crate) mode: u16,
 }
 impl Raster {
     pub(crate) fn state_valid(&self) -> bool {

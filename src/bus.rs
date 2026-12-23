@@ -571,6 +571,8 @@ pub struct Bus {
     skipped_blocked_local_dma_writes: u64,
     #[cfg(test)]
     dmac_terminal_reads: u64,
+    /// Reference clocks before the last SYSRES or PLL change reset Sound.
+    sound_origin: u64,
     pub sound: Sound,
     pub cd: crate::cd::CdBlock,
     pub(crate) smpc: Smpc,
@@ -833,6 +835,7 @@ impl Default for Bus {
             skipped_blocked_local_dma_writes: 0,
             #[cfg(test)]
             dmac_terminal_reads: 0,
+            sound_origin: 0,
             sound: Sound::default(),
             cd: crate::cd::CdBlock::default(),
             smpc: Smpc::default(),
@@ -978,10 +981,11 @@ mod cpu_dma_clock_tests {
 }
 
 impl Bus {
-    pub(crate) fn state_memory_valid(&self) -> bool {
+    pub(crate) fn state_memory_valid(&self, clocks: u64, fast: bool) -> bool {
         self.low.len() == WRAM_SIZE
             && self.high.len() == WRAM_SIZE
             && self.cache.iter().all(|c| c.borrow().state_valid())
+            && self.sound_origin.checked_add(self.sound.time) == Some(clocks)
             && self.sound.state_valid()
             && self.sound.main_request_valid(self.sound_ram_request())
             && self.onchip.iter().all(|chip| chip.dma.state_valid())
@@ -992,7 +996,10 @@ impl Bus {
             && self.cartridge.state_valid()
             && self.vdp1.state_valid()
             && self.vdp2.state_valid()
+            && self.fast_video == fast
+            && self.system_clock.matches(&self.raster)
             && self.raster.state_valid()
+            && self.vdp2.matches_raster(&self.raster, fast)
             && self.smpc.state_valid()
     }
 
@@ -1974,6 +1981,7 @@ impl Bus {
         self.raster.configure(0);
         self.scu = Scu::default();
         self.cancel_scu_transaction();
+        self.sound_origin += self.sound.time;
         self.sound = Sound::default();
         self.set_slave_enabled(false);
     }
@@ -2292,6 +2300,7 @@ impl Bus {
         let mut smpc = std::mem::take(&mut self.smpc);
         smpc.system_reset();
         *self = Self {
+            sound_origin: self.sound_origin + self.sound.time,
             #[cfg(any(test, feature = "sound-worker"))]
             sound_rendezvous,
             #[cfg(any(test, feature = "sound-worker"))]
@@ -4475,6 +4484,27 @@ mod scu_timing_tests {
 #[cfg(test)]
 mod system_clock_tests {
     use super::*;
+
+    #[test]
+    fn restore_accounts_for_sound_restarts_at_pll_change_and_sysres() {
+        let mut m = crate::Machine::new();
+        m.reset(crate::Boot::ExternalBios(&vec![0; BIOS_SIZE]))
+            .unwrap();
+        for reset in [false, true] {
+            m.bus.advance_clocks(1234).unwrap();
+            m.clocks += 1234;
+            if reset {
+                m.bus.system_reset();
+            } else {
+                m.bus.change_system_clock(true);
+            }
+            m.bus.advance_clocks(321).unwrap();
+            m.clocks += 321;
+            assert_eq!(m.bus.sound.time, 321);
+            crate::state::assert_rejected_machine(&m, |bad| bad.bus.sound_origin -= 1);
+            m = m.prepare_state(&m.save_state().unwrap()).unwrap();
+        }
+    }
 
     #[test]
     fn changed_pll_clocks_frt_and_raster_but_not_the_sample_rate() {

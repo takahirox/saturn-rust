@@ -184,6 +184,16 @@ fn rgb555(color: u16) -> [u8; 3] {
     })
 }
 impl Vdp2 {
+    pub(crate) fn matches_raster(&self, raster: &crate::timing::Raster, lines: bool) -> bool {
+        self.pal == raster.pal && self.word(0) == raster.mode && self.clocked != lines
+    }
+
+    #[cfg(all(feature = "video-worker", target_arch = "wasm32"))]
+    pub(crate) fn video_boundary(&self, raster: &crate::timing::Raster, lines: bool) -> Vec<u8> {
+        // Compare the exact shared state, including the full u64 field count.
+        bincode::serialize(&(raster, lines, &self.registers[..])).unwrap()
+    }
+
     pub(crate) fn state_valid(&self) -> bool {
         let valid = |(w, h): (usize, usize), bytes: &[u8]| {
             matches!(w, 320 | 352 | 640 | 704)
