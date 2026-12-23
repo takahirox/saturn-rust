@@ -135,6 +135,9 @@ impl OnChip {
     pub(crate) fn refresh_pending(&self) -> bool {
         self.bsc.refresh_is_pending()
     }
+    pub(crate) fn refresh_period(&self) -> Option<u32> {
+        self.bsc.refresh_period()
+    }
     pub(crate) fn in_self_refresh(&self) -> bool {
         self.bsc.in_self_refresh()
     }
@@ -202,6 +205,39 @@ impl OnChip {
             }
         }
         completed.map(|(at, n)| (at, n, times))
+    }
+    /// Time one whole unit on `plan` as `commit_dmac_prefix` times its
+    /// sixteen beats from the first read: the clocks to the last write.
+    /// With `claim` its first beat on the shared bus takes the bus back,
+    /// as `Bus::claim_external_bus` does before that beat's grant. The
+    /// caller commits the plan only if the unit is taken.
+    pub(crate) fn plan_dmac_unit(
+        &self,
+        plan: &BusProtocol,
+        src: u32,
+        dst: u32,
+        mut claim: bool,
+    ) -> u32 {
+        (0..16)
+            .map(|k| {
+                let (address, write) = if k < 8 {
+                    (src + 2 * k, false)
+                } else {
+                    (dst + 2 * (k - 8), true)
+                };
+                if claim && plan.0.shared_access(address) {
+                    plan.0.release_shared_bus();
+                    claim = false;
+                }
+                let (base, waits) = if write {
+                    plan.0
+                        .access_timing(address, 2, true, k % 2 == 0, k % 2 == 1)
+                } else {
+                    plan.0.access_timing(address, 2, false, k == 0, k == 7)
+                };
+                base + waits
+            })
+            .sum()
     }
     /// The bus protocol state that timing an external access changes, to
     /// take back accesses that were timed and then not made.
