@@ -115,11 +115,15 @@ const filter = $("display-filter");
 const preferences = readPreferences();
 const syncStartup = $("sync-startup");
 let coldBootPending = false;
+let tabOnlyClockChoice = false;
 function saveClockPreference() {
   const saved = savePreferences({ syncClock: syncStartup.checked });
   setText("clock-preference", saved ? "" : "Preference only applies in this tab. Allow site storage to keep it.");
+  return saved;
 }
-syncStartup.addEventListener("change", saveClockPreference);
+syncStartup.addEventListener("change", () => {
+  tabOnlyClockChoice = !saveClockPreference();
+});
 
 async function syncClock(manual) {
   try {
@@ -135,7 +139,7 @@ async function syncClock(manual) {
   checkpointGeneration = undefined;
   // Remember the initial default before this newly set clock looks like
   // a manually configured console at the next startup.
-  if (typeof readPreferences().syncClock !== "boolean") saveClockPreference();
+  if (!tabOnlyClockChoice && typeof readPreferences().syncClock !== "boolean") saveClockPreference();
   setText("clock-status", "Clock synced to device time.");
   if (manual) {
     stateStatus("Clock synced. Previous automatic resume point cleared.");
@@ -146,6 +150,11 @@ async function syncClock(manual) {
 async function beginColdBoot() {
   if (!coldBootPending) return;
   coldBootPending = false;
+  // Another tab may have saved a choice since this page prepared the machine.
+  if (!tabOnlyClockChoice) {
+    const saved = readPreferences().syncClock;
+    if (typeof saved === "boolean") syncStartup.checked = saved;
+  }
   if (syncStartup.checked) await syncClock(false);
 }
 

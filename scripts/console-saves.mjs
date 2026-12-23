@@ -343,6 +343,85 @@ async function importDuringGuestFormat(browser, url) {
   } finally { await context.close(); }
 }
 
+async function startupSyncOverHttp(browser, url) {
+  const context = await browser.newContext();
+  try {
+    // Serve the same local assets under an insecure origin, including the Worker.
+    const origin = "http://player.test";
+    await context.route(origin + "/**", async route => {
+      const local = route.request().url().replace(origin, new URL(url).origin);
+      await route.fulfill({ response: await route.fetch({ url: local }) });
+    });
+    const page = await context.newPage();
+    await page.goto(origin + new URL(url).pathname);
+    await ready(page);
+    assert(await page.evaluate(() => !isSecureContext && !crypto.randomUUID));
+    assert(await page.locator("#sync-startup").isChecked());
+    await page.locator("#bios").setInputFiles(filename("backup-increment-guest.bin", backupIncrementGuest()));
+    await page.locator("#play").click();
+    await standby(page);
+    assert.match(await text(page, "clock-status"), /Clock synced/);
+    const incremented = async () => (await (await import("./app.js")).emulator.export_backup_ram())[0] === 1;
+    await waitForGuest(page, incremented);
+    await page.locator("#play").click();
+    await standby(page);
+    assert.equal(await text(page, "save-storage-status"), savedStatus);
+    await page.reload();
+    await ready(page);
+    assert.equal((await clockSettings(page))[2], 1);
+    assert(await page.evaluate(incremented), "The guest's native save survived reload without randomUUID");
+  } finally { await context.close(); }
+}
+
+async function sharedClockPreference(browser, url) {
+  const context = await browser.newContext({ serviceWorkers: "block" });
+  try {
+    await useHostClock(context, url, () => Date.UTC(2024, 5, 1));
+    const player = await context.newPage();
+    const other = await context.newPage();
+    for (const page of [player, other]) {
+      await page.goto(url);
+      await ready(page);
+    }
+    const startup = player.locator("#sync-startup");
+    const preference = other.locator("#sync-startup");
+    const click = async id => { await player.locator("#" + id).click(); await standby(player); };
+    await player.locator("#bios").setInputFiles(filename("backup-increment-guest.bin", backupIncrementGuest()));
+    await player.waitForFunction(() => !document.querySelector("#play").disabled);
+    await settings(other).click();
+    await preference.uncheck();
+    await click("play");
+    await click("play");
+    assert.equal(await startup.isChecked(), false);
+    assert.equal((await clockSettings(player))[2], 0, "Play honored OFF saved in another tab");
+
+    await settings(player).click();
+    await click("view-debug");
+    await preference.check();
+    await click("reset");
+    assert.deepEqual((await clockSettings(player)).slice(0, 3), [0x20, 0x24, 1]);
+    await player.workers().find(w => w.url() === url + "playback-worker.js")
+      .evaluate(() => { self.testHostTime = Date.UTC(2035, 5, 1); });
+    await preference.uncheck();
+    await click("reset");
+    assert.deepEqual((await clockSettings(player)).slice(0, 3), [0x20, 0x24, 1], "Reset honored the newer OFF");
+    assert.equal(await startup.isChecked(), false);
+
+    await player.evaluate(() => {
+      const save = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (key, value) {
+        if (key === "saturn-rust-player") throw new DOMException("Denied", "SecurityError");
+        return save.call(this, key, value);
+      };
+    });
+    await startup.check();
+    assert.match(await text(player, "clock-preference"), /only applies in this tab/);
+    await click("reset");
+    assert.deepEqual((await clockSettings(player)).slice(0, 3), [0x20, 0x35, 1], "Reset kept the tab-only ON");
+    assert.equal(await other.evaluate(() => JSON.parse(localStorage.getItem("saturn-rust-player")).syncClock), false);
+  } finally { await context.close(); }
+}
+
 async function localClock(browser, url) {
   const context = await browser.newContext({ timezoneId: "Asia/Tokyo", serviceWorkers: "block" });
   let now = Date.UTC(2024, 1, 28, 15, 0, 0, 500); // Thursday, leap day at 00:00:00.500 locally.
@@ -1524,6 +1603,8 @@ async function storageFailures(browser, url) {
 }
 
 export async function consoleSaves(browser, url) {
+  await startupSyncOverHttp(browser, url);
+  await sharedClockPreference(browser, url);
   await localClock(browser, url);
   await compactSaveWarning(browser, url);
   await cartridgeAfterSoundFailure(browser, url);
