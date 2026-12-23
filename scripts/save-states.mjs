@@ -480,7 +480,13 @@ export async function saveStates(browser, base) {
     await click("play");
     const stopped = await clocks();
     await click("states");
-    await rows.first().click();
+    // Fill the shared store before this disc becomes unavailable.
+    for (let i = 1; i < 16; i++) {
+      await page.locator("#state-list input").first().check();
+      await click("state-save");
+    }
+    assert.equal(await rows.count(), 16);
+    await rows.last().click();
     await page.evaluate(async () => {
       const { ConsoleSaves } = await import("./console-saves.js");
       const { default: init, Emulator } = await import("./pkg/saturn_rust.js");
@@ -502,12 +508,63 @@ export async function saveStates(browser, base) {
     assert.equal(await page.evaluate(async () => (await (await import("./app.js")).emulator.export_backup_ram())[0]), 73);
     await page.evaluate(async () => {
       const library = await import("./disc-library.js");
-      await library.selectDiscCopy(null, () => true);
+      await library.removeDiscCopy((await library.selectedDisc()).id);
     });
     await page.reload();
     await ready();
     assert.match(await page.locator("#state-status").textContent(), /Media/);
     assert.equal(await clocks(), 0);
+    await click("states");
+    const others = page.locator("#state-other-list");
+    assert(await page.locator("#state-current").isHidden());
+    assert(await others.isVisible());
+    assert.equal(await others.locator("canvas").count(), 16);
+    await click("state-close");
+
+    await page.locator("#disc").setInputFiles("web/prism-courier.iso");
+    await waitForLoadedDisc(page);
+    await click("play");
+    await waitForGuest(page, async () => (await import("./app.js")).emulator.state.frames > 2);
+    await click("play");
+    await click("states");
+    await click("state-save");
+    assert.match(await page.locator("#state-message").textContent(), /16 states stored/);
+    assert.equal(await rows.count(), 0);
+    assert(await page.locator("#state-load").isDisabled());
+    await page.locator("#state-other summary").click();
+    const full = await storedProgress(page);
+    const oldest = full.manual.at(-1)[0];
+    const useOldest = action => page.evaluate(async ({ action, id }) =>
+      (await import("./app.js")).emulator.saveState(action, { id }), { action, id: oldest });
+    await assert.rejects(useOldest("load"), /Select the matching disc/);
+    await assert.rejects(useOldest("save"), /Cannot overwrite/);
+    const backup = page.waitForEvent("download");
+    await others.getByRole("button", { name: "Export" }).last().click();
+    await idle();
+    assert(bytes.equals(await readFile(await (await backup).path())));
+    const removeOldest = async accept => {
+      page.once("dialog", dialog => accept ? dialog.accept() : dialog.dismiss());
+      await others.getByRole("button", { name: "Delete" }).last().click();
+      await idle();
+    };
+    await removeOldest(false);
+    assert.deepEqual(await storedProgress(page), full);
+    await removeOldest(true);
+    assert.deepEqual((await storedProgress(page)).manual, full.manual.slice(0, -1));
+    await click("state-save");
+    assert.equal(await rows.count(), 1);
+    const prism = page.waitForEvent("download");
+    await click("state-export");
+    const prismPath = await (await prism).path();
+    await input.setInputFiles(prismPath);
+    await idle();
+    assert.match(await page.locator("#state-message").textContent(), /16 states stored/);
+    await removeOldest(true);
+    assert(await page.locator("#state-list input").last().isChecked());
+    await input.setInputFiles(prismPath);
+    await idle();
+    assert.equal(await rows.count(), 2);
+    assert.equal(await others.locator("canvas").count(), 14);
     assert.deepEqual(errors, []);
   } catch (error) {
     console.error(errors, await page.evaluate(() => ["error", "state-status", "state-message", "player-status"].map(id => document.getElementById(id)?.textContent)));

@@ -366,16 +366,27 @@ export class StateStore {
   // The index contains only small raw thumbnails. Payloads are separate Blobs.
   async list(identity) {
     const index = await this.read("index") ?? [];
-    return index.filter(item => item.identity === identity);
+    return {
+      current: index.filter(item => item.identity === identity),
+      other: index.filter(item => item.identity !== identity),
+    };
   }
 
   update(identity, id, record) {
     return this.transact("readwrite", ({ store, handle, finish }) => {
       handle(store.get("index"), (items = []) => {
-        if (id && !items.some(item => item.id === id && item.identity === identity)) throw new Error("State removed. Reopen the picker.");
+        if (id || !record) {
+          const entry = items.find(item => item.id === id);
+          if (!entry) throw new Error("State removed. Reopen the picker.");
+          // Deletion needs only the entry ID. Overwrites still require matching media and configuration.
+          if (record && entry.identity !== identity) throw new Error("Cannot overwrite a state from another game or configuration.");
+        }
         const next = items.filter(item => item.id !== id);
         if (record) {
-          if (next.length >= MAX_MANUAL) throw new Error("16 states stored. Export and delete an older state first.");
+          if (next.length >= MAX_MANUAL) {
+            const where = next.some(item => item.identity !== identity) ? " here or under Other games and configurations" : "";
+            throw new Error(`${MAX_MANUAL} states stored across all games. Export and delete an older state${where}.`);
+          }
           id ||= crypto.randomUUID();
           next.unshift({ id, identity, date: Date.now(), preview: record.preview });
           store.put(record.blob, "manual/" + id);

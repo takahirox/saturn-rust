@@ -416,8 +416,8 @@ async function stateCommand(data) {
         return metadata;
       }
       case "forget": return await states.writeSession({});
-      case "list": return await states.list(identity());
-      case "delete": return await states.update(identity(), data.target, null);
+      case "list": return await states.list(data.manageOnly ? null : identity());
+      case "delete": return await states.update(null, data.target, null);
       case "export": return await states.read("manual/" + data.target);
       case "recovery": return await states.read("recovery");
       case "checkpoint": case "save":

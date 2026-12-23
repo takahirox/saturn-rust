@@ -520,19 +520,48 @@ async function resumeSession() {
   finally { restoringSession = false; }
 }
 
+function statePreview(item) {
+  const canvas = document.createElement("canvas");
+  canvas.width = 160;
+  canvas.height = 120;
+  canvas.getContext("2d").putImageData(new ImageData(item.preview, 160, 120), 0, 0);
+  return canvas;
+}
+
+function otherStateRow(item) {
+  const row = document.createElement("div");
+  const info = document.createElement("div");
+  const actions = document.createElement("div");
+  actions.className = "backup-actions";
+  const date = new Date(item.date).toLocaleString();
+  const download = document.createElement("button");
+  download.textContent = "Export";
+  download.onclick = () => exportState(item.id);
+  const remove = document.createElement("button");
+  remove.textContent = "Delete";
+  remove.onclick = () => deleteState(item.id, `Delete the state from ${date} permanently?`);
+  actions.append(download, remove);
+  info.append(date, actions);
+  row.append(statePreview(item), info);
+  return row;
+}
+
 async function refreshStates({ opening = false } = {}) {
   $("state-list").replaceChildren();
+  $("state-other-list").replaceChildren();
+  $("state-other").hidden = true;
   $("state-save").disabled = $("state-existing").disabled = true;
   $("state-recovery").hidden = true;
   if (opening) {
     await pause({ checkpoint: false });
     await checkpointWrite;
   }
-  const items = await emulator.saveState("list");
+  const manageOnly = $("state-current").hidden;
+  const { current, other } = await emulator.saveState("list", { manageOnly });
   const recovery = await emulator.saveState("recovery");
-  if (!items.some(item => item.id === stateTarget)) stateTarget = "";
+  if (!manageOnly && !current.some(item => item.id === stateTarget)) stateTarget = "";
   const list = document.createDocumentFragment();
-  for (const item of [{ id: "" }, ...items]) {
+  for (const item of manageOnly ? [] : [{ id: "" }, ...current]) {
     const label = document.createElement("label");
     const radio = document.createElement("input");
     radio.type = "radio";
@@ -546,17 +575,18 @@ async function refreshStates({ opening = false } = {}) {
     };
     label.append(radio);
     if (item.id) {
-      const canvas = document.createElement("canvas");
-      canvas.width = 160;
-      canvas.height = 120;
-      canvas.getContext("2d").putImageData(new ImageData(item.preview, 160, 120), 0, 0);
-      label.append(canvas, new Date(item.date).toLocaleString());
+      label.append(statePreview(item), new Date(item.date).toLocaleString());
     } else label.append("New state");
     list.append(label);
   }
+  $("state-other-list").append(...other.map(otherStateRow));
+  setText("state-other-count", String(other.length));
+  if (opening) $("state-other").open = manageOnly;
+  $("state-other").hidden = !other.length;
   $("state-list").append(list);
   $("state-save").disabled = !$("state-list").querySelector("input:checked");
-  $("state-existing").disabled = !stateTarget;
+  $("state-existing").disabled = manageOnly || !stateTarget;
+  $("state-retry").hidden = true;
   $("state-recovery").hidden = !recovery;
 }
 
@@ -576,9 +606,9 @@ async function pickerAction(operation) {
     const message = await operation();
     setText("state-message", message ?? "");
   } catch (error) {
+    if ($("state-save").disabled) $("state-retry").hidden = false;
     setText("state-message", "Could not finish. " + error.message + " Check local storage and retry.");
   } finally {
-    $("state-retry").hidden = !$("state-save").disabled;
     picker.querySelector("fieldset").disabled = $("state-close").disabled = false;
   }
 }
@@ -623,18 +653,22 @@ $("state-load").onclick = () => {
     picker.close();
   });
 };
-$("state-delete").onclick = () => {
-  if (!confirm("Delete the selected state permanently?")) return;
+function deleteState(id, question) {
+  if (!confirm(question)) return;
   void pickerAction(async () => {
-    await emulator.saveState("delete", { id: stateTarget });
-    stateTarget = "";
+    await emulator.saveState("delete", { id });
+    if (stateTarget === id) stateTarget = "";
     await refreshStates();
     return "State deleted.";
   });
-};
-$("state-export").onclick = () => pickerAction(async () => {
-  downloadState(await emulator.saveState("export", { id: stateTarget }), "saturn.srs");
-});
+}
+function exportState(id) {
+  return pickerAction(async () => {
+    downloadState(await emulator.saveState("export", { id }), "saturn.srs");
+  });
+}
+$("state-delete").onclick = () => deleteState(stateTarget, "Delete the selected state permanently?");
+$("state-export").onclick = () => exportState(stateTarget);
 $("state-import").onchange = event => {
   const file = event.target.files[0];
   event.target.value = "";
@@ -814,7 +848,9 @@ function render() {
     if (button.disabled !== touchDisabled) button.disabled = touchDisabled;
   }
   $("restart").disabled = busy || Boolean(selectionError()) || (!savedReady && !inputReady);
-  $("states").disabled = !playerReady || resetting;
+  $("states").disabled = busy || resetting;
+  $("state-current").hidden = !playerReady;
+  $("state-no-game").hidden = playerReady;
   $("frame").disabled = !playerReady || playing;
   $("cartridge").disabled = busy;
   setText("cartridge-empty", cartridge === 0 ? "No cartridge inserted" : "None");
