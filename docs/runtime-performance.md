@@ -9155,8 +9155,10 @@ Lean playback now holds the master through such rounds
 
 - **Recognising.** Each time a command is issued to the CD block, the
   master's registers are noted. When they equal those at one of the last
-  16 issues, no more than 2^16 clocks ago, the iteration from here is
-  executed under a record: every
+  16 issues, no more than 2^16 clocks ago, and no SCU DMA channel is
+  enabled, the SCU's DSP does not run and no on-chip DMA is enabled (a
+  transfer could write Work RAM and end before the iteration is
+  verified), the iteration from here is executed under a record: every
   Work RAM store of the master is logged with the longword it replaced,
   every write is counted, and every access outside Work RAM and the BIOS
   is checked against what a wait may touch. That is the CD block's
@@ -9195,7 +9197,10 @@ Lean playback now holds the master through such rounds
   therefore ends one iteration and a pseudo-random part of another
   before the next report is due, and the loop executes through the
   report at a phase execution could have had. The part is derived from
-  the guest's clock, so a run replays. A hold also ends after 2^18
+  the guest's clock, so a run replays. The block counts the reference
+  clock; the time to its report is converted to the main clock, which
+  leads it under the 352-dot clock and trails it in PAL, rounding
+  early. A hold also ends after 2^18
   clocks, about half a field, whatever else happens.
 - **Releasing.** The held master stands at the issue of its query. If
   the query has completed meanwhile and no other host touched the block,
@@ -9217,6 +9222,13 @@ what the loop does on seeing a change happens up to about 9,000 clocks
 the CD block gives at that moment; no answer is invented. Sound and the
 other CPU are not held and see the master's writes only when it executes
 them.
+
+A loop that leaves only when it reads a periodic report differs by
+more. Whether a report falls in the short interval in which such a loop
+can read one depends on the phase of its round, so the held and the
+executed loop catch different reports, whole report periods apart: in
+the tests' loops, a few fields earlier or later, in either direction.
+Neither misses reports the other sees.
 
 ### Measurements
 
@@ -9288,16 +9300,24 @@ The tests in `src/fast/wait_tests.rs` run original guest loops held
 beside the same loops executed, with the bound of 2^18 clocks and the
 end before each report switched off except where they are the subject,
 so that only the change under test can release. A held wait gives the
-same response with under 1% of the instructions. A loop that counts
+same response with under 1% of the instructions, also with the block's
+clocks deferred between its events as production builds run it. A loop
+that counts
 after it has left shows when it left: within 0.1 ms of the executed
 loop when the cover opens, when a cleared interrupt factor is raised,
 when the other CPU stores to a longword the loop reads, when CD audio
 reaches a position and when it reaches the end of its range, at six
 phases of the drive. It leaves in the same field when the timer's
 overflow flag sets. A loop that leaves only when it reads a periodic
-report, at three lengths of the interval in which one can be read, does
-read one. A wait is not held while an SCU transfer waits for V-blank,
-and the longword it copies is seen in the same field. Every V-blank
+report, at three lengths of the interval in which one can be read and
+under the NTSC and the PAL clock, does read one. A wait is not held
+while an SCU transfer waits for V-blank, and the longword it copies is
+seen in the same field. A transfer of the SCU's DSP or of the master's
+DMA controller that was started before the wait and stores to the
+longword the loop polls is seen within 0.1 ms, for 256 lengths of the
+DSP's program and 100 of the transfer. A loop whose registers alternate
+between two states, and which returns Work RAM only every other round,
+is executed. Every V-blank
 interrupt is taken. A loop that counts in Work RAM or in a register,
 touches another device or issues another command is executed in full,
 and an iteration in which the block had an event is not taken as
@@ -9311,32 +9331,43 @@ loop could miss a change, each demonstrated with a guest loop: a
 periodic report (the response registers were readable at any time), the
 position and end of CD audio (they moved without an event), and an SCU
 transfer started by a factor (only a transfer already running was
-checked). The three tests above are those demonstrations.
+checked). The second review found a transfer of the SCU's DSP that ends
+inside the recorded iteration (only verification and the hold looked at
+the DSP), and that the bound on a restored hold compared a time of the
+main clock with the reference clock, which rejected every state saved
+during a hold once a 352-dot mode had been used. The tests above
+include those demonstrations.
 
 A saved state carries the wait (`docs/save-states.md`, board revision
 05): a machine restored from a state taken while a wait is recognised,
-recorded or held continues byte for byte as the saved one, and a
-restored record or hold this build could not have left is rejected.
+recorded or held continues byte for byte as the saved one, also under
+the 352-dot clock and after a return from it, and a restored record or
+hold this build could not have left is rejected.
 
-Twenty-six deliberate faults each make a test fail: skipping the Work
+Twenty-nine deliberate faults each make a test fail: skipping the Work
 RAM comparison; ignoring a foreign access, the write count or the host
-access count of the record; not releasing on an interrupt, on a change
-of the devices, on a write by anyone or at the bound; not comparing the
-timer status, comparing it for a loop that does not read it, or not
-comparing the block's event count, while held or at verification; not
-re-issuing the query; leaving relaxed playback without releasing;
-accepting any command; raising no event at a sector of CD audio;
-holding while an SCU transfer can start; accounting for a read of CR1 to
-CR3 or of CR4 at any time, or not marking the registers at a report of
-the block's; not ending a hold before a report, or ending it at a fixed
-phase before one; not saving the wait or its record; and not validating
-a restored record or a restored hold. Eight are not shown to be needed
-by a test and are kept as conservative or redundant: the comparison of
-registers at verification (the 16-issue filter before it compares the
-same registers), the exception count, the interrupt factors (a factor
-newly set is also an event, one cleared a host access) and the timer
-status at verification, the check there that a query is awaited (the
-record already refuses the issue of any other command), the on-chip DMA
-guard, not re-issuing after another host used the block, and the
-back-off of a wait that verifies while something awaits the master,
-which saves work and guards nothing.
+access count of the record; not comparing the registers at
+verification; not releasing on an interrupt, on a change of the
+devices, on a write by anyone or at the bound; not comparing the timer
+status, comparing it for a loop that does not read it, or not comparing
+the block's event count, while held or at verification; not re-issuing
+the query; leaving relaxed playback without releasing; accepting any
+command; raising no event at a sector of CD audio; beginning a record
+while a transfer is under way; accounting for a read of CR1 to CR3 or
+of CR4 at any time, or not marking the registers at a report of the
+block's; not ending a hold before a report, or ending it at a fixed
+phase before one; not saving the wait or its record; not validating a
+restored record's longwords, its start and length, or a restored hold;
+and bounding a restored hold by the reference clock. Nine are not shown
+to be needed by a test and are kept as conservative or redundant: the
+exception count, the interrupt factors (a factor newly set is also an
+event, one cleared a host access) and the timer status at verification,
+the check there that a query is awaited (the record already refuses the
+issue of any other command), the on-chip DMA guard and the SCU guard at
+verification and while held (a record does not begin during a transfer,
+and whatever starts one later is a counted write), not re-issuing after
+another host used the block, the conversion of the time to a report
+from the reference to the main clock (no loop was found that misses a
+report without it, under either clock), and the back-off of a wait that
+verifies while something awaits the master, which saves work and guards
+nothing.

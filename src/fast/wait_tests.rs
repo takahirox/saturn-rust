@@ -553,25 +553,31 @@ fn a_held_wait_reads_the_periodic_report_it_waits_for() {
     // loop, and the report falls in the countdown as it can for the
     // executed loop.
     // MOV #n,R1; DT R1; BF -1; MOV.W @(0,R9),R0; SWAP.B R0,R0; TST #0x20,R0; BT loop
-    let mut holds = 0;
-    for n in [100, 80, 60] {
-        let code = wait_loop(
-            0x00,
-            [0xE100 | n, 0x4110, 0x8BFD, 0x8590],
-            [0x6008, 0xC820, 0x89E5],
-        );
-        let ([held, _], found) = run(&code, 30, |field, m| {
-            if field == 0 {
-                m.fast.wait.unlimited = false;
-            }
-        });
-        assert!(
-            found[0].is_some() && found[1].is_some(),
-            "countdown {n}: {found:?}"
-        );
-        holds += held.fast.wait.holds;
+    // Under the PAL clock too, which trails the block's.
+    for pal in [false, true] {
+        for n in [100, 80, 60] {
+            let code = wait_loop(
+                0x00,
+                [0xE100 | n, 0x4110, 0x8BFD, 0x8590],
+                [0x6008, 0xC820, 0x89E5],
+            );
+            let ([held, _], found) = run(&code, 30, |field, m| {
+                if field == 0 {
+                    m.fast.wait.unlimited = false;
+                    m.set_pal(pal);
+                }
+            });
+            assert!(
+                found[0].is_some() && found[1].is_some(),
+                "pal {pal}, countdown {n}: {found:?}"
+            );
+            // Held before it left, unless it left in the first field.
+            assert!(
+                held.fast.wait.holds > 0 || found[0] == Some(0),
+                "pal {pal}, countdown {n}"
+            );
+        }
     }
-    assert!(holds > 0);
 }
 
 #[test]
@@ -628,6 +634,13 @@ fn a_restored_state_continues_a_wait_as_the_saved_machine_does() {
     let recording = m.prepare_state(&recording.unwrap()).unwrap();
     let cell = 0x7FFF_FFFE;
     crate::state::assert_rejected_machine(&recording, |bad| bad.bus.wait_log_for_test(cell));
+    // Nor a record that begins in the future or spans too many issues.
+    crate::state::assert_rejected_machine(&recording, |bad| {
+        bad.fast.wait.track_for_test(Some(u64::MAX), 0)
+    });
+    crate::state::assert_rejected_machine(&recording, |bad| {
+        bad.fast.wait.track_for_test(None, u8::MAX)
+    });
     let mut held = Machine::new();
     held.set_fast_mode(true);
     held.set_lean_cpu(true);
@@ -642,4 +655,275 @@ fn a_restored_state_continues_a_wait_as_the_saved_machine_does() {
         held.advance_frame().unwrap();
     }
     crate::state::assert_rejected_machine(&held, |bad| bad.fast.wait.hold_for_test(u64::MAX));
+}
+
+/// The demonstrations of the second independent review of #372.
+mod second_review {
+    use super::*;
+
+    fn bios_machine(code: &[u16]) -> Machine {
+        let mut rom = vec![0; crate::bus::BIOS_SIZE];
+        rom[0..4].copy_from_slice(&START.to_be_bytes());
+        rom[4..8].copy_from_slice(&STACK_TOP.to_be_bytes());
+        // NMI, which the clock change delivers to the master: return.
+        rom[0x2C..0x30].copy_from_slice(&HANDLER.to_be_bytes());
+        let mut m = Machine::new();
+        m.set_fast_mode(true);
+        m.set_lean_cpu(true);
+        m.reset(crate::Boot::ExternalBios(&rom)).unwrap();
+        for (i, word) in code.iter().enumerate() {
+            m.bus.write16(START + 2 * i as u32, *word).unwrap();
+        }
+        // RTE; NOP
+        m.bus.write16(HANDLER, 0x002B).unwrap();
+        m.bus.write16(HANDLER + 2, 0x0009).unwrap();
+        m
+    }
+
+    /// Fields at whose end the wait was held, and how many of the states
+    /// saved there the same machine accepts again.
+    fn saved_holds(clock_352: bool) -> (usize, usize, u64, u64) {
+        saved_states(clock_352, true)
+    }
+    fn saved_states(clock_352: bool, held: bool) -> (usize, usize, u64, u64) {
+        let code = wait_loop(0x00, STACK, until_status(NEVER));
+        let mut m = bios_machine(&code);
+        m.fast.wait.disabled = !held;
+        let (mut holding, mut accepted) = (0, 0);
+        for field in 0..60 {
+            if clock_352 && field == 2 {
+                // SMPC CKCHG352, as a guest selects a 352-dot mode.
+                m.bus.write8(crate::devices::SMPC + 0x63, 1).unwrap();
+                m.bus.write8(crate::devices::SMPC + 0x1F, 0x0E).unwrap();
+            }
+            m.advance_frame().unwrap();
+            assert!(m.lean_tier());
+            if field >= 30 && m.fast.wait.holding() == held {
+                holding += 1;
+                let saved = m.save_state().unwrap();
+                accepted += usize::from(m.prepare_state(&saved).is_ok());
+            }
+        }
+        (holding, accepted, m.clocks(), m.bus.main_clocks)
+    }
+
+    #[test]
+    fn a_hold_saved_under_the_352_dot_clock_is_restored() {
+        // The hold's end is a time of the main clock, which leaves the
+        // reference clock behind under the 352-dot clock.
+        let (holding, accepted, reference, main) = saved_holds(false);
+        assert!(holding >= 20 && accepted == holding);
+        assert_eq!(reference, main);
+        // Control: the same machine under the 352-dot clock with the wait
+        // executed saves states that are accepted.
+        let (saved, accepted, ..) = saved_states(true, false);
+        assert!(saved == 30 && accepted == 30);
+        let (holding, accepted, reference, main) = saved_holds(true);
+        assert!(main > reference + (1 << 20));
+        let (holding_back, accepted_back, ..) = back_to_320();
+        assert!(holding >= 20 && holding_back >= 20);
+        assert_eq!(
+            (accepted, accepted_back),
+            (holding, holding_back),
+            "states saved while held are rejected"
+        );
+    }
+
+    /// As `saved_holds`, in the 352-dot clock for fields 2 to 19 only.
+    fn back_to_320() -> (usize, usize, u64, u64) {
+        let code = wait_loop(0x00, STACK, until_status(NEVER));
+        let mut m = bios_machine(&code);
+        let (mut holding, mut accepted) = (0, 0);
+        for field in 0..60 {
+            if field == 2 || field == 20 {
+                // SMPC CKCHG352, then CKCHG320.
+                let command = if field == 2 { 0x0E } else { 0x0F };
+                m.bus.write8(crate::devices::SMPC + 0x63, 1).unwrap();
+                m.bus.write8(crate::devices::SMPC + 0x1F, command).unwrap();
+            }
+            m.advance_frame().unwrap();
+            if field >= 30 && m.fast.wait.holding() {
+                holding += 1;
+                let saved = m.save_state().unwrap();
+                accepted += usize::from(m.prepare_state(&saved).is_ok());
+            }
+        }
+        (holding, accepted, m.clocks(), m.bus.main_clocks)
+    }
+
+    /// Production builds always defer the CD block's clocks between its
+    /// events; test builds only when asked. The same comparisons with the
+    /// deferral on.
+    fn quiet(m: &mut Machine) {
+        m.bus.cd.set_quiet_clock_enabled(true);
+        m.bus.cd.set_quiet_data_enabled(true);
+    }
+
+    #[test]
+    fn held_waits_with_the_cd_blocks_clocks_deferred() {
+        let code = counting(wait_loop(0x00, STACK, until_status(6)));
+        let (machines, found) = run(&code, 8, |field, m| {
+            if field == 0 {
+                quiet(m);
+            }
+            if field == 5 {
+                m.bus.cd.set_cover_open(true);
+            }
+        });
+        assert_eq!(found, [Some(5); 2]);
+        assert!(machines[0].bus.cd.quiet_clock_steps > 0);
+        assert_prompt(machines);
+        // CD audio to a position and to its end.
+        for phase in [0, 120_000, 240_000] {
+            let position = counting(wait_loop(
+                0x00,
+                [0x85A3, 0x7080, 0x0009, 0x0009],
+                [0x0009, 0x8800 | (170 - 128), 0x8BE5],
+            ));
+            let end = counting(wait_loop(0x00, STACK, until_status(1)));
+            for (code, sectors, factors) in [(&position, 400, 0), (&end, 20, 0), (&end, 20, 0x10)] {
+                let (machines, found) = run(code, 24, |field, m| {
+                    if field == 0 {
+                        quiet(m);
+                        play_audio(m, sectors, phase, factors);
+                    }
+                });
+                assert!(found[0].is_some() && found[0] == found[1], "{found:?}");
+                assert!(machines[0].fast.wait.holds >= 16);
+                assert_prompt(machines);
+            }
+        }
+    }
+
+    /// A loop whose registers alternate between two states at the issue:
+    /// R12 is inverted every round, and only the rounds that leave it set
+    /// count in Work RAM (the count's register is cleared again). The
+    /// round that starts with R12 set returns Work RAM as it found it and
+    /// ends at an issue the 16-issue filter knows, with other registers
+    /// than it started with. Only the comparison of registers at
+    /// verification keeps it from being held.
+    #[test]
+    fn a_wait_whose_registers_alternate_is_executed() {
+        let mut code = wait_loop(0x00, STACK, [0x6CC7, 0xA011, 0x0009]); // NOT R12,R12; BRA ext; NOP
+        code.resize(48, 0x0009);
+        code.extend([
+            0x2CC8, // ext: TST R12,R12
+            0x8903, // BT back
+            0x51A2, // MOV.L @(8,R10),R1
+            0x7101, // ADD #1,R1
+            0x1A12, // MOV.L R1,@(8,R10)
+            0xE100, // MOV #0,R1
+            0xAFCD, // back: BRA loop
+            0x0009, // NOP
+        ]);
+        let ([held, executed], _) = run(&code, 4, |_, _| ());
+        let count = |m: &Machine| m.bus.read32(OUT + 8).unwrap();
+        assert!(count(&executed) > 100);
+        assert_eq!(count(&held), count(&executed));
+        assert_eq!(held.fast.wait.holds, 0);
+        assert!(held.cpu == executed.cpu);
+    }
+
+    /// The master's own DMA controller, started before the wait: N
+    /// longwords, cycle steal, the last of them to the longword the loop
+    /// polls.
+    fn dmac_then_wait(units: u32, unlimited: bool) -> ([Machine; 2], [Option<usize>; 2]) {
+        // MOV.L @(8,R10),R0; MOV #100,R1; DT R1; BF -1; TST R0,R0; NOP; BT loop:
+        // the loop reads the longword, works for a while and comes back.
+        let code = counting(wait_loop(
+            0x00,
+            [0x50A2, 0xE164, 0x4110, 0x8BFD],
+            [0x2008, 0x0009, 0x89E5],
+        ));
+        run(&code, 4, |field, m| {
+            if field == 0 {
+                m.fast.wait.unlimited = unlimited;
+                let source = HIGH_WRAM + 0x8000;
+                m.bus.write32(source, 1).unwrap();
+                let mut master = m.bus.for_cpu(Processor::Master);
+                for (register, value) in [
+                    (0xFFFF_FF80u32, source),                 // SAR0
+                    (0xFFFF_FF84, OUT + 8 + 4 * (units - 1)), // DAR0, counting down
+                    (0xFFFF_FF88, units),                     // TCR0
+                    (0xFFFF_FF8C, 0x8A01), // CHCR0: longwords, auto request, cycle steal, enabled
+                    (0xFFFF_FFB0, 1),      // DMAOR: DME
+                ] {
+                    master.write32(register, value).unwrap();
+                }
+            }
+        })
+    }
+
+    #[test]
+    fn a_dma_that_ends_inside_the_recorded_iteration_is_seen() {
+        let mut late = vec![];
+        for units in (1..=700).step_by(7) {
+            let (machines, found) = dmac_then_wait(units, false);
+            assert!(found[1].is_some(), "{units}");
+            let holds = machines[0].fast.wait.holds;
+            let lag = if found[0].is_some() {
+                lag(machines)
+            } else {
+                f64::INFINITY
+            };
+            if lag.abs() >= 0.1 {
+                late.push((units, lag, holds, found));
+            }
+        }
+        assert!(late.is_empty(), "{late:?}");
+    }
+
+    /// The SCU's DSP, started before the wait: it idles for `delay`
+    /// instructions, stores one longword of its data RAM to the longword
+    /// the loop polls, and ends. A transfer of the DSP's is in no count of
+    /// writes, and it may end inside the recorded iteration: no record
+    /// begins while the DSP runs.
+    fn dsp_then_wait(delay: u32, unlimited: bool) -> ([Machine; 2], [Option<usize>; 2]) {
+        // MOV.L @(8,R10),R0; MOV #100,R1; DT R1; BF -1; TST R0,R0; NOP; BT loop
+        let code = counting(wait_loop(
+            0x00,
+            [0x50A2, 0xE164, 0x4110, 0x8BFD],
+            [0x2008, 0x0009, 0x89E5],
+        ));
+        run(&code, 4, |field, m| {
+            if field == 0 {
+                m.fast.wait.unlimited = unlimited;
+                let scu = &mut m.bus.scu;
+                scu.write32(SCU + 0x80, 0x8000).unwrap();
+                for word in [
+                    0xA800_0000 | delay,            // MVI delay,LOP
+                    0xE800_0000,                    // LPS
+                    0x0000_0000,                    // NOP
+                    0x9C00_0000 | ((OUT + 8) >> 2), // MVI (OUT + 8) / 4,WA0
+                    0xC000_1001,                    // DMA [MC0],D0,#1
+                    0xF000_0000,                    // END
+                ] {
+                    scu.write32(SCU + 0x84, word).unwrap();
+                }
+                scu.write32(SCU + 0x88, 0).unwrap();
+                scu.write32(SCU + 0x8C, 1).unwrap();
+                scu.write32(SCU + 0x80, 0x1_8000).unwrap();
+            }
+        })
+    }
+
+    #[test]
+    fn a_dsp_transfer_that_ends_inside_the_recorded_iteration_is_seen() {
+        let mut late = vec![];
+        for delay in (0..4096).step_by(16) {
+            let (machines, found) = dsp_then_wait(delay, false);
+            assert!(found[1].is_some(), "{delay}");
+            assert_eq!(machines[0].bus.read32(OUT + 8).unwrap(), 1);
+            let holds = machines[0].fast.wait.holds;
+            let lag = if found[0].is_some() {
+                lag(machines)
+            } else {
+                f64::INFINITY
+            };
+            if lag.abs() >= 0.1 {
+                late.push((delay, lag, holds, found));
+            }
+        }
+        assert!(late.is_empty(), "{late:?}");
+    }
 }

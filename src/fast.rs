@@ -253,8 +253,9 @@ impl Fast {
     pub(crate) fn between_fields(&self) -> bool {
         self.resume.is_none() && self.held_irq_check == [None, None]
     }
-    /// A restored wait for the CD block is one this build could have left,
-    /// and whether it records an iteration (see `Bus::wait_log_valid`).
+    /// A restored wait for the CD block is one this build could have left
+    /// at `clocks` of the main clock, and whether it records an iteration
+    /// (see `Bus::wait_log_valid`).
     pub(crate) fn wait_state_valid(&self, clocks: u64) -> Option<bool> {
         self.wait.state_valid(clocks).then(|| self.wait.tracking())
     }

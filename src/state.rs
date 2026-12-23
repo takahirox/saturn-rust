@@ -182,7 +182,7 @@ impl Machine {
             || !next.fast.between_fields()
             || next
                 .fast
-                .wait_state_valid(next.clocks)
+                .wait_state_valid(next.bus.main_clocks)
                 .is_none_or(|recording| !next.bus.wait_log_valid(recording))
             || !next.bus.state_memory_valid(next.clocks, next.fast_mode())
             || !next.cached_issue.iter().enumerate().all(|(i, issue)| {

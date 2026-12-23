@@ -1252,6 +1252,13 @@ impl Bus {
             ram[offset..offset + 4] == before.to_be_bytes()
         })
     }
+    /// Main clocks in which the CD block's next periodic report cannot
+    /// yet fall. The block runs on the reference clock, which the main
+    /// clock leads or trails with the TV standard and the dot clock.
+    pub(crate) fn wait_clocks_to_report(&mut self) -> u64 {
+        let reference = self.cd.clocks_to_report().min(u64::from(u32::MAX)) as u32;
+        u64::from(self.system_clock.main_span_limit(reference))
+    }
     /// The master's free-running timer status, as it would read it.
     pub(crate) fn wait_timer_status(&self) -> u8 {
         self.onchip[0].ftcsr()

@@ -122,10 +122,15 @@ pub(super) struct Wait {
     pub(super) unlimited: bool,
 }
 impl Wait {
-    /// A restored hold ends within the bound of one from `clocks`.
+    /// A restored hold ends within the bound of one from `clocks`, the
+    /// board's main clock, and a restored record began no later and
+    /// spans no more issues than one may.
     pub(super) fn state_valid(&self, clocks: u64) -> bool {
-        self.held
-            .is_none_or(|held| held.until <= clocks.saturating_add(2 * LIMIT))
+        let soon = clocks.saturating_add(2 * LIMIT);
+        self.held.is_none_or(|held| held.until <= soon)
+            && self
+                .track
+                .is_none_or(|track| track.at <= soon && track.issues <= ISSUES)
             && !(self.held.is_some() && self.track.is_some())
     }
     pub(super) fn tracking(&self) -> bool {
@@ -142,6 +147,11 @@ impl Wait {
     }
     pub(super) fn hold_for_test(&mut self, until: u64) {
         self.held.as_mut().unwrap().until = until;
+    }
+    pub(super) fn track_for_test(&mut self, at: Option<u64>, issues: u8) {
+        let track = self.track.as_mut().unwrap();
+        track.at = at.unwrap_or(track.at);
+        track.issues = issues;
     }
 }
 
@@ -209,6 +219,14 @@ impl Machine {
     }
 
     fn wait_record(&mut self, head: LoopHead, at: u64) {
+        // A transfer of the SCU's or of its DSP writes Work RAM in no
+        // count of writes, and may have ended by the time the iteration
+        // is verified: none may be under way when the record begins.
+        if !(self.bus.scu.dma_idle() && self.bus.wait_dma_quiet()) {
+            self.fast.wait.track = None;
+            self.bus.end_wait_log();
+            return;
+        }
         self.bus.begin_wait_log();
         self.fast.wait.track = Some(Track {
             head,
@@ -310,10 +328,13 @@ impl Machine {
                             devices.without_timer()
                         };
                         self.fast.wait.failures = 0;
-                        self.fast.wait.round = (now - track.at).max(1);
+                        self.fast.wait.round = now.saturating_sub(track.at).max(1);
                         // Execute through the block's next periodic
                         // report, from an iteration or two before it.
-                        let report = self.bus.main_clocks + self.bus.cd.clocks_to_report();
+                        let report = self
+                            .bus
+                            .main_clocks
+                            .saturating_add(self.bus.wait_clocks_to_report());
                         let before = self.fast.wait.round + self.wait_part(now);
                         let limit = now + LIMIT;
                         #[cfg(test)]
@@ -344,7 +365,7 @@ impl Machine {
                         }
                         return true;
                     }
-                } else if track.issues == ISSUES {
+                } else if track.issues >= ISSUES {
                     self.wait_failed(None);
                 } else if let Some(track) = &mut self.fast.wait.track {
                     track.issues += 1;
@@ -371,7 +392,7 @@ impl Machine {
             .fast
             .wait
             .track
-            .is_some_and(|track| now - track.at > SPAN)
+            .is_some_and(|track| now.saturating_sub(track.at) > SPAN)
         {
             self.wait_failed(None);
         }

@@ -72,8 +72,9 @@ holds (#370): the recent issues, the iteration being recorded with its
 record of stores, and the hold. A hold shifts the phase of the guest's
 poll, so a restored board continues as the saved one only with all of
 it. A record that names anything but Work RAM, a record without a
-recorded iteration and a hold that ends later than a hold can are
-rejected. Earlier revisions lack these and are rejected. The board also records when
+recorded iteration, one that begins later or spans more issues than a
+record can, and a hold that ends later than a hold can, by the board's
+main clock, are rejected. Earlier revisions lack these and are rejected. The board also records when
 Sound last restarted so its local time can be checked against the board
 clock even after SYSRES or a PLL change.
 The board retains each controller protocol and any sampled handshake
