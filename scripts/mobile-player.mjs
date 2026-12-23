@@ -185,6 +185,26 @@ export async function mobilePlayer(browser, url) {
     await closeMore();
     await checkPlayer("Rotating with More open", 390, 59, 844 - 34);
 
+    // Mobile browser chrome can collapse while scrolling from the picture to the disc slot.
+    await load("blocked");
+    await startLandscape();
+    await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: {} });
+    await settleLayout();
+    await page.evaluate(() => scrollTo(0, 240));
+    const discVisible = () => page.locator("#disc-choose").evaluate(node => {
+      const box = node.getBoundingClientRect();
+      return box.top >= 0 && box.bottom <= innerHeight;
+    });
+    assert(await picture.evaluate(node => {
+      const box = node.getBoundingClientRect();
+      return document.activeElement === node && box.top < 0 && box.bottom > 0;
+    }), "Scrolling to media leaves the focused picture partly visible");
+    assert(await discVisible(), "Disc button visible before viewport grows");
+    await page.setViewportSize({ width: 844, height: 430 });
+    await settleLayout();
+    assert.equal(await page.evaluate(() => scrollY), 240, "Height changes preserve scrolling toward media");
+    assert(await discVisible(), "Disc button stays visible after viewport grows");
+
     const enterAndExit = async fallback => {
       await enterFullscreen(fallback);
       await page.locator("#exit-fullscreen").tap();
