@@ -428,11 +428,14 @@ function animate() {
   requestAnimationFrame(animate);
 }
 function revealPlayerStage() {
-  if (!document.fullscreenElement && !shell.classList.contains("full-window")) {
-    // Some browsers ignore the scroll margin with "nearest" if the stage itself is visible.
-    const clipped = stage.getBoundingClientRect().top < parseFloat(getComputedStyle(stage).scrollMarginTop);
-    stage.scrollIntoView({ block: clipped ? "start" : "nearest", inline: "nearest" });
+  if (document.fullscreenElement === shell || shell.classList.contains("full-window")) {
+    // The expanded shell scrolls independently when the controls stack below the picture.
+    shell.scrollTop = 0;
+    return;
   }
+  // Some browsers ignore the scroll margin with "nearest" if the stage itself is visible.
+  const clipped = stage.getBoundingClientRect().top < parseFloat(getComputedStyle(stage).scrollMarginTop);
+  stage.scrollIntoView({ block: clipped ? "start" : "nearest", inline: "nearest" });
 }
 async function startPlaying() {
   visibilityPause = null;
