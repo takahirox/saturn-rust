@@ -603,6 +603,14 @@ impl Bsc {
         self.reset_bus(); // PALL invalidates both open-bank rows.
         Some(self.refresh_clocks())
     }
+    /// Clocks from one request of the refresh timer to the next, if it
+    /// makes any (§7.5.7, as `advance` counts them).
+    pub fn refresh_period(&self) -> Option<u32> {
+        let shift = [0, 2, 4, 6, 8, 10, 11, 12][(self.registers[4] >> 3) as usize & 7];
+        let compare = u32::from(self.registers[6]);
+        (shift != 0 && !self.slave && self.registers[3] & 12 == 8 && self.registers[0] & 7 != 0)
+            .then(|| (if compare == 0 { 256 } else { compare }) << shift)
+    }
     pub fn advance(&mut self, clocks: u32) {
         // Requests do not grant refresh or close rows. No observer or arbiter
         // runs within this call, so age the bus/recovery once and count edges.

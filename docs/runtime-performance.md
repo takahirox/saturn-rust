@@ -9374,3 +9374,221 @@ from the reference to the main clock (no loop was found that misses a
 report without it, under either clock), and the back-off of a wait that
 verifies while something awaits the master, which saves work and guards
 nothing.
+
+## Whole DMAC units across device edges (#373)
+
+When Sound Novel Machi turns a page it uploads the new picture with the
+master SH-2's own DMA controller: a cycle-steal block of 16-byte units
+from low Work RAM into a VDP2 bank the CPU owns, which occupies the bus
+for a whole field (about 9,200 units; fields 7160, 8314 and 8421 of the
+local story route). The master retires about 7,600 instructions in that
+field, yet the board took 7.7 ms against 2.4 ms for a story field. After
+#370 this field was the longest left around a page turn.
+
+`block_prefix` (#359) already took a unit whole when it fits before the
+next device edge. Relaxed playback stops the bus at every device edge
+and every slice end, though, and in this field one falls about every 100
+clocks while a unit takes 49: about 1,870 slice ends, 2,170 requests of
+the refresh timer and 720 raster events, 4,700 in all. Fewer than a
+third of the units fitted. Every other unit met the arbiter beat by
+beat, with a journal replay, a grant, a completion and a pass of the
+device loop for each beat, and the video transport carried a flush and
+a VRAM command for every unit.
+
+Three changes (`block_units`, `span_beat` and `dmac_span` in
+`src/bus/transactions.rs`):
+
+- **Whole units from a boundary.** At a unit boundary with nothing else
+  in flight, consecutive whole units that end strictly before the next
+  device edge are taken in one pass without the DMAC's journal: the
+  sixteen beats are timed on a copy of the BSC (`plan_dmac_unit`), the
+  eight source halfwords are read, the channel is advanced
+  (`complete_whole_block_unit`) and the bytes are written. This is the
+  transfer #359 describes, begun one step earlier, and it is refused in
+  the same cases: a displayed bank whose write could wait in the span,
+  mirrored addresses, a second enabled channel, a waiting CPU, SCU DMA,
+  a pending refresh. The last unit of a block always takes the ordinary
+  path, which ends the transfer.
+- **Beats that only time separates from their end.** A granted refresh,
+  a DMAC read of Work RAM or a DMAC write to VDP2 VRAM that ends
+  strictly before the limit of the span is completed inside the span,
+  and the span continues, instead of returning to the caller for each.
+  Both of these equal the single beats at every clock.
+- **Lean playback: a unit across an edge.** In the lean tier a unit that
+  does not end before the next device edge is taken whole all the same,
+  at its start, and the external bus stays occupied until the clock at
+  which its last beat would end (`Owner::DmacUnit`, a grant that
+  completes to nothing). The devices advance over the held bus as they
+  do over any other grant. A unit then never meets the arbiter. This is
+  not taken when the destination bank could make a write wait at any
+  clock, that is, unless the display mode grants the CPU every access
+  timing of the bank, nor when the refresh timer's period is not longer
+  than the unit, where two requests inside one unit would become one.
+- Consecutive units reach the renderer as one VRAM command after one
+  flush.
+
+**The lean hold is not a beat-for-beat replay.** The bytes of a held
+unit are in VRAM, and the DMAC's registers advanced, up to one unit (49
+clocks, 1.7 µs, nine pixels of a line) early, and a refresh requested
+inside a held unit is served when it ends instead of between its beats.
+Against the exact scheduler the count register is never behind and at
+most one unit ahead at every step, and a block ends at the same clock:
+for 320 units over 81 refresh periods from 52 to 1,012 clocks and
+without a timer, under two patterns of span lengths, and for the 9,200
+units of a page upload at two timer periods and without a timer. The
+exact scheduler and relaxed playback outside the lean tier do not hold.
+
+The relaxed single beats, which relaxed playback outside the lean tier
+takes for whatever is not a whole unit and which the other tests
+compare with, are further from the exact scheduler than that. They end
+the 320 units at its clock in 59 of those 164 cases and up to 44 clocks
+earlier in the others, and over a page they get up to eight units ahead
+of it (#375; this is on main and not from this change). Against them
+the lean hold therefore ends a block later by as much.
+
+### Measurements
+
+Machi story route, lean tier, M4 Max. One field replayed 300 times from
+a save state, both builds running at once:
+
+| Field | What | Board before | After | Renderer before | After |
+| --- | --- | ---: | ---: | ---: | ---: |
+| 8314 | page upload | 7.70 ms | 3.46 ms | 1.71 ms | 1.02 ms |
+| 8350 | story | 2.35 ms | 2.34 ms | 2.09 ms | 2.07 ms |
+| 8395 | CD wait | 3.25 ms | 3.26 ms | 1.94 ms | 1.93 ms |
+
+Over the whole route, minimum of three runs with both builds running at
+once on a loaded machine, the three upload fields 7160, 8314 and 8421
+take 3.95, 3.69 and 3.80 ms against 8.10, 8.22 and 7.99 ms, and the
+mean board time of fields 0–9100 is 2.97 ms against 3.02 ms.
+
+The Wasm build in Node, time of the emulator call per field without the
+Sound owner, minimum of three runs, both builds at once:
+
+| Fields | Before | After |
+| --- | ---: | ---: |
+| 7160 | 6.35 ms | 2.75 ms |
+| 8314 | 6.70 ms | 2.71 ms |
+| 8421 | 6.78 ms | 2.69 ms |
+| story 8330–8380 | 1.52 ms | 1.49 ms |
+| CD wait 8388–8411 | 2.37 ms | 2.35 ms |
+| all of 300–8600 | 1.98 ms | 1.97 ms |
+
+Chrome at a 7x CPU slowdown, two runs of each build, the two 30-field
+windows of fields 7300–8600 that hold a page upload (from fields 8290
+and 8410):
+
+| | Longest board time | Lowest stretch rate | Smallest audio queue |
+| --- | ---: | ---: | ---: |
+| before | 44.9–46.9 ms | 0.95–1.00 | 4,348–5,871 frames |
+| after | 23.9–25.9 ms | 1.00 | 6,130–6,655 frames |
+
+The upload field itself takes 19 to 26 ms there against 45 to 47 ms,
+and the stretch rate stayed at 1.00 in all four windows after the
+change, where three of the four before fell to 0.95–0.97. No phone
+measurement was taken.
+
+A profile of field 8314 after the change: the Sound thread 26%,
+`block_units` 23% (timing a unit on the BSC 7%, recording the VRAM
+command 4%, reading the bank's access timings 3%), the renderer's
+replay 26% (two thirds of it the flush before each run of units), the
+master and slave CPUs 9%, the device catch-up 7%.
+
+### Compatibility
+
+Five local retail routes (Machi 9,100 fields, Chaos Seed 6,000, Virtua
+Fighter 2 3,300, Code R 8,200, Shining Force III 9,700), lean tier,
+against main: the framebuffer and the PCM are the same in every field
+of every route. Chaos Seed, Virtua Fighter 2, Code R and Shining Force
+III also keep the digest of CPU registers in every field. Machi's
+differs in 1,039 fields, with 232 fewer master instructions of 994
+million: a held unit moves the master's release from the DMAC by up to
+a unit. The Wasm build gives the same framebuffer and PCM as the
+previous build's in all 9,100 Machi fields, replaying the video
+transport into a renderer in Node; the transport's bytes differ in 42
+fields.
+
+The tests in `settled_dmac_grant_tests` run a 512-longword block into a
+bank the CPU owns beside the same block in single beats, in steps of 1
+to 256 clocks:
+
+- `relaxed_whole_units_equal_the_single_beats_through_refresh`: without
+  a refresh timer and with one whose requests fall between units, inside
+  every unit (no whole unit can then be taken) and rarely. Clocks, bus
+  owner, grants, journals, DMAC registers, BSC state, write counts and
+  VRAM are equal after every step, and a renderer fed from the video
+  transport holds the board's VRAM.
+- `relaxed_whole_units_keep_burst_tail_and_peer_order`: the same in
+  burst mode (no whole unit is taken), with a count that leaves half a
+  unit, and with the slave CPU reading Work RAM between the units.
+- `lean_whole_units_cross_device_edges_at_most_one_unit_early`: with the
+  hold, without a refresh timer and with requests 160 clocks apart,
+  every unit but the last is taken whole. At every step the count
+  register is never behind and at most one unit ahead of the single
+  beats, the same holds for the halfwords in VRAM, the bus belongs to
+  the DMAC during a hold, and the block ends at the same clock. A board
+  serialised during a hold restores to the same hold and continues like
+  the board it was saved from.
+- `lean_whole_units_end_a_block_at_the_exact_scheduler_s_clock` and
+  `lean_whole_units_follow_the_exact_scheduler_over_a_page_upload`: the
+  comparison with the exact scheduler described above, with the same
+  VRAM at the end; they also assert that the single beats end no later
+  than the exact scheduler, at most 48 clocks earlier over 320 units,
+  and get more than two units ahead over a page.
+- `relaxed_whole_units_keep_the_previous_owner_and_a_waiting_cpu`: a
+  block whose first beats are whole units, and blocks beside which the
+  slave reads High Work RAM or a byte of its on-chip peripherals, equal
+  the single beats at every step.
+- `a_lean_machine_uploads_a_page_in_whole_units_and_restores_a_hold`: a
+  lean machine whose master runs a guest loop takes more than 9,000
+  units whole, ends with the VRAM of a machine that takes none, and a
+  state saved through the envelope during a hold continues with the
+  same clock, grant, count and CPU. `cargo test` otherwise runs the
+  machine-level tests with these paths off, as it does #359's.
+- `a_restored_whole_unit_hold_is_bounded_by_the_main_clock`: a restored
+  hold that ended before the main clock, one of more than 1,024 clocks
+  and one for the DMAC of a slave that is off are rejected.
+- `lean_whole_units_leave_a_displayed_bank_to_its_access_timings` and
+  `lean_whole_units_leave_a_fast_refresh_timer_to_the_single_beats`:
+  into a displayed bank under two cycle patterns, and with a refresh
+  request every 36 clocks, the lean tier holds nothing and equals the
+  single beats at every step.
+- `a_whole_unit_hold_ends_with_its_dmac` and
+  `the_exact_scheduler_continues_after_a_whole_unit_hold`: clearing DME
+  or cancelling the DMAC's transaction leaves the held unit complete and
+  frees the bus, and the exact scheduler ends the hold at its clock and
+  finishes the block beat by beat.
+
+Twenty deliberate faults each make a test fail: holding a unit outside
+the lean tier, into a bank whose writes can wait, or under a refresh
+timer faster than a unit; ending a hold a clock early or late; taking
+units over a pending refresh or while a CPU waits; completing a beat,
+or taking a unit, that ends exactly at the limit; completing a span
+beat while an on-chip access is in flight; not claiming the bus for a
+unit after a refresh; not recording the DMAC as the previous owner;
+keeping a hold through a cancelled transaction; rejecting a restored
+hold, or accepting one of any length or for any processor; sending the
+renderer less than a unit; miscounting the fast writes or the Sound
+rendezvous; and taking a unit with less than a unit left to count.
+Ten are not shown to be needed by a test and are kept as conservative
+or redundant: the flush before a run of units (the tests compare VRAM,
+not pictures, and Machi's route gives the same picture in every field
+without it, with the renderer on the video transport or inside the
+board); releasing the bus in the timing plan before a unit's first
+shared beat (the refresh that leaves the bus unowned has already reset
+the BSC's history); the two refusals of burst mode (no whole unit was
+taken in a burst with either or both removed); the refusal of a second
+enabled channel and of mirrored addresses; reading the bank's access
+timings over the whole span instead of what is left of it; keeping an
+on-chip access of the holding processor from starting during a hold, in
+the CPU's and in the DMAC's allocation (the DMAC's own request for the
+internal bus already keeps a journalled access out until the hold and
+the next unit's reads are over, and lean playback issues none); and
+refusing to hold a unit of more than 1,024 clocks (none is that long).
+
+A save state can hold a unit in flight. `Owner::DmacUnit` is appended
+to the owner's variants, so boards of revision 05 written before this
+change load as before and the tag stays (`docs/save-states.md`). A
+restored hold must end at or after the board's main clock and within
+1,024 clocks of it, more than any unit takes, and belong to the master
+or to an enabled slave.

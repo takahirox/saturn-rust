@@ -647,6 +647,10 @@ pub struct Bus {
     /// The relaxed scheduler is running a field. Debugger steps and fields
     /// that fall back to the exact scheduler keep its own accounting.
     fast_running: bool,
+    /// Lean playback takes an SH-2 DMAC unit whole even across a device
+    /// edge (see `Bus::block_units`). Set with the tier, never restored.
+    #[serde(skip)]
+    lean_units: bool,
     /// Cache-missing or cache-through direct-tier fetches and reads each CPU
     /// has issued, for relaxed idle loops.
     pub(crate) cpu_external_accesses: [Cell<u64>; 2],
@@ -888,6 +892,7 @@ impl Default for Bus {
             lean_debt: Default::default(),
             fast_issuer: Cell::new(Processor::Master),
             lean_refills: Cell::new(0),
+            lean_units: false,
             slave_strobed: false,
             fast_video: false,
             fast_vdp1_busy: [Cell::new(0), Cell::new(0)],
@@ -1019,6 +1024,9 @@ impl Bus {
             && self.onchip.iter().all(|chip| chip.dma.state_valid())
             && self.scu.state_valid()
             && self.transactions.state_valid(&self.scu)
+            && self
+                .transactions
+                .unit_hold_valid(self.main_clocks, self.slave_enabled)
             && self.cd.state_valid()
             && self.backup.bytes().len() == crate::backup::BACKUP_SIZE
             && self.cartridge.state_valid()
@@ -1101,6 +1109,7 @@ impl Bus {
             .min(4096) as u32
     }
     pub(crate) fn set_lean(&mut self, lean: bool) {
+        self.lean_units = lean;
         for cache in &mut self.cache {
             cache.get_mut().set_bypass(lean);
         }

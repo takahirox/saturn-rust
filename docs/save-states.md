@@ -74,7 +74,13 @@ poll, so a restored board continues as the saved one only with all of
 it. A record that names anything but Work RAM, a record without a
 recorded iteration, one that begins later or spans more issues than a
 record can, and a hold that ends later than a hold can, by the board's
-main clock, are rejected. Earlier revisions lack these and are rejected. The board also records when
+main clock, are rejected. Earlier revisions lack these and are rejected. Within revision 05, a
+bus held for the rest of an SH-2 DMAC unit that lean playback took whole
+(#373) is one more variant at the end of the bus owner's enumeration:
+boards written before it load unchanged, and a build from before it
+rejects a board saved during such a hold. Such a hold that ended before
+the board's main clock, ends more than 1,024 clocks after it or belongs
+to the DMAC of a disabled slave is rejected. The board also records when
 Sound last restarted so its local time can be checked against the board
 clock even after SYSRES or a PLL change.
 The board retains each controller protocol and any sampled handshake
