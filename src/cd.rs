@@ -404,9 +404,34 @@ impl Default for CdBlock {
 }
 
 impl CdBlock {
+    fn drive_work_valid(&self) -> bool {
+        // Drive commands may wait behind an open cover even with no disc.
+        // Closing an empty drive discards them instead of starting recognition.
+        if let Some(packet) = self.deferred_drive
+            && (!(self.cover_open || self.recognition.is_some())
+                || !matches!(packet[0] >> 8, 0x04 | 0x10..=0x12))
+        {
+            return false;
+        }
+        let pickup_active = self.playing
+            || self.seeking != 0
+            || self.scan.is_some()
+            || self.authentication.is_some()
+            || self.directory_read.is_some()
+            || self.file_read.is_some();
+        if let Some(left) = self.recognition {
+            return (1..=RECOGNITION_CLOCKS).contains(&left)
+                && self.media.is_some()
+                && !self.tray_open()
+                && !pickup_active;
+        }
+        !pickup_active || (self.media.is_some() && !self.tray_open())
+    }
+
     pub(crate) fn state_valid(&self) -> bool {
         let length = |n| matches!(n, 2048 | 2336 | 2340 | 2352);
-        self.audio_index < 588
+        self.drive_work_valid()
+            && self.audio_index < 588
             && matches!(self.speed, 1 | 2)
             && length(self.get_length)
             && length(self.put_length)
@@ -2681,6 +2706,23 @@ impl CdBlock {
 #[cfg(test)]
 mod quiet_clock_tests {
     use super::*;
+
+    #[test]
+    fn restore_rejects_recognition_without_a_closed_drive_and_disc() {
+        crate::state::assert_rejected_progress(
+            |_| {},
+            |bus| bus.cd.recognition = Some(RECOGNITION_CLOCKS),
+        );
+        crate::state::assert_rejected_progress(
+            |bus| {
+                bus.cd.mount(Media::iso(&[0; 2048]).unwrap());
+                bus.cd.set_cover_open(true);
+                bus.cd.set_cover_open(false);
+                assert!(bus.cd.recognition.is_some());
+            },
+            |bus| bus.cd.cover_open = true,
+        );
+    }
 
     #[test]
     fn deferred_data_clocks_keep_the_sector_and_audio_track_boundary() {

@@ -24,6 +24,44 @@ fn voice(s: &mut Sound, slot: u32, control: u16, direct: bool) {
     s.scsp.write16(0x400, 0x20F).unwrap();
 }
 #[test]
+fn restore_rejects_invalid_pcm_work_and_pending_grants() {
+    let setup = |bus: &mut crate::bus::Bus| {
+        voice(&mut bus.sound, 0, 0, true);
+        until(&mut bus.sound, 9, 1);
+        assert_eq!(bus.sound.scsp.pcm_word.as_ref().unwrap().operand, 0);
+    };
+    crate::state::assert_rejected_progress(setup, |bus| {
+        bus.sound.scsp.pcm_pipeline[0].as_mut().unwrap().work = 8;
+    });
+    crate::state::assert_rejected_progress(setup, |bus| {
+        bus.sound.scsp.pcm_word.as_mut().unwrap().operand = 2;
+    });
+
+    let mut sound = Sound::default();
+    voice(&mut sound, 0, 0, true);
+    until(&mut sound, 11, 1);
+    assert!(sound.state_valid());
+    let reject = |corrupt: fn(&mut Scsp)| {
+        let mut scsp = sound.scsp.clone();
+        corrupt(&mut scsp);
+        assert!(!scsp.pcm_state_valid(sound.scsp_tick));
+    };
+    reject(|s| s.pcm_pipeline[0].as_mut().unwrap().slot = 32);
+    reject(|s| s.pcm_pipeline[1] = s.pcm_pipeline[2]);
+    reject(|s| s.pcm_pipeline[2] = None);
+    reject(|s| s.pcm_slots[0] = None);
+    reject(|s| s.pcm_slots[0].as_mut().unwrap().slot = 1);
+    reject(|s| s.pcm_slots[1] = s.pcm_slots[0].clone());
+    reject(|s| s.pcm_free ^= 1);
+    reject(|s| s.pcm_free = 0);
+    reject(|s| s.pcm_slots[0].as_mut().unwrap().fetch = false);
+    reject(|s| s.pcm_word = None);
+    reject(|s| s.pcm_word.as_mut().unwrap().operand = 0);
+    reject(|s| s.pcm_word.as_mut().unwrap().address ^= 2);
+    reject(|s| s.pcm_word.as_mut().unwrap().control ^= 16);
+}
+
+#[test]
 fn relaxed_ranges_keep_pcm_dsp_dma_refresh_and_fault_boundaries() {
     use crate::sound::wire::Wire;
 

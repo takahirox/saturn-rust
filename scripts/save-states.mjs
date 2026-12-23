@@ -4,6 +4,30 @@ import { readFile } from "node:fs/promises";
 import { crc32 } from "node:zlib";
 import { waitForLoadedDisc, waitForGuest } from "./browser-transport.mjs";
 
+// Star Collector has six consecutive OP1..OP6 tokens and an empty OP7.
+// Locate the unique sequence independently of the field at which Play paused.
+function invalidPcmWork(bytes) {
+  const copy = Buffer.from(bytes);
+  const board = copy.subarray(12, 12 + copy.readUInt32BE(8));
+  assert.equal(board.toString("ascii", 0, 8), "SRMACH02");
+  const matches = [];
+  for (let i = 40; i + 36 < board.length - 4; i++) {
+    if (board[i] !== 1 || board[i + 1] >= 32 || board[i + 36] !== 0) continue;
+    let stage = 0;
+    for (; stage < 6; stage++) {
+      const offset = i + stage * 6;
+      if (board[offset] !== 1 || board[offset + 1] !== ((board[i + 1] - stage) & 31) ||
+          board[offset + 2] > 1 || (board[offset + 5] !== 255 && board[offset + 5] >= 7)) break;
+    }
+    if (stage === 6) matches.push(i);
+  }
+  assert.equal(matches.length, 1);
+  board[matches[0] + 5] = 8;
+  board.writeUInt32LE(crc32(board.subarray(0, -4)), board.length - 4);
+  createHash("sha256").update(copy.subarray(0, -32)).digest().copy(copy, copy.length - 32);
+  return copy;
+}
+
 // Remove the completed RGBA vector from an otherwise valid SRVIDE01 record.
 // Repair both integrity checks so the device validator must reject the shape.
 function emptyFrame(bytes, width, height) {
@@ -36,13 +60,13 @@ async function storedProgress(page) {
       const tx = db.transaction(["battery", "states"]);
       const battery = tx.objectStore("battery");
       const states = tx.objectStore("states");
-      const [head, session, recovery, ...devices] = await Promise.all([
-        read(battery.get("head")), read(states.get("session")), read(states.get("recovery")),
+      const [head, session, recovery, index, ...devices] = await Promise.all([
+        read(battery.get("head")), read(states.get("session")), read(states.get("recovery")), read(states.get("index")),
         ...["internal", "cartridge", "smpc"].map(key => read(battery.get(key))),
       ]);
       const hashes = await Promise.all([...devices, ...recovery ?? []].map(async image =>
         image && Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", image)))));
-      return { head, generation: session.generation, hashes };
+      return { head, generation: session.generation, hashes, manual: index.map(({ id, date }) => [id, date]) };
     } finally { db.close(); }
   });
 }
@@ -73,6 +97,30 @@ export async function saveStates(browser, base) {
     await click("state-save");
     assert.equal(await rows.count(), 1, await page.locator("#state-message").textContent());
     const worker = page.workers().find(w => w.url().endsWith("/playback-worker.js"));
+    const { manual } = await storedProgress(page);
+    await click("state-close");
+    await worker.evaluate(() => {
+      const get = IDBObjectStore.prototype.get;
+      IDBObjectStore.prototype.get = function (key) {
+        const request = get.call(this, key);
+        if (this.name === "states" && key === "index") {
+          IDBObjectStore.prototype.get = get;
+          this.transaction.abort();
+        }
+        return request;
+      };
+    });
+    await click("states");
+    assert.match(await page.locator("#state-message").textContent(), /aborted/);
+    assert.equal(await page.locator("#state-list input").count(), 0);
+    assert(await page.locator("#state-save").isDisabled());
+    await page.locator("#state-save").evaluate(button => button.click());
+    await idle();
+    assert.deepEqual((await storedProgress(page)).manual, manual);
+    await click("state-retry");
+    assert.equal(await rows.count(), 1);
+    assert(await page.locator("#state-list label").last().locator("input").isChecked());
+    assert(await page.locator("#state-save").isEnabled());
     await worker.evaluate(() => {
       const put = IDBObjectStore.prototype.put;
       IDBObjectStore.prototype.put = function (value, key) {
@@ -91,7 +139,7 @@ export async function saveStates(browser, base) {
     await click("state-export");
     const path = await (await exported).path();
     const [width, height] = await page.locator("#screen").evaluate(canvas => [canvas.width, canvas.height]);
-    const malformed = emptyFrame(await readFile(path), width, height);
+    const bytes = await readFile(path);
     await page.locator("#state-import").setInputFiles({ name: "broken.srs", mimeType: "application/octet-stream", buffer: Buffer.alloc(80) });
     await idle();
     assert.match(await page.locator("#state-message").textContent(), /invalid/i);
@@ -109,24 +157,29 @@ export async function saveStates(browser, base) {
     page.once("dialog", dialog => dialog.dismiss());
     await click("state-load");
     assert(await clocks() > at);
-    // Exercise both Import and the load path against the same malformed file.
+    // Exercise both Import and Load with each independently malformed file.
     const beforeLoad = await clocks();
     const progress = await storedProgress(page);
     const input = page.locator("#state-import");
-    await input.evaluate(input => input.addEventListener("change", () => {
-      input.badState = input.files[0];
-    }, { capture: true, once: true }));
-    await input.setInputFiles({ name: "empty-frame.srs", mimeType: "application/octet-stream", buffer: malformed });
-    await idle();
-    assert.match(await page.locator("#state-message").textContent(), /Invalid or incompatible Saturn state/);
-    assert.equal(await rows.count(), 2);
-    const rejectEmptyFrame = () => assert.rejects(input.evaluate(async input => {
+    const rejectLoad = () => assert.rejects(input.evaluate(async input => {
       const { emulator } = await import("./app.js");
       await emulator.saveState("load", { file: input.badState });
     }), /Invalid or incompatible Saturn state/);
-    await rejectEmptyFrame();
-    assert.equal(await clocks(), beforeLoad);
-    assert.deepEqual(await storedProgress(page), progress);
+    for (const [name, buffer] of [
+      ["pcm.srs", invalidPcmWork(bytes)],
+      ["empty-frame.srs", emptyFrame(Buffer.from(bytes), width, height)],
+    ]) {
+      await input.evaluate(input => input.addEventListener("change", () => {
+        input.badState = input.files[0];
+      }, { capture: true, once: true }));
+      await input.setInputFiles({ name, mimeType: "application/octet-stream", buffer });
+      await idle();
+      assert.match(await page.locator("#state-message").textContent(), /Invalid or incompatible Saturn state/);
+      assert.equal(await rows.count(), 2);
+      await rejectLoad();
+      assert.equal(await clocks(), beforeLoad);
+      assert.deepEqual(await storedProgress(page), progress);
+    }
     // Interrupt the transaction after the replacement device puts and
     // renderer swap. The previous console, image and recovery must survive.
     await worker.evaluate(() => {
@@ -151,7 +204,7 @@ export async function saveStates(browser, base) {
     await click("states");
     assert(await page.locator("#state-recovery").isVisible());
     const withRecovery = await storedProgress(page);
-    await rejectEmptyFrame();
+    await rejectLoad();
     assert.deepEqual(await storedProgress(page), withRecovery);
     page.once("dialog", dialog => dialog.accept());
     await click("state-delete");

@@ -70,6 +70,55 @@ pub(super) fn decode(mut sample: i16, control: u16) -> i16 {
     sample
 }
 impl Scsp {
+    pub(super) fn pcm_state_valid(&self, tick: u64) -> bool {
+        // OP7 is consumed in the same step that shifts the pipeline. Each
+        // remaining non-compact token owns exactly one pool entry.
+        if self.pcm_pipeline[6].is_some() {
+            return false;
+        }
+        let mut used = 0u8;
+        for token in self.pcm_pipeline.iter().flatten() {
+            if usize::from(token.slot) >= self.voices.len() {
+                return false;
+            }
+            if token.work == u8::MAX {
+                continue;
+            }
+            let Some(Some(slot)) = self.pcm_slots.get(usize::from(token.work)) else {
+                return false;
+            };
+            if used & (1 << token.work) != 0
+                || slot.slot != usize::from(token.slot)
+                || token.routing != slot.regs[10]
+                || token.inhibit != (slot.regs[6] & 0x200 != 0)
+                || !(0..=0xffff).contains(&slot.fraction)
+                || slot.addresses.iter().any(|&address| address >= 0x10_0000)
+            {
+                return false;
+            }
+            used |= 1 << token.work;
+        }
+        if self.pcm_free != (0x7f ^ used)
+            || self.pcm_slots.iter().flatten().count() != used.count_ones() as usize
+        {
+            return false;
+        }
+
+        // Step zero is tick one. A read granted on an even step survives
+        // only until the next step, and always targets OP3's latched data.
+        let grant = self.pcm_slot(2).filter(|slot| slot.fetch && tick & 1 != 0);
+        match (grant, &self.pcm_word) {
+            (None, None) => true,
+            (Some(slot), Some(word)) => {
+                let operand = (tick as usize & 2) / 2;
+                word.operand == operand
+                    && word.address == slot.addresses[operand]
+                    && word.control == slot.regs[0]
+            }
+            _ => false,
+        }
+    }
+
     #[inline(always)]
     fn begin_pipeline_slot(&mut self, i: usize) -> PipelineSlot {
         let mut token = PipelineSlot::new(i, &self.slots[i]);

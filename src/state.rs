@@ -165,6 +165,9 @@ impl Machine {
     /// Prepare a replacement without touching the running board or remounting media.
     pub fn prepare_state(&self, bytes: &[u8]) -> Result<Self, &'static str> {
         let mut next: Self = decode(b"SRMACH02", &self.state_identity(), bytes)?;
+        // Validate pending drive work against the retained medium. Only the
+        // candidate gets a reference, without mounting or resetting the drive.
+        next.bus.cd.reattach(self.bus.cd.media());
         if self.mode.is_none()
             || next.state_config() != self.state_config()
             || !next.fast.between_fields()
@@ -173,7 +176,6 @@ impl Machine {
             return Err(INVALID);
         }
         next.bus.bios.clone_from(&self.bus.bios);
-        next.bus.cd.reattach(self.bus.cd.media());
         Ok(next)
     }
 }

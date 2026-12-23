@@ -482,16 +482,24 @@ async function resumeSession() {
   finally { restoringSession = false; }
 }
 
-async function refreshStates() {
+async function refreshStates({ opening = false } = {}) {
+  $("state-list").replaceChildren();
+  $("state-save").disabled = $("state-existing").disabled = true;
+  $("state-recovery").hidden = true;
+  if (opening) {
+    await pause({ checkpoint: false });
+    await checkpointWrite;
+  }
   const items = await emulator.saveState("list");
+  const recovery = await emulator.saveState("recovery");
   if (!items.some(item => item.id === stateTarget)) stateTarget = "";
-  const list = $("state-list");
-  list.replaceChildren();
+  const list = document.createDocumentFragment();
   for (const item of [{ id: "" }, ...items]) {
     const label = document.createElement("label");
     const radio = document.createElement("input");
     radio.type = "radio";
     radio.name = "state";
+    radio.value = item.id;
     radio.checked = item.id === stateTarget;
     radio.onchange = () => {
       stateTarget = item.id;
@@ -508,8 +516,10 @@ async function refreshStates() {
     } else label.append("New state");
     list.append(label);
   }
+  $("state-list").append(list);
+  $("state-save").disabled = !$("state-list").querySelector("input:checked");
   $("state-existing").disabled = !stateTarget;
-  $("state-recovery").hidden = !await emulator.saveState("recovery");
+  $("state-recovery").hidden = !recovery;
 }
 
 function downloadState(blob, name) {
@@ -530,20 +540,19 @@ async function pickerAction(operation) {
   } catch (error) {
     setText("state-message", "Could not finish. " + error.message + " Check local storage and retry.");
   } finally {
+    $("state-retry").hidden = !$("state-save").disabled;
     picker.querySelector("fieldset").disabled = $("state-close").disabled = false;
   }
 }
 
+function openStateList() {
+  return pickerAction(() => refreshStates({ opening: true }));
+}
+$("state-retry").onclick = openStateList;
 $("states").onclick = () => {
   pickerPlaying = playing;
   picker.showModal();
-  $("state-list").replaceChildren();
-  $("state-existing").disabled = true;
-  void pickerAction(async () => {
-    await pause({ checkpoint: false });
-    await checkpointWrite;
-    await refreshStates();
-  });
+  void openStateList();
 };
 picker.oncancel = event => { if ($("state-close").disabled) event.preventDefault(); };
 picker.onclose = () => {
@@ -553,7 +562,9 @@ picker.onclose = () => {
   if (resume) void act(startPlaying);
 };
 $("state-save").onclick = () => pickerAction(async () => {
-  const result = await emulator.saveState("save", { id: stateTarget });
+  const selected = $("state-list").querySelector("input:checked");
+  if (!selected) throw new Error("Select a save destination.");
+  const result = await emulator.saveState("save", { id: selected.value });
   stateTarget = result.id;
   await refreshStates();
   return "State saved locally.";
