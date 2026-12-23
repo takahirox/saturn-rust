@@ -143,7 +143,7 @@ function playerInputReady(mode = effectiveBootMode()) {
 }
 const liveDiscSession = () => sessionStarted && bootValid && effectiveBootMode() === "bios";
 function acceptsInput() {
-  return !picker.open && !$("help").open && !$("bios-picker").open && !$("disc-picker").open && !deferredDisc &&
+  return !restoringSession && !picker.open && !$("help").open && !$("bios-picker").open && !$("disc-picker").open && !deferredDisc &&
     bootValid && playerInputReady() && !loadingFile() && !loadingBackup() && pendingActions === 0 && !selectionError();
 }
 const backupDevices = [
@@ -377,7 +377,7 @@ function releaseButtons() {
 const picker = $("state-picker");
 let restoringSession = true, stateTarget = "", pickerPlaying = false;
 let checkpointWrite, checkpointIntent, checkpointTimer;
-let timeline;
+let timeline, checkpointGeneration, writingGeneration;
 const discardedTimeline = "saturn-rust-discarded-session";
 const stateStatus = message => setText("state-status", message);
 const stateError = error => stateStatus("Resume unavailable. " + error.message);
@@ -404,10 +404,15 @@ function checkpoint(intent = playing) {
       while (checkpointIntent) {
         const session = checkpointIntent;
         checkpointIntent = null;
+        // Reserve the generation before the Worker can commit it. Navigation
+        // may interrupt Reset before we receive the write acknowledgement.
+        writingGeneration = session.generation = crypto.randomUUID();
         try {
           await emulator.saveState("checkpoint", { session });
+          if (timeline === session.timeline) checkpointGeneration = session.generation;
           if (!session.playing) stateStatus("Session saved locally.");
         } catch (error) { stateError(error); }
+        finally { writingGeneration = undefined; }
       }
     })().finally(() => { checkpointWrite = null; });
   }
@@ -420,10 +425,10 @@ async function forgetSession({ keepTarget = false } = {}) {
   checkpointIntent = null;
   if (!keepTarget) stateTarget = "";
   stateStatus("");
-  // Cancel even a checkpoint still in flight if navigation interrupts the
-  // IndexedDB tombstone. Never invalidate a newer timeline from another tab.
-  const discarded = timeline;
-  timeline = undefined;
+  // Tabs share a timeline after resume. Only invalidate the generations
+  // observed or being written here if the IndexedDB tombstone is interrupted.
+  const discarded = [checkpointGeneration, writingGeneration].filter(Boolean).join(",");
+  timeline = checkpointGeneration = undefined;
   if (discarded) {
     try { localStorage.setItem(discardedTimeline, discarded); } catch { /* IndexedDB still primary. */ }
   }
@@ -440,7 +445,10 @@ async function resumeSession() {
   try {
     const session = await emulator.saveState("session");
     if (!session) return;
-    if (!session.timeline || session.timeline === localStorage.getItem(discardedTimeline)) {
+    checkpointGeneration = session.generation;
+    const discarded = localStorage.getItem(discardedTimeline);
+    if (!session.timeline || !session.generation || discarded === session.timeline ||
+        discarded?.split(",").includes(session.generation)) {
       throw new Error("Session discarded. Use Play to boot.");
     }
     if (selectionError() || session.biosId !== biosId || session.discId !== discId ||
@@ -459,7 +467,8 @@ async function resumeSession() {
     if (session.playing) {
       if (document.hidden) visibilityPause = Promise.resolve();
       else await startPlaying();
-      $("audio-enable").hidden = false;
+      // Keep the gesture prompt through temporary pauses until WebAudio starts.
+      if (!audio.node || audio.context.state !== "running") audio.status("blocked");
     }
   } catch (error) { stateError(error); }
   finally { restoringSession = false; }
@@ -548,7 +557,7 @@ $("state-load").onclick = () => {
     audio.setPaused(true);
     releaseButtons();
     const result = await emulator.saveState("load", { id: stateTarget });
-    timeline = undefined;
+    timeline = checkpointGeneration = undefined;
     sessionStarted = true;
     coverOpen = result.coverOpen;
     presentFrame(result);
@@ -697,7 +706,7 @@ function render() {
     $("frames").textContent = emulator.state.frames;
   }
   const liveDisc = liveDiscSession();
-  const busy = loadingFile() || loadingBackup() || pendingActions > 0;
+  const busy = restoringSession || loadingFile() || loadingBackup() || pendingActions > 0;
   for (const [id, loading] of [["disc", loadingDisc], ["bios", loadingBios]]) {
     const liveSlot = id === "disc" && liveDisc;
     const clearing = id === "disc" && discClear?.generation === discGeneration;
@@ -1241,7 +1250,7 @@ async function changeLiveDisc(operation, failure) {
 }
 
 async function selectDisc({ files, entry }) {
-  if ($("controls").disabled || (!entry && !files.length)) return false;
+  if (!entry && ($("controls").disabled || !files.length)) return false;
   const live = liveDiscSession();
   if (live && (!coverOpen || loadingDisc || changingLiveDisc)) {
     if (!coverOpen) {
@@ -1697,6 +1706,7 @@ try {
     return emulator.run_steps(count);
   }));
   $("bios").addEventListener("change", () => {
+    if (restoringSession) return;
     const file = $("bios").files[0];
     if (!file) return;
     if (biosPicker.open) biosPicker.close();
@@ -1810,8 +1820,8 @@ try {
   await restoreDiscSelection();
   await restoreBios();
   requestAnimationFrame(animate);
-  $("controls").disabled = false;
   await resumeSession();
+  $("controls").disabled = false;
   setInterval(() => { if (playing && !checkpointWrite) void checkpoint(); }, 30000);
   $("debug-controls").disabled = false;
   $("fixture").disabled = false;

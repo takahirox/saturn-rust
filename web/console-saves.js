@@ -388,7 +388,7 @@ export class StateStore {
   async writeSession(session, replacement) {
     if (!this.initialized) throw new Error("Resume storage was unavailable. Reload to retry.");
     const saves = this.console;
-    const generation = crypto.randomUUID();
+    const generation = session.generation ?? crypto.randomUUID();
     const images = replacement && imagesOf(replacement);
     const head = images && {
       version: VERSION, token: generation.replaceAll("-", ""),

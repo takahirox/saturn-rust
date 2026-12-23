@@ -42,7 +42,6 @@ self.onmessage = ({ data }) => {
           pixels = staged.framebuffer();
           width = staged.width();
           height = staged.height();
-          if (pixels.length !== width * height * 4) throw new Error("Invalid state image");
         } else if (data.action === "swap") {
           if (!staged) throw new Error("No prepared renderer");
           // Keep the old owner until the console transaction commits.
@@ -50,6 +49,12 @@ self.onmessage = ({ data }) => {
         } else {
           staged?.free();
           staged = null;
+        }
+        if (data.action === "prepare" || (data.action === "capture" && data.preview)) {
+          if (![320, 352, 640, 704].includes(width) || ![224, 240, 256, 448, 480, 512].includes(height) ||
+              !(pixels instanceof Uint8Array) || pixels.byteLength !== width * height * 4) {
+            throw new Error("Invalid state image");
+          }
         }
         self.postMessage({ type: "state", bytes, pixels, width, height },
           [bytes?.buffer, pixels?.buffer].filter(Boolean));

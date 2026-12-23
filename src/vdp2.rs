@@ -185,13 +185,19 @@ fn rgb555(color: u16) -> [u8; 3] {
 }
 impl Vdp2 {
     pub(crate) fn state_valid(&self) -> bool {
-        let valid =
-            |(w, h): (usize, usize), bytes: &[u8]| w <= 704 && h <= 512 && bytes.len() == w * h * 4;
+        let valid = |(w, h): (usize, usize), bytes: &[u8]| {
+            matches!(w, 320 | 352 | 640 | 704)
+                && matches!(h, 224 | 240 | 256 | 448 | 480 | 512)
+                && bytes.len() == w * h * 4
+        };
+        // Only the initial, unallocated scan buffer may be empty.
+        let initial =
+            self.completed.is_none() && self.scan_size == (0, 0) && self.scanning.is_empty();
         self.vram.len() == 0x80000
             && self.cram.len() == 0x1000
-            && self.scan_x <= 704
-            && valid(self.scan_size, &self.scanning)
-            && !matches!(&self.completed, Some(Ok(bytes)) if !valid(self.completed_size,bytes))
+            && self.scan_x <= self.scan_size.0
+            && (initial || valid(self.scan_size, &self.scanning))
+            && !matches!(&self.completed, Some(Ok(bytes)) if !valid(self.completed_size, bytes))
     }
 
     #[cfg(any(test, feature = "video-worker"))]

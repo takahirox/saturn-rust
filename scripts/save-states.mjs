@@ -1,5 +1,51 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { crc32 } from "node:zlib";
 import { waitForLoadedDisc, waitForGuest } from "./browser-transport.mjs";
+
+// Remove the completed RGBA vector from an otherwise valid SRVIDE01 record.
+// Repair both integrity checks so the device validator must reject the shape.
+function emptyFrame(bytes, width, height) {
+  const start = 12 + bytes.readUInt32BE(8);
+  const renderer = bytes.subarray(start, -32);
+  assert.equal(renderer.toString("ascii", 0, 8), "SRVIDE01");
+  const sizes = Buffer.alloc(32);
+  [width, height, width, height].forEach((n, i) => sizes.writeBigUInt64LE(BigInt(n), 8 * i));
+  const offset = renderer.indexOf(sizes);
+  assert(offset > 0 && offset === renderer.lastIndexOf(sizes));
+  const length = width * height * 4;
+  const pixels = offset - 1 - length; // scan_error = None
+  assert.equal(renderer.readBigUInt64LE(pixels - 8), BigInt(length));
+  renderer.fill(0, pixels - 8, pixels);
+  renderer.fill(0, offset + 16, offset + 32);
+  const body = Buffer.concat([bytes.subarray(0, start + pixels), renderer.subarray(offset - 1, -4)]);
+  const sum = Buffer.alloc(4);
+  sum.writeUInt32LE(crc32(body.subarray(start)));
+  return Buffer.concat([body, sum, createHash("sha256").update(body).update(sum).digest()]);
+}
+
+async function storedProgress(page) {
+  return page.evaluate(async () => {
+    const read = request => new Promise((resolve, reject) => {
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const db = await read(indexedDB.open("saturn-rust-console"));
+    try {
+      const tx = db.transaction(["battery", "states"]);
+      const battery = tx.objectStore("battery");
+      const states = tx.objectStore("states");
+      const [head, session, recovery, ...devices] = await Promise.all([
+        read(battery.get("head")), read(states.get("session")), read(states.get("recovery")),
+        ...["internal", "cartridge", "smpc"].map(key => read(battery.get(key))),
+      ]);
+      const hashes = await Promise.all([...devices, ...recovery ?? []].map(async image =>
+        image && Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", image)))));
+      return { head, generation: session.generation, hashes };
+    } finally { db.close(); }
+  });
+}
 
 export async function saveStates(browser, base) {
   const context = await browser.newContext({ serviceWorkers: "allow" });
@@ -44,6 +90,8 @@ export async function saveStates(browser, base) {
     const exported = page.waitForEvent("download");
     await click("state-export");
     const path = await (await exported).path();
+    const [width, height] = await page.locator("#screen").evaluate(canvas => [canvas.width, canvas.height]);
+    const malformed = emptyFrame(await readFile(path), width, height);
     await page.locator("#state-import").setInputFiles({ name: "broken.srs", mimeType: "application/octet-stream", buffer: Buffer.alloc(80) });
     await idle();
     assert.match(await page.locator("#state-message").textContent(), /invalid/i);
@@ -61,9 +109,26 @@ export async function saveStates(browser, base) {
     page.once("dialog", dialog => dialog.dismiss());
     await click("state-load");
     assert(await clocks() > at);
+    // Exercise both Import and the load path against the same malformed file.
+    const beforeLoad = await clocks();
+    const progress = await storedProgress(page);
+    const input = page.locator("#state-import");
+    await input.evaluate(input => input.addEventListener("change", () => {
+      input.badState = input.files[0];
+    }, { capture: true, once: true }));
+    await input.setInputFiles({ name: "empty-frame.srs", mimeType: "application/octet-stream", buffer: malformed });
+    await idle();
+    assert.match(await page.locator("#state-message").textContent(), /Invalid or incompatible Saturn state/);
+    assert.equal(await rows.count(), 2);
+    const rejectEmptyFrame = () => assert.rejects(input.evaluate(async input => {
+      const { emulator } = await import("./app.js");
+      await emulator.saveState("load", { file: input.badState });
+    }), /Invalid or incompatible Saturn state/);
+    await rejectEmptyFrame();
+    assert.equal(await clocks(), beforeLoad);
+    assert.deepEqual(await storedProgress(page), progress);
     // Interrupt the transaction after the replacement device puts and
     // renderer swap. The previous console, image and recovery must survive.
-    const beforeLoad = await clocks();
     await worker.evaluate(() => {
       const put = IDBObjectStore.prototype.put;
       IDBObjectStore.prototype.put = function (value, key) {
@@ -85,6 +150,9 @@ export async function saveStates(browser, base) {
     assert.equal(await clocks(), at, await page.locator("#state-message").textContent());
     await click("states");
     assert(await page.locator("#state-recovery").isVisible());
+    const withRecovery = await storedProgress(page);
+    await rejectEmptyFrame();
+    assert.deepEqual(await storedProgress(page), withRecovery);
     page.once("dialog", dialog => dialog.accept());
     await click("state-delete");
     assert.equal(await rows.count(), 1);
@@ -110,6 +178,23 @@ export async function saveStates(browser, base) {
     await page.goto(base);
     await ready();
     assert.equal(await clocks(), later);
+    // Both tabs resumed the same timeline. Resetting the stale one must
+    // neither replace nor mark the newer generation as discarded.
+    const stale = await context.newPage();
+    await stale.goto(base);
+    await stale.waitForFunction(() => document.querySelector("#state-status").textContent === "Session restored.");
+    await click("play");
+    await waitForGuest(page, async later => (await import("./app.js")).emulator.state.clocks > later, later);
+    await click("play");
+    await saved();
+    const newer = await clocks();
+    await stale.locator("#restart").click();
+    assert.match(await stale.locator("#state-status").textContent(), /another tab/);
+    await stale.reload();
+    await stale.waitForFunction(() => !document.querySelector("#backup-controls").disabled);
+    assert.equal(await stale.evaluate(async () => (await import("./app.js")).emulator.state.clocks), newer,
+      await stale.locator("#state-status").textContent());
+    await stale.close();
     await click("play");
     await waitForGuest(page, async later => (await import("./app.js")).emulator.state.clocks > later, later);
     // Wait for a periodic checkpoint with running intent, then reload offline.
@@ -122,12 +207,47 @@ export async function saveStates(browser, base) {
     assert.equal(await page.locator("#play").textContent(), "Pause");
     assert(await page.locator("#audio-enable").isVisible());
     await click("states");
+    await click("state-close");
+    await page.waitForFunction(() => document.querySelector("#play").textContent === "Pause");
+    assert(await page.locator("#audio-enable").isVisible());
+    await click("states");
     assert(await page.locator("#state-list label").last().locator("input").isChecked());
     page.once("dialog", dialog => dialog.accept());
     await click("state-load");
     await page.waitForFunction(() => document.querySelector("#play").textContent === "Pause");
     await waitForGuest(page, async at => (await import("./app.js")).emulator.state.clocks > at, at);
+    assert(await page.locator("#audio-enable").isVisible());
+    await click("audio-enable");
+    await waitForGuest(page, async () => {
+      const { audio } = await import("./app.js");
+      return audio.context?.state === "running" && audio.stats.rendered > 0;
+    });
+    assert(await page.locator("#audio-enable").isHidden());
     await click("play");
+    // Hold the resume command after retained media is mounted. The toolbar,
+    // media pickers and direct file changes must wait for startup to finish.
+    await page.addInitScript(() => {
+      if (!sessionStorage.holdResume) return;
+      delete sessionStorage.holdResume;
+      const post = Worker.prototype.postMessage;
+      Worker.prototype.postMessage = function (data, ...args) {
+        if (data.command !== "state" || data.action !== "resume") return post.call(this, data, ...args);
+        Worker.prototype.postMessage = post;
+        window.releaseResume = () => post.call(this, data, ...args);
+      };
+    });
+    await page.evaluate(() => { sessionStorage.holdResume = "1"; });
+    await page.reload();
+    await page.waitForFunction(() => Boolean(window.releaseResume));
+    for (const id of ["restart", "play", "states", "disc-choose", "bios-choose"]) {
+      assert(await page.locator("#" + id).isDisabled(), id);
+    }
+    await page.evaluate(() => document.querySelector("#restart").click());
+    await page.locator("#disc").setInputFiles("web/prism-courier.iso");
+    await page.evaluate(() => window.releaseResume());
+    await ready();
+    assert.equal(await page.locator("#disc-selection").textContent(), "star-collector.iso");
+    assert.equal(await page.locator("#state-status").textContent(), "Session restored.");
     await click("restart");
     await page.reload();
     await ready();
