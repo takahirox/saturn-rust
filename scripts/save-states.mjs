@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { waitForLoadedDisc, waitForGuest } from "./browser-transport.mjs";
-import { bios } from "./console-saves.mjs";
+import { backupIncrementGuest, bios } from "./console-saves.mjs";
 
 // CRC-32/ISO-HDLC for the state records. Node 18 lacks zlib.crc32.
 const crcTable = Uint32Array.from({ length: 256 }, (_, value) => {
@@ -218,7 +218,253 @@ async function delayedSound(browser, base, manual) {
   } finally { await context.close(); }
 }
 
+// Inspect the durable pair independently of the Worker's command queue,
+// which may be blocked on a deliberately unfinished checkpoint.
+async function resumePair(page) {
+  return page.evaluate(async () => {
+    const read = request => new Promise((resolve, reject) => {
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const db = await read(indexedDB.open("saturn-rust-console"));
+    try {
+      const tx = db.transaction(["battery", "states"]);
+      const battery = tx.objectStore("battery");
+      const [head, clock, internal, session] = await Promise.all([
+        read(battery.get("head")), read(battery.get("smpc")), read(battery.get("internal")),
+        read(tx.objectStore("states").get("session")),
+      ]);
+      const { generation, playing, blob } = session;
+      const boardSize = new DataView(await blob.slice(8, 12).arrayBuffer()).getUint32(0);
+      const start = 12 + boardSize + 42; // SRVIDE01 field count
+      const frames = Number(new DataView(await blob.slice(start, start + 8).arrayBuffer()).getBigUint64(0, true));
+      return { generation, playing, frames, token: head.token, clock: [...clock], internal: internal?.[0] };
+    } finally { db.close(); }
+  });
+}
+
+// Run the guest during the hash, then force the ordinary one-second poll
+// across its RTC deadline before allowing the session transaction to start.
+async function captureRace(page, dirty) {
+  const worker = page.workers().find(w => w.url().endsWith("/playback-worker.js"));
+  await worker.evaluate(async dirty => {
+    const { ConsoleSaves } = await import(new URL("./console-saves.js", location.href));
+    const { flush, poll } = ConsoleSaves.prototype;
+    ConsoleSaves.prototype.flush = async function (...args) {
+      await flush.apply(this, args);
+      ConsoleSaves.prototype.flush = flush;
+      // Control the native timer until the test has observed the commit.
+      ConsoleSaves.prototype.poll = () => {};
+      const digest = crypto.subtle.digest.bind(crypto.subtle);
+      crypto.subtle.digest = async (...args) => {
+        crypto.subtle.digest = digest;
+        const frame = this.machine.frames();
+        const before = dirty && this.machine.export_backup_ram()[0];
+        const deadline = performance.now() + 5000;
+        while (this.machine.frames() === frame || (dirty && this.machine.export_backup_ram()[0] === before)) {
+          if (performance.now() > deadline) throw new Error("Guest did not advance during hashing");
+          await new Promise(resolve => setTimeout(resolve, 10));
+        }
+        this.lastCheckpoint = -Infinity;
+        poll.call(this);
+        await this.saving;
+        if (this.error) throw this.error;
+        self.polledToken = this.head.token;
+        return digest(...args);
+      };
+    };
+  }, dirty);
+  const outcome = await page.evaluate(async () => {
+    const { emulator } = await import("./app.js");
+    const session = await emulator.saveState("session");
+    await emulator.play();
+    try {
+      await emulator.saveState("checkpoint", { session: { ...session, generation: crypto.randomUUID(), playing: true } });
+      return "saved";
+    } catch (error) { return error.message; }
+    finally { await emulator.client.inspect(); }
+  });
+  const pair = await resumePair(page);
+  assert.equal(pair.token, await worker.evaluate(() => self.polledToken));
+  if (dirty) assert.match(outcome, /changed during capture/);
+  else {
+    assert.equal(outcome, "saved");
+    assert.deepEqual(await page.evaluate(async () => {
+      const { emulator } = await import("./app.js");
+      await emulator.saveState("resume");
+      return [...await emulator.export_smpc_battery()];
+    }), pair.clock, "Restore must not rewind the newer native RTC");
+  }
+  // Simulate process loss without giving the UI a second chance to save.
+  await page.evaluate(async () => (await import("./app.js")).emulator.free());
+  return pair;
+}
+
+async function dirtyResume(browser, base) {
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage();
+    const ready = () => page.waitForFunction(() => !document.querySelector("#backup-controls").disabled);
+    await page.goto(base);
+    await ready();
+    const buffer = backupIncrementGuest();
+    buffer.writeUInt16BE(0xaffb, 0x208); // Keep incrementing the shared byte during playback.
+    await page.locator("#bios").setInputFiles({ name: "writer.bin", mimeType: "application/octet-stream", buffer });
+    await page.locator("#play").click();
+    await waitForGuest(page, async () => (await import("./app.js")).emulator.state.frames > 2);
+    await page.locator("#play").click();
+    const prior = await resumePair(page);
+    const newer = await captureRace(page, true);
+    assert.equal(newer.generation, prior.generation);
+    assert.notEqual(newer.token, prior.token);
+    await page.reload();
+    await ready();
+    assert.match(await page.locator("#state-status").textContent(), /Console saves changed/);
+    assert.deepEqual(await resumePair(page), newer);
+    assert.equal(await page.evaluate(async () => (await (await import("./app.js")).emulator.export_backup_ram())[0]), newer.internal);
+  } finally { await context.close(); }
+}
+
+async function rtcResume(browser, base) {
+  const context = await browser.newContext({ serviceWorkers: "allow" });
+  try {
+    await context.addInitScript(() => {
+      const post = Worker.prototype.postMessage;
+      Worker.prototype.postMessage = function (data, ...args) {
+        if (data.command === "state" && data.action === "checkpoint") {
+          window.departureIntents?.push(data.session.playing);
+        }
+        if (data.command === "state" && data.action === "resume") {
+          this.addEventListener("message", ({ data: reply }) => {
+            if (reply.id === data.id) window.restoredFrame = reply.result?.view.frames;
+          });
+        }
+        return post.call(this, data, ...args);
+      };
+    });
+    let page = await context.newPage();
+    const ready = () => page.waitForFunction(() => !document.querySelector("#backup-controls").disabled);
+    const worker = () => page.workers().find(w => w.url().endsWith("/playback-worker.js"));
+    const restored = async prior => {
+      await ready();
+      assert.equal(await page.locator("#state-status").textContent(), "Session restored.");
+      assert.equal(await page.evaluate(() => window.restoredFrame), prior.frames);
+      assert.equal(await page.locator("#play").textContent(), prior.playing ? "Pause" : "Resume");
+      assert.equal(await page.locator("#disc-selection").textContent(), "star-collector.iso");
+    };
+    await page.goto(base);
+    await ready();
+    await page.locator("#disc").setInputFiles("web/star-collector.iso");
+    await waitForLoadedDisc(page);
+    await page.evaluate(async () => { await navigator.serviceWorker.ready; });
+    await page.locator("#play").click();
+    await waitForGuest(page, async () => (await (await import("./app.js")).emulator.saveState("session"))?.playing);
+    const prior = await resumePair(page);
+    assert(prior.frames > 0);
+    await waitForGuest(page, async frame => (await import("./app.js")).emulator.state.frames > frame + 2, prior.frames);
+    await worker().evaluate(() => {
+      self.hashStarted = new Promise(resolve => {
+        crypto.subtle.digest = () => { resolve(); return new Promise(() => {}); };
+      });
+    });
+    await page.evaluate(() => window.dispatchEvent(new Event("pagehide")));
+    await worker().evaluate(() => self.hashStarted);
+    const interrupted = await resumePair(page);
+    assert.equal(interrupted.generation, prior.generation);
+    assert.notEqual(interrupted.token, prior.token);
+    assert.notDeepEqual(interrupted.clock, prior.clock);
+    await page.close();
+    await context.setOffline(true);
+    page = await context.newPage();
+    await page.goto(base);
+    await restored(prior);
+    assert.deepEqual(await resumePair(page), interrupted);
+    await page.locator("#play").click();
+    await page.waitForFunction(() => document.querySelector("#state-status").textContent.includes("saved locally"));
+    const paused = await resumePair(page);
+    assert(!paused.playing && paused.frames > prior.frames);
+    await page.reload();
+    await restored(paused);
+    const running = await captureRace(page, false);
+    assert.notEqual(running.generation, paused.generation);
+    await page.reload();
+    await restored(running);
+    assert.deepEqual(await resumePair(page), running);
+
+    // A back/forward cache departure can deliver pagehide before the
+    // document becomes hidden. Both events describe one running session.
+    await page.evaluate(() => {
+      window.departureIntents = [];
+      window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted: true }));
+      Object.defineProperty(document, "hidden", { configurable: true, value: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await page.waitForFunction(() => document.querySelector("#main").getAttribute("aria-busy") === "false");
+    assert.deepEqual(await page.evaluate(() => window.departureIntents), [true]);
+    const departure = await resumePair(page);
+    assert(departure.playing && departure.generation !== running.generation);
+    await page.evaluate(() => {
+      delete document.hidden;
+      document.dispatchEvent(new Event("visibilitychange"));
+      window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true }));
+    });
+    await page.waitForFunction(() => document.querySelector("#play").textContent === "Pause");
+    // Keep the reload from committing another checkpoint over the one under test.
+    await page.evaluate(async () => (await import("./app.js")).emulator.free());
+    await page.reload();
+    await restored(departure);
+
+    // A completed visibility checkpoint retains running intent. Importing
+    // even our own clock file afterwards is an explicit replacement.
+    await page.evaluate(() => {
+      Object.defineProperty(document, "hidden", { value: true });
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await waitForGuest(page, async generation => {
+      const { emulator } = await import("./app.js");
+      return (await emulator.saveState("session")).generation !== generation;
+    }, departure.generation);
+    const hidden = await resumePair(page);
+    assert(hidden.playing && hidden.frames >= departure.frames);
+    await page.evaluate(async () => {
+      const { emulator } = await import("./app.js");
+      await emulator.import_battery_recovery(await emulator.export_battery_recovery());
+    });
+    const imported = await resumePair(page);
+    assert.notEqual(imported.token, hidden.token);
+    await page.reload();
+    await ready();
+    assert.match(await page.locator("#state-status").textContent(), /Console saves changed/);
+    assert.deepEqual(await resumePair(page), imported);
+
+    // Corrupt just the stored envelope, leaving native progress intact.
+    await page.evaluate(async () => {
+      await new Promise((resolve, reject) => {
+        const open = indexedDB.open("saturn-rust-console");
+        open.onerror = () => reject(open.error);
+        open.onsuccess = () => {
+          const tx = open.result.transaction("states", "readwrite");
+          const store = tx.objectStore("states");
+          const request = store.get("session");
+          request.onsuccess = () => {
+            const session = request.result;
+            store.put({ ...session, blob: session.blob.slice(0, -1) }, "session");
+          };
+          tx.oncomplete = () => { open.result.close(); resolve(); };
+          tx.onabort = () => reject(tx.error);
+        };
+      });
+    });
+    await page.reload();
+    await ready();
+    assert.match(await page.locator("#state-status").textContent(), /Damaged Saturn state/);
+    assert.deepEqual(await resumePair(page), imported);
+  } finally { await context.close(); }
+}
+
 export async function saveStates(browser, base) {
+  await rtcResume(browser, base);
+  await dirtyResume(browser, base);
   await delayedSound(browser, base, true);
   await delayedSound(browser, base, false);
   await rotationStates(browser, base);
@@ -395,7 +641,8 @@ export async function saveStates(browser, base) {
     await waitForGuest(page, async at => (await import("./app.js")).emulator.state.clocks > at, at);
     await click("play");
     const later = await clocks();
-    const resumeClock = await rtc();
+    const paused = await resumePair(page);
+    assert.deepEqual(await rtc(), paused.clock);
     await page.waitForFunction(() => document.querySelector("#offline-status").textContent === "Ready for offline use.");
     await context.setOffline(true);
     await page.reload();
@@ -403,7 +650,7 @@ export async function saveStates(browser, base) {
     assert.equal(await clocks(), later, await page.locator("#state-status").textContent());
     assert.equal(await page.locator("#play").textContent(), "Resume");
     assert(await page.locator("#sync-startup").isChecked());
-    assert.deepEqual(await rtc(), resumeClock, "Offline automatic resume retained the captured RTC");
+    assert.deepEqual(await rtc(), paused.clock, "Offline automatic resume kept the committed RTC");
     await click("states");
     assert(await page.locator("#state-list label").last().locator("input").isChecked());
     await click("state-close");

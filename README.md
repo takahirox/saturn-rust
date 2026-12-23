@@ -104,8 +104,9 @@ load, download the previous devices from **Save state → Recovery** and use
 that recovery copy.
 
 The player keeps one separate automatic checkpoint. With the same local
-media, configuration and unchanged console saves, reopening restores Play
-or Pause, even offline. Use **Enable audio** if playback resumed silently.
+media, configuration and unchanged shared saves and settings, reopening
+restores Play or Pause, even offline. Normal clock progression is retained.
+Use **Enable audio** if playback resumed silently.
 Reset discards the previous timeline. An abrupt exit can lose progress since
 the last successful checkpoint. See [save states](docs/save-states.md) for
 compatibility, storage limits and troubleshooting.
@@ -134,10 +135,12 @@ BIOS or imported from a clock backup, with the usual offline advancement.
 An unset clock stays unset with sync off.
 
 After startup the Saturn clock advances with emulation. Automatic resume
-and manual Load restore the captured clock. Pausing and changing discs live
-leave it alone. **Sync now** works with either setting. It clears the old
-automatic resume point when saving the clock and requests a new checkpoint
-for eligible sessions. Manual states stay available.
+keeps the latest committed clock, even if gameplay resumes a few fields
+earlier. Manual Load restores the clock captured in the state. Pausing
+and changing discs live leave the clock alone. **Sync now** works with
+either setting. It clears the old automatic resume point when saving the
+clock and requests a new checkpoint for eligible sessions. Manual states
+stay available.
 
 The display is rasterized in Rust from guest-written video state, and input
 goes through emulated SMPC hardware. Play uses
