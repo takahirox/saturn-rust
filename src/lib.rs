@@ -1116,6 +1116,16 @@ impl Machine {
         self.bus.smpc.restore_battery(bytes, elapsed_ms)
     }
 
+    /// Stage a clock-only change for durable storage before installation.
+    /// Binary local year, month (1–12), day, weekday (Sunday = 0), hour,
+    /// minute, second and millisecond. Preserve the console's SMPC memory.
+    pub fn smpc_rtc_snapshot(
+        &self,
+        fields: &[u32],
+    ) -> Result<[u8; smpc::BATTERY_SNAPSHOT_SIZE], &'static str> {
+        self.bus.smpc.rtc_snapshot(fields)
+    }
+
     pub fn export_smpc_battery(&self) -> [u8; smpc::BATTERY_SNAPSHOT_SIZE] {
         self.bus.smpc.export_battery()
     }

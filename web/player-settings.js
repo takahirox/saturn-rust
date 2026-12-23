@@ -10,9 +10,11 @@ export function readPreferences() {
 
 export function savePreferences(preferences) {
   try {
-    localStorage.setItem(key, JSON.stringify(preferences));
+    // A volume change in another tab must preserve an explicit clock choice.
+    localStorage.setItem(key, JSON.stringify({ ...readPreferences(), ...preferences }));
+    return true;
   } catch {
-    // Private browsing and full storage must still allow session changes.
+    return false;
   }
 }
 

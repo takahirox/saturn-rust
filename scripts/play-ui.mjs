@@ -103,6 +103,10 @@ export async function playUi(browser, url) {
     };
     const bios = await rom("bios-only");
     const firmware = {name:"original-loop.bin",mimeType:"application/octet-stream",buffer:bios};
+    // The SMPC command traces below expect INTBACK with the RTC unset.
+    await page.locator("#settings > summary").click();
+    await page.locator("#sync-startup").uncheck();
+    await page.locator("#settings > summary").click();
     await automaticBootSelections(page, firmware, iso);
     await context.setOffline(true);
     await page.locator("#bios").setInputFiles(firmware);

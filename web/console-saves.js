@@ -161,7 +161,7 @@ export class ConsoleSaves {
   // A low-frequency timer checks three small revision numbers. The clock
   // snapshot is sampled separately. Backup images cross Wasm only when dirty.
   poll() {
-    if (this.restoringState || !this.restored || this.saving || this.error || this.state === "session-only") return;
+    if (this.capturingState || this.restoringState || !this.restored || this.saving || this.error || this.state === "session-only") return;
     this.saveIfChanged();
   }
 
@@ -287,9 +287,10 @@ export class ConsoleSaves {
         version: VERSION, token, anchor: Math.max(now, replacement?.anchor ?? 0, this.head?.anchor ?? 0),
         hashes: images.map((bytes, i) => bytes ? checksum(bytes) : this.head?.hashes[i] ?? null),
       };
-      // Reanchoring an unchanged paused RTC must keep the matching resume
-      // token valid even when page departure interrupts the next checkpoint.
-      const reanchor = !replacement && !images[0] && !images[1] && this.head && equal(images[2], this.battery);
+      // Only emulated time and pause reanchoring leave all three revisions
+      // unchanged. SETTIME, SETSMEM, imports and backup writes break this link.
+      const progress = this.resumeGeneration && !replacement && revisions.every((r, i) => r === this.revisions[i]);
+      const retire = replacement?.retire;
       await transaction(await this.connect(), "readwrite", (store, _finish, cancel, tx) => {
         this.checkRevision(store, matches => {
           if (!matches) {
@@ -301,17 +302,29 @@ export class ConsoleSaves {
               if (bytes) store.put(bytes, KEYS[index]);
             }
             store.put(head, "head");
-            if (reanchor) {
+            if (progress || retire) {
               const states = tx.objectStore(STATES);
               const request = states.get("session");
               request.onsuccess = () => {
                 const session = request.result;
-                if (session?.blob && session.token === this.head.token) states.put({ ...session, token }, "session");
+                const expected = retire ? retire.generation : this.resumeGeneration;
+                if (session?.generation !== expected) return cancel(conflict());
+                try {
+                  if (retire) {
+                    states.put({ generation: token, token }, "session");
+                  } else if (session?.blob && session.token === this.head?.token) {
+                    // Keep both exact images so an interrupted newer checkpoint
+                    // can restore its predecessor without accepting arbitrary RTC drift.
+                    states.put({ ...session, token, capturedClock: session.capturedClock ?? this.battery,
+                      storedClock: images[2] }, "session");
+                  }
+                } catch (error) { cancel(error); }
               };
             }
           } catch (error) { cancel(error); }
         });
-      }, reanchor ? [STORE, STATES] : STORE);
+      }, progress || retire ? [STORE, STATES] : STORE);
+      if (!progress) this.resumeGeneration = undefined;
       if (replacement) {
         const { index } = replacement;
         this.installImage(replacement);
@@ -397,6 +410,24 @@ export class StateStore {
     });
   }
 
+  async syncClock() {
+    const saves = this.console;
+    const anchor = nowMillis(saves.now);
+    const date = new Date(anchor);
+    if (!Number.isFinite(date.getTime())) throw new Error("Invalid device date");
+    const bytes = saves.machine.smpc_rtc_snapshot(Uint32Array.of(
+      date.getFullYear(), date.getMonth() + 1, date.getDate(), date.getDay(),
+      date.getHours(), date.getMinutes(), date.getSeconds(), date.getMilliseconds()));
+    if (saves.state === "session-only") {
+      await saves.replaceImage({ index: 2, bytes, anchor }, true);
+      return;
+    }
+    // Never adopt a newer tab's generation following a failed startup read.
+    if (!this.initialized) throw new Error("Reload to recover local storage before syncing.");
+    await saves.flush({ replacement: { index: 2, bytes, anchor, retire: { generation: this.generation } } });
+    this.generation = saves.head.token;
+  }
+
   async writeSession(session, replacement) {
     // Storage may have been unavailable throughout startup. Establish a
     // baseline once, then compare it again inside the write transaction.
@@ -425,6 +456,7 @@ export class StateStore {
       });
     });
     this.generation = generation;
+    saves.resumeGeneration = session.blob ? generation : undefined;
     if (head) {
       saves.head = head;
       saves.hasCommitted = true;
@@ -448,13 +480,16 @@ export class StateStore {
       });
       // Compare the saved RTC before offline advancement.
       handle(battery.get("smpc"), bytes => {
-        if (!equal(expected[2], bytes ?? saves.battery)) throw new Error("Clock settings changed.");
+        const stored = bytes ?? saves.battery;
+        if (!equal(expected[2], session.capturedClock ?? stored) ||
+            !equal(session.storedClock ?? expected[2], stored)) throw new Error("Clock settings changed.");
       });
     });
   }
 
-  installed(machine) {
+  installed(machine, automatic) {
     const saves = this.console;
+    saves.resumeGeneration = automatic ? this.generation : undefined;
     saves.machine = machine;
     saves.revisions = saves.currentRevisions();
     saves.battery = machine.export_smpc_battery();
