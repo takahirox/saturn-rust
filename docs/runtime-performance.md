@@ -9155,8 +9155,9 @@ Lean playback now holds the master through such rounds
 
 - **Recognising.** Each time a command is issued to the CD block, the
   master's registers are noted. When they equal those at one of the last
-  16 issues, no more than 2^16 clocks ago, and no SCU DMA channel is
-  enabled, the SCU's DSP does not run and no on-chip DMA is enabled (a
+  16 issues, no more than 2^16 clocks ago, and no SCU DMA channel
+  waits for a start factor or has a transfer requested or running, the
+  SCU's DSP does not run and no on-chip DMA is enabled (a
   transfer could write Work RAM and end before the iteration is
   verified), the iteration from here is executed under a record: every
   Work RAM store of the master is logged with the longword it replaced,
@@ -9179,8 +9180,9 @@ Lean playback now holds the master through such rounds
 - **Holding.** The master's time then moves to each slice's end without
   executing. Devices, the slave CPU and the 68000 run on. The hold ends
   at the first slice in which an interrupt at any level, NMI, a reset or
-  a bus hold awaits the master, an SCU DMA channel is enabled (also one
-  that waits for a start factor) or the SCU's DSP runs, an on-chip DMA is
+  a bus hold awaits the master, an SCU DMA channel waits for a start
+  factor or has a transfer requested or running, the SCU's DSP runs, an
+  on-chip DMA is
   enabled, a CPU wrote memory or a device, the CD block was accessed,
   its event count or interrupt factors changed, or the timer status
   changed for a loop that reads it. The block counts as an event
@@ -9227,7 +9229,8 @@ A loop that leaves only when it reads a periodic report differs by
 more. Whether a report falls in the short interval in which such a loop
 can read one depends on the phase of its round, so the held and the
 executed loop catch different reports, whole report periods apart: in
-the tests' loops, a few fields earlier or later, in either direction.
+the tests' loops, up to a dozen fields earlier or later, in either
+direction.
 Neither misses reports the other sees.
 
 ### Measurements
