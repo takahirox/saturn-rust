@@ -108,6 +108,7 @@ let resetting = false;
 let queuedAudio = [];
 const screen = $("screen");
 const shell = $("player-shell");
+const stage = shell.querySelector(".player-stage");
 const options = $("player-options");
 const direction = $("direction");
 const filter = $("display-filter");
@@ -426,7 +427,11 @@ function animate() {
   requestAnimationFrame(animate);
 }
 function revealPlayerStage() {
-  shell.querySelector(".player-stage").scrollIntoView({ block: "nearest", inline: "nearest" });
+  if (!document.fullscreenElement && !shell.classList.contains("full-window")) {
+    // Some browsers ignore the scroll margin with "nearest" if the stage itself is visible.
+    const clipped = stage.getBoundingClientRect().top < parseFloat(getComputedStyle(stage).scrollMarginTop);
+    stage.scrollIntoView({ block: clipped ? "start" : "nearest", inline: "nearest" });
+  }
 }
 async function startPlaying() {
   visibilityPause = null;
@@ -434,9 +439,7 @@ async function startPlaying() {
   queuedAudio = [];
   audio.setPaused(true);
   screen.focus({ preventScroll: true });
-  if (!document.fullscreenElement && !shell.classList.contains("full-window")) {
-    revealPlayerStage();
-  }
+  revealPlayerStage();
   await emulator.play();
 }
 
@@ -651,6 +654,15 @@ document.addEventListener("keydown", event => {
 });
 matchMedia("(orientation: portrait)").addEventListener("change", releaseTouchInput);
 window.screen.orientation?.addEventListener("change", releaseTouchInput);
+// Safe-area padding on the header can settle after the stage reflows on rotation.
+// Leave the page alone when the user has focused other controls or scrolled past the game.
+const playerLayout = new ResizeObserver(() => {
+  if (playing && document.activeElement === screen && screen.getBoundingClientRect().bottom > 0) {
+    revealPlayerStage();
+  }
+});
+playerLayout.observe(stage);
+playerLayout.observe(document.querySelector(".site-header"), { box: "border-box" });
 
 async function act(operation, { current = () => true, clearError = true } = {}) {
   pendingActions++;
