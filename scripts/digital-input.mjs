@@ -1,6 +1,7 @@
 // Original MIT polling guest: production UI -> Wasm -> timed SMPC INTBACK.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { stickMask } from "../web/joystick.js";
 
 // Independent active-low packet literals, not computed from the adapter table.
 const bindings = [
@@ -15,6 +16,19 @@ const bindings = [
 const neutral = [0xff, 0xff];
 
 export async function digitalInput(browser, url) {
+  // Sweep both sides of every boundary, including atan2's wrap at Left.
+  const clockwise = [8, 10, 2, 6, 4, 5, 1, 9];
+  for (const [index, held] of clockwise.entries()) {
+    for (const sign of [-1, 1]) {
+      const move = degrees => {
+        const angle = (index * 45 + sign * degrees) * Math.PI / 180;
+        return stickMask(32 * Math.cos(angle), 32 * Math.sin(angle), held);
+      };
+      assert.equal(move(26), held);
+      assert.equal(move(30), clockwise[(index + sign + 8) % 8]);
+    }
+  }
+
   const rom = Buffer.alloc(524288);
   for (const line of (await readFile("tests/fixtures/digital-input.hex", "utf8")).split(/\r?\n/)) {
     if (!line || line.startsWith("#")) continue;
@@ -410,6 +424,65 @@ async function touchInput(browser, url, rom) {
     await wait(() => !document.querySelector('[data-mask="64"]').classList.contains("pressed"));
     await packet(neutral, false, "Lost capture releases face button");
     await up();
+
+    const more = page.locator("#more");
+    const style = page.locator("#direction");
+    const showOptions = () => more.evaluate(node => node.click());
+    const closeOptions = async () => {
+      await page.locator("#player-options").evaluate(menu => menu.close());
+      await wait(() => document.activeElement.id === "screen");
+    };
+    for (const mode of ["fixed", "floating"]) {
+      await down(face);
+      await showOptions();
+      await packet(neutral, false, "More releases held controls");
+      await up();
+      assert(await style.isVisible(), "Lifting A over the menu must not activate Reset");
+      await style.selectOption(mode);
+      await closeOptions();
+      const center = await point("#dpad", 1, mode === "fixed" ? .5 : .28, .5);
+      const offset = (x, y) => ({ id: 1, x: center.x + x, y: center.y + y });
+      await down(center);
+      await packet(neutral, false, mode + " neutral");
+      for (const [x, y, byte] of [
+        [10, 0, 0xff], [36, 0, 0x7f], [36, 16, 0x7f], [36, 36, 0x5f],
+        [36, 14, 0x5f], [0, 36, 0xdf], [-36, 36, 0x9f], [-100, 0, 0xbf],
+        [-36, -36, 0xaf], [0, -36, 0xef], [36, -36, 0x6f], [10, 0, 0x7f], [6, 0, 0xff],
+      ]) {
+        await dispatch("touchMove", [offset(x, y)]);
+        await packet([byte, 0xff], false, `${mode} (${x},${y})`);
+      }
+      const start = await button(128, 4);
+      await dispatch("touchMove", [offset(36, 36)]);
+      await down(face, shoulder, start);
+      await packet([0x53, 0x7f], false, mode + " diagonal, A, L and Start");
+      await up(start);
+      await packet([0x5b, 0x7f], false, mode + " independent Start release");
+      await style.evaluate(select => {
+        select.value = "dpad";
+        select.dispatchEvent(new Event("change"));
+      });
+      await packet(neutral, false, mode + " style change releases held controls");
+      await dispatch("touchCancel");
+    }
+    await pad([1]);
+    assert(await page.locator("#dpad").isVisible(), "Gamepad connection leaves pads visible");
+    await showOptions();
+    await page.locator("#toggle-pads").click();
+    await wait(() => document.activeElement.id === "screen");
+    assert(await page.locator("#dpad").isHidden());
+    await page.keyboard.down("z");
+    await packet([0xfa, 0xff], false, "Keyboard and Gamepad API with pads hidden");
+    await page.keyboard.down("u");
+    const both = await guestReport(page);
+    assert(both.fresh);
+    assert.deepEqual(both.packet.slice(0, 8), [0xf1, 2, 0xfa, 0xff, 0xf1, 2, 0xfb, 0xff]);
+    await page.keyboard.up("u");
+    await page.keyboard.up("z");
+    await pad([]);
+    await showOptions();
+    await page.locator("#toggle-pads").click();
+    await packet();
 
     const settle = () => wait(() => document.getElementById("main").getAttribute("aria-busy") === "false");
     for (const action of ["blur", "visibility", "pause", "help", "advanced", "debug", "reset", "media", "fullscreen", "orientation"]) {

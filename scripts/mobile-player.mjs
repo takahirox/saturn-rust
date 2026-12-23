@@ -1,0 +1,168 @@
+import assert from "node:assert/strict";
+
+export async function mobilePlayer(browser, url) {
+  const context = await browser.newContext({
+    viewport: { width: 568, height: 320 }, hasTouch: true, isMobile: true,
+  });
+  try {
+    const page = await context.newPage();
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.addInitScript(() => {
+      const mode = new URL(location.href).searchParams.get("storage");
+      window.requests = 0;
+      if (mode === "blocked") {
+        Object.defineProperty(window, "localStorage", { get() { throw new DOMException("Denied"); } });
+        Object.defineProperty(navigator, "storage", { value: undefined });
+      } else {
+        navigator.storage.persisted = async () => mode === "granted";
+        navigator.storage.persist = async () => {
+          window.requests++;
+          if (mode === "throws") throw new DOMException("Denied");
+          return mode === "allow";
+        };
+      }
+    });
+    const load = async mode => {
+      await page.goto(url + "?storage=" + mode);
+      await page.waitForFunction(() => !document.getElementById("controls").disabled);
+      assert.equal(await page.evaluate(() => window.requests), 0, "No permission prompt on load or restore");
+    };
+    const more = page.locator("#more");
+    const menu = page.locator("#player-options");
+    const toggle = page.locator("#toggle-pads");
+    const settings = () => page.evaluate(async () => {
+      const { audio } = await import("./app.js");
+      const $ = id => document.getElementById(id);
+      return [audio.volume, audio.muted, $("display-filter").value, $("direction").value, $("touch-controls").hidden];
+    });
+    const defaults = [1, false, "s-video", "dpad", false];
+    const request = page.locator("#persist");
+    const status = page.locator("#persist-status");
+    const importDisc = async () => {
+      await page.locator("#disc").setInputFiles("web/star-collector.iso");
+      await page.waitForFunction(() => !document.getElementById("play").disabled);
+    };
+    await load("deny");
+    assert.deepEqual(await settings(), defaults);
+    await importDisc();
+    assert.match(await status.textContent(), /not granted/);
+    await importDisc();
+    assert.equal(await page.evaluate(() => window.requests), 1);
+    await more.focus();
+    await page.keyboard.press("Enter");
+    assert(await menu.isVisible());
+    await page.locator("#volume").press("Home");
+    await page.locator("#volume").press("ArrowRight");
+    await page.locator("#mute").tap();
+    await page.locator("#direction").selectOption("floating");
+    await page.locator("#display-filter").selectOption("clean");
+    await toggle.tap();
+    await load("allow");
+    assert.deepEqual(await settings(), [.01, true, "clean", "floating", true]);
+    assert.equal(await page.locator("#volume-value").textContent(), "1%");
+    assert.equal(await page.locator("#mute").getAttribute("aria-pressed"), "true");
+    await page.locator("#settings summary").click();
+    await request.click();
+    assert.match(await status.textContent(), /granted/);
+    assert(await request.isDisabled());
+    await importDisc();
+    assert.equal(await page.evaluate(() => window.requests), 1);
+
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 14, left: 44, right: 44, bottom: 20 } });
+    const picture = page.locator("#screen");
+    const full = page.locator("#fullscreen");
+    for (const fallback of [false, true]) {
+      if (fallback) await page.evaluate(() => {
+        Object.defineProperty(document, "fullscreenEnabled", { value: false });
+      });
+      await full.tap();
+      await page.waitForFunction(() => document.activeElement.id === "screen");
+      assert.equal(await page.evaluate(() => Boolean(document.fullscreenElement)), !fallback);
+      const large = await picture.boundingBox();
+      await more.tap();
+      assert.equal(await toggle.textContent(), "Show touch pads");
+      await toggle.tap();
+      const small = await picture.boundingBox();
+      assert(large.width > small.width && Math.abs(large.width / large.height - 4/3) < .001);
+      assert(await page.evaluate(() => {
+        const shell = document.getElementById("player-shell");
+        return shell.scrollHeight <= innerHeight && [...shell.querySelectorAll("#screen, #dpad, button")].every(node => {
+          const b = node.getBoundingClientRect();
+          if (!b.width) return true;
+          return b.left >= 44 && b.right <= innerWidth - 44 && b.top >= 14 && b.bottom <= innerHeight - 20 &&
+            b.width >= 44 && b.height >= 44 && node.contains(document.elementFromPoint(b.x + b.width/2, b.y + b.height/2));
+        });
+      }), "Picture, pads and toolbar fit within all four safe insets");
+      await more.tap();
+      await toggle.tap();
+      assert.deepEqual(await picture.boundingBox(), large);
+      if (fallback) await page.keyboard.press("Escape");
+      else await page.locator("#exit-fullscreen").tap();
+      await page.waitForFunction(() => document.activeElement.id === "fullscreen");
+    }
+
+    await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: {} });
+    await page.evaluate(() => localStorage.setItem("saturn-rust-player", JSON.stringify({
+      muted: "false", volume: -1, filter: "invalid", padsVisible: 1, direction: "analog",
+    })));
+    await load("granted");
+    assert.deepEqual(await settings(), defaults);
+    await importDisc();
+    assert.match(await status.textContent(), /granted/);
+    assert.equal(await page.evaluate(() => window.requests), 0);
+    await page.evaluate(() => localStorage.setItem("saturn-rust-player", "{"));
+    await load("throws");
+    assert.deepEqual(await settings(), defaults);
+    await importDisc();
+    assert.match(await status.textContent(), /unavailable/);
+    await load("blocked");
+    assert.deepEqual(await settings(), defaults);
+    assert.match(await status.textContent(), /unavailable/);
+    await importDisc();
+    await page.locator("#play").tap();
+    await page.waitForFunction(() => document.getElementById("empty-state").hidden);
+    await more.tap();
+    await page.locator("#mute").tap();
+    assert.deepEqual(await settings(), [1, true, "s-video", "dpad", false]);
+    await page.keyboard.press("Escape");
+    assert(await menu.isHidden());
+
+    const gestures = selectors => page.evaluate(selectors => selectors.map(selector => {
+      const node = document.querySelector(selector);
+      return ["contextmenu", "dragstart", "selectstart"].map(type =>
+        node.dispatchEvent(new Event(type, { bubbles: true, cancelable: true })));
+    }), selectors);
+    const surfaces = ["#screen", "#dpad", ".touch-right", ".player-stage", ".player-toolbar", "#more", "#player-shell"];
+    assert.deepEqual(await gestures(surfaces), surfaces.map(() => [false, false, false]));
+    const ordinary = ["#volume", "#direction", "#disc-picker", "#settings", "#error", "#help p", "#cartridge"];
+    assert.deepEqual(await gestures(ordinary), ordinary.map(() => [true, true, true]));
+    assert(await page.evaluate(() => {
+      const style = selector => getComputedStyle(document.querySelector(selector)).userSelect;
+      return style("#screen") === "none" && style("#more") === "none" &&
+        ["#help p", "#error", "#disc-picker", "#volume"].every(selector => style(selector) !== "none");
+    }));
+    const selectText = async selector => {
+      const item = page.locator(selector).first();
+      await item.scrollIntoViewIfNeeded();
+      const { x, y, width } = await item.boundingBox();
+      await page.mouse.move(x + 3, y + 10);
+      await page.mouse.down();
+      await page.mouse.move(x + Math.min(width - 3, 120), y + 10, { steps: 10 });
+      await page.mouse.up();
+      return page.evaluate(() => getSelection().toString());
+    };
+    assert.equal(await selectText(".touch-start"), "");
+    await page.mouse.wheel(0, 300);
+    await page.waitForFunction(() => scrollY > 0);
+    await page.locator("#bios").setInputFiles({ name: "bad.bin", mimeType: "application/octet-stream", buffer: Buffer.alloc(1) });
+    await page.locator("#error").waitFor();
+    assert.match(await selectText("#error"), /raw/);
+    await page.locator("#show-help").click();
+    assert.match(await selectText("#help p"), /display/);
+    assert.deepEqual(errors, []);
+  } finally {
+    await context.close();
+  }
+}

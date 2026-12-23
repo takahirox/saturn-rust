@@ -79,6 +79,8 @@ async function bootOffline(context, url, count) {
   assert.equal(await page.locator("#bios-selection").textContent(), "increment.bin");
   assert.equal(await page.locator("#disc-selection").textContent(), "local.iso");
   assert.equal(await page.locator("#cartridge").inputValue(), "1");
+  assert.equal(await page.locator("#direction").inputValue(), "floating");
+  assert(await page.locator("#dpad").isVisible(), "Explicit pad choice survives offline reopen");
   assert.equal(await page.evaluate(async () => (await import("./app.js")).emulator.fast_mode()), !url.includes("timing=exact"));
   assert.equal(await page.evaluate(async () => (await import("./app.js")).emulator.lean_cpu()), !url.includes("cpu=timed"));
   await play(page, count);
@@ -113,6 +115,9 @@ export async function pwa(browser, base, mount, assets) {
     await ready(online);
     assert.equal(await online.evaluate(async () => (await navigator.serviceWorker.ready).scope), base);
     await installation(online, base);
+    await online.locator("#more").click();
+    await online.locator("#direction").selectOption("floating");
+    await online.locator("#toggle-pads").click();
     const file = (name, buffer) => ({ name, buffer, mimeType: "application/octet-stream" });
     await online.locator("#cartridge").selectOption("1");
     await online.waitForFunction(() => document.getElementById("main").getAttribute("aria-busy") === "false");
