@@ -104,7 +104,7 @@ function sendPlayerOneInput() {
 let pendingActions = 0;
 let pauseRevision = 0;
 let bootGeneration = 0;
-let resetting = false;
+let resetting = false, resetPending = false;
 let queuedAudio = [];
 const screen = $("screen");
 const shell = $("player-shell");
@@ -388,6 +388,7 @@ const timing = () => {
 
 function checkpoint(intent = playing) {
   clearTimeout(checkpointTimer);
+  if (resetPending || saveStorage.state === "session-only") return;
   if (restoringSession || !sessionStarted || !bootValid || resetting || changingLiveDisc || loadingFile() || deferredDisc) return;
   if ((loadedDisc && !discId) || (biosBytes && !biosId) || debugFixture) {
     stateStatus("Resume needs locally retained media.");
@@ -419,18 +420,35 @@ function checkpoint(intent = playing) {
   return checkpointWrite;
 }
 
-async function forgetSession({ keepTarget = false } = {}) {
+async function forgetSession({ keepTarget = false, explicitReset = false } = {}) {
   if (restoringSession) return;
   clearTimeout(checkpointTimer);
   checkpointIntent = null;
-  if (!keepTarget) stateTarget = "";
+  // A session-only import deliberately leaves the stored console and its
+  // checkpoint untouched, even if storage becomes accessible later.
+  if (saveStorage.state === "session-only") {
+    if (!keepTarget) stateTarget = "";
+    stateStatus("Session only. Automatic resume is disabled.");
+    return true;
+  }
+  const cancel = error => {
+    stateStatus("Reset cancelled. Retry when local storage is available. " + error.message);
+    return false;
+  };
+  if (explicitReset && sessionReadPending && !checkpointGeneration) {
+    try { await readSession(); }
+    catch (error) { return cancel(error); }
+  }
   stateStatus("");
   // Tabs share a timeline after resume. Only invalidate the generations
   // observed or being written here if the IndexedDB tombstone is interrupted.
   const discarded = [checkpointGeneration, writingGeneration].filter(Boolean).join(",");
-  timeline = checkpointGeneration = undefined;
+  let marked = false;
   if (discarded) {
-    try { localStorage.setItem(discardedTimeline, discarded); } catch { /* IndexedDB still primary. */ }
+    try {
+      localStorage.setItem(discardedTimeline, discarded);
+      marked = true;
+    } catch { /* IndexedDB still primary. */ }
   }
   try {
     await checkpointWrite;
@@ -438,7 +456,18 @@ async function forgetSession({ keepTarget = false } = {}) {
     try {
       if (discarded && localStorage.getItem(discardedTimeline) === discarded) localStorage.removeItem(discardedTimeline);
     } catch { /* Already invalidated in IndexedDB. */ }
-  } catch (error) { stateError(error); }
+  } catch (error) {
+    if (discarded && !marked) {
+      // Keep the generation pinned so a retry can retire the same record.
+      if (explicitReset) return cancel(error);
+      stateError(error);
+      return false;
+    }
+    stateError(error);
+  }
+  timeline = checkpointGeneration = undefined;
+  if (!keepTarget) stateTarget = "";
+  return true;
 }
 
 // A successful empty read is different from never seeing the session store.
@@ -966,7 +995,41 @@ function cancelBackupReadForBoot() {
   backupReadStatus = null;
 }
 
-async function reset({ clearMedia = false } = {}) {
+// Both Reset controls must secure the previous checkpoint before clearing
+// the running machine or mounting a deferred disc.
+async function resetFromControl(restart) {
+  if (restoringSession || resetPending) return;
+  if (restart && sessionStarted) enableAudio();
+  const revision = pauseRevision;
+  const previous = bootGeneration;
+  resetPending = true;
+  try {
+    await act(async () => {
+      if (!await forgetSession({ explicitReset: true }) || previous !== bootGeneration) return;
+      if (deferredDisc && !loadingDisc && !loadingBios && !selectionError()) {
+        cancelBackupReadForBoot();
+        await selectDisc({ entry: deferredDisc, sessionForgotten: true });
+        return;
+      }
+      if (!restart) {
+        biosGeneration++;
+        if (loadingBios) selectionErrors.bios = "BIOS read cancelled by Reset. Replace or clear the BIOS selection.";
+        if (loadingDisc) {
+          discGeneration++;
+          selectionErrors.disc = "Disc read cancelled by Reset. Replace or clear the disc selection.";
+        }
+        loadingBios = loadingDisc = false;
+      }
+      await reset({ sessionForgotten: true });
+      if (restart && pauseRevision === revision && previous + 1 === bootGeneration && !document.hidden && !$("help").open &&
+          sessionStarted && bootValid && !selectionError() && playerInputReady() && canExecute() && !$("settings").open && view === "play") {
+        await startPlaying();
+      }
+    }, { clearError: false });
+  } finally { resetPending = false; }
+}
+
+async function reset({ clearMedia = false, sessionForgotten = false } = {}) {
   const generation = ++bootGeneration;
   visibilityPause = null;
   resetting = true;
@@ -988,7 +1051,7 @@ async function reset({ clearMedia = false } = {}) {
   saveResetRequired = false;
   const mode = effectiveBootMode(), rom = biosBytes;
   await act(async () => {
-    await forgetSession();
+    if (!sessionForgotten) await forgetSession();
     if (clearMedia) await emulator.clear_media();
     if (!current()) return;
     // The rejected empty ROM clears execution while retaining mounted media.
@@ -1277,7 +1340,7 @@ async function changeLiveDisc(operation, failure) {
   }
 }
 
-async function selectDisc({ files, entry }) {
+async function selectDisc({ files, entry, sessionForgotten = false }) {
   if (!entry && ($("controls").disabled || !files.length)) return false;
   const live = liveDiscSession();
   if (live && (!coverOpen || loadingDisc || changingLiveDisc)) {
@@ -1355,7 +1418,7 @@ async function selectDisc({ files, entry }) {
       }, entry ? detail => rejectDiscCopy(entry, detail) : undefined));
     } else {
       pendingDisc = media;
-      await reset();
+      await reset({ sessionForgotten });
     }
   } catch (error) {
     if (current()) reject(entry ? rejectDiscCopy(entry) : `Could not read disc locally: ${error}. Select the file again.`);
@@ -1655,22 +1718,8 @@ try {
     }, { clearError: false });
     if (restoreFocus && document.activeElement === document.body && !button.disabled) button.focus();
   });
-  $("reset").addEventListener("click", () => {
-    if (deferredDisc && !loadingDisc && !loadingBios && !selectionError()) {
-      cancelBackupReadForBoot();
-      void act(() => selectDisc({ entry: deferredDisc }));
-      return;
-    }
-    biosGeneration++;
-    if (loadingBios) selectionErrors.bios = "BIOS read cancelled by Reset. Replace or clear the BIOS selection.";
-    if (loadingDisc) {
-      discGeneration++;
-      selectionErrors.disc = "Disc read cancelled by Reset. Replace or clear the disc selection.";
-    }
-    loadingBios = false;
-    loadingDisc = false;
-    reset();
-  });
+  $("reset").addEventListener("click", () => void resetFromControl(false));
+  $("restart").addEventListener("click", () => void resetFromControl(true));
   $("play").addEventListener("click", async event => {
     const play = event.currentTarget;
     if (play.disabled || document.hidden) return;
@@ -1707,31 +1756,6 @@ try {
     const generation = discGeneration;
     void rememberDiscSelection(null, () => generation === discGeneration);
     void reset({ clearMedia: true });
-  });
-  $("restart").addEventListener("click", async () => {
-    if ($("restart").disabled) return;
-    // Check before mounting a deferred disc or changing the running machine.
-    // Without a known generation even the local fallback cannot retire it.
-    if (sessionReadPending && !checkpointGeneration) {
-      await act(async () => {
-        try { await readSession(); }
-        catch (error) { stateStatus("Reset cancelled. Retry when local storage is available. " + error.message); }
-      });
-      if (sessionReadPending) return;
-    }
-    if (deferredDisc) {
-      await act(() => selectDisc({ entry: deferredDisc }));
-      return;
-    }
-    if (sessionStarted) enableAudio();
-    const revision = pauseRevision;
-    const boot = reset();
-    const generation = bootGeneration;
-    await boot;
-    if (pauseRevision === revision && generation === bootGeneration && !document.hidden && !$("help").open &&
-        sessionStarted && bootValid && !selectionError() && playerInputReady() && canExecute() && !$("settings").open && view === "play") {
-      await act(startPlaying);
-    }
   });
   $("step").addEventListener("click", () => act(() => emulator.step()));
   $("run").addEventListener("click", () => act(() => {

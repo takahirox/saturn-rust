@@ -46,6 +46,7 @@ mod sound_tests;
 #[cfg(test)]
 #[path = "store_tests.rs"]
 mod store_tests;
+mod validation;
 #[cfg(test)]
 #[path = "vdp1_tests.rs"]
 mod vdp1_tests;
@@ -148,6 +149,19 @@ struct ClockJournal {
     phase: usize,
 }
 impl ClockJournal {
+    fn state_valid(&self, cursor: usize) -> bool {
+        let Some(last) = self.observed_through else {
+            return self.phases.is_empty() && self.phase == 0;
+        };
+        last <= cursor
+            && self.phases.len().checked_sub(1) == Some(self.phase)
+            && self.phases[self.phase].0 <= last
+            && self
+                .phases
+                .windows(2)
+                .all(|pair| pair[0].0 < pair[1].0 && pair[0].1 < pair[1].1)
+    }
+
     fn same_shifted(&self, prior: &Self, elapsed: u64) -> bool {
         let Self {
             phases,
@@ -242,6 +256,16 @@ pub(super) struct Journal {
     write_accepted: bool,
     write_context: (u32, Option<u8>),
     current_operation: Option<Operation>,
+    #[serde(skip)]
+    replay: Replay,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Replay {
+    #[default]
+    Live,
+    Checking,
+    Mismatch,
 }
 impl Journal {
     fn state_valid(&self) -> bool {
@@ -251,9 +275,20 @@ impl Journal {
                 .is_none_or(|&i| (i as usize) < self.errors.len())
         };
         self.cursor <= self.operations.len()
-            && (self.clocks.observed_through.is_none()
-                || self.clocks.phase < self.clocks.phases.len())
-            && self.operations.iter().all(|(_, r)| valid_result(r))
+            && !self.synchronous_stack
+            && !self.errors.contains(&BusError::Pending)
+            && self.clocks.state_valid(self.cursor)
+            && self.operations.iter().all(|(op, r)| match op {
+                Operation::Read(..)
+                | Operation::DmaRead(..)
+                | Operation::Write(..)
+                | Operation::StackWrite(..) => valid_result(r),
+                Operation::BreakPending
+                | Operation::InstructionBreak(..)
+                | Operation::MemoryAccess(..) => matches!(r, Ok(0..=1)),
+                Operation::InterruptVector(..) => matches!(r, Ok(0..=255)),
+                _ => *r == Ok(0),
+            })
             && self
                 .beats
                 .iter()
@@ -285,6 +320,7 @@ impl Journal {
             write_accepted,
             write_context,
             current_operation,
+            replay,
         } = self;
         let ClockJournal {
             phases,
@@ -318,15 +354,31 @@ impl Journal {
             write_accepted: *write_accepted,
             write_context: *write_context,
             current_operation: *current_operation,
+            replay: *replay,
         }
     }
 
     #[inline]
     fn replay_operation(&mut self, op: Operation) -> Option<Result<u32, BusError>> {
         if let Some(&(recorded, result)) = self.operations.get(self.cursor) {
-            assert_eq!(op, recorded, "instruction replay changed its bus sequence");
+            if op != recorded {
+                assert!(
+                    self.replay != Replay::Live,
+                    "instruction replay changed its bus sequence"
+                );
+                self.replay = Replay::Mismatch;
+                return Some(Ok(0));
+            }
             self.cursor += 1;
             return Some(self.resolve_result(result));
+        }
+        if self.replay != Replay::Live
+            && (self.replay == Replay::Mismatch || self.current_operation != Some(op))
+        {
+            // Some local operations are infallible. Return a neutral result
+            // and keep the mismatch sticky until the probe exits.
+            self.replay = Replay::Mismatch;
+            return Some(Ok(0));
         }
         self.beat_cursor = 0;
         self.current_operation = Some(op);
@@ -363,7 +415,9 @@ impl Journal {
             write_accepted,
             write_context,
             current_operation,
+            replay,
         } = self;
+        debug_assert!(*replay == Replay::Live);
         let shifted = |op| match op {
             Operation::MemoryAccess(address, write, at) => {
                 Operation::MemoryAccess(address, write, at + elapsed)
@@ -416,10 +470,14 @@ impl Journal {
 
     fn schedule_beat(&mut self, transfer: Transfer) -> Result<u32, BusError> {
         if let Some(&(recorded, result)) = self.beats.get(self.beat_cursor) {
-            assert_eq!(
-                transfer, recorded,
-                "instruction replay changed its physical bus sequence"
-            );
+            if transfer != recorded {
+                assert!(
+                    self.replay != Replay::Live,
+                    "instruction replay changed its physical bus sequence"
+                );
+                self.replay = Replay::Mismatch;
+                return Err(BusError::Pending);
+            }
             self.beat_cursor += 1;
             return self.resolve_result(result);
         }
@@ -653,6 +711,9 @@ impl ScheduledMemory<'_> {
         if let Some(result) = journal.replay_operation(op) {
             #[cfg(any(test, feature = "kernel-experiment"))]
             {
+                if journal.replay != Replay::Live {
+                    return result.unwrap();
+                }
                 let count = &transactions.local_journal_counts[1];
                 count.set(count.get() + 1);
             }
@@ -865,6 +926,16 @@ impl Memory for ReplayMemory<'_> {
         let memory = self.0.borrow();
         let mut journal = memory.0.bus.transactions.journals[memory.0.journal_index()].borrow_mut();
         let cursor = journal.cursor;
+        if journal.replay != Replay::Live
+            && journal
+                .clocks
+                .phases
+                .first()
+                .is_none_or(|&(first, _)| first > cursor)
+        {
+            journal.replay = Replay::Mismatch;
+            return Some(memory.0.bus.main_clocks);
+        }
         Some(journal.clocks.observe(cursor, memory.0.bus.main_clocks))
     }
     fn sh2_fetch_slots(&self) -> bool {

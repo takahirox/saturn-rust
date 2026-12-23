@@ -360,14 +360,57 @@ export async function saveStates(browser, base) {
       if (persistent) {
         assert.match(await page.locator("#state-status").textContent(), /Reset cancelled.*Retry/);
         assert.deepEqual(await storedProgress(page), discarded);
+        await click("view-debug");
+        await click("reset");
+        assert.match(await page.locator("#state-status").textContent(), /Reset cancelled.*Retry/);
+        assert.deepEqual(await storedProgress(page), discarded);
         await playback.evaluate(() => self.restoreReads());
-        await click("restart");
+        await click("reset");
+        await click("view-play");
       }
       assert.notEqual((await storedProgress(page)).generation, discarded.generation);
       await page.reload();
       await ready();
       assert.equal(await clocks(), 0);
     }
+
+    // With neither a fallback marker nor a committed tombstone, Reset
+    // must preserve the paused machine and its generation for a retry.
+    await click("play");
+    await waitForGuest(page, async () => (await import("./app.js")).emulator.state.frames > 2);
+    await click("play");
+    await saved();
+    const beforeReset = await clocks();
+    const durable = await storedProgress(page);
+    await page.evaluate(() => {
+      const set = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (key, value) {
+        if (key === "saturn-rust-discarded-session") {
+          Storage.prototype.setItem = set;
+          throw new DOMException("Marker denied", "SecurityError");
+        }
+        return set.call(this, key, value);
+      };
+    });
+    await page.workers().find(w => w.url().endsWith("/playback-worker.js")).evaluate(() => {
+      const put = IDBObjectStore.prototype.put;
+      IDBObjectStore.prototype.put = function (value, key) {
+        if (this.name === "states" && key === "session" && !value.blob) {
+          IDBObjectStore.prototype.put = put;
+          throw new Error("Tombstone denied");
+        }
+        return put.call(this, value, key);
+      };
+    });
+    await click("restart");
+    assert.match(await page.locator("#state-status").textContent(), /Reset cancelled.*Retry.*Tombstone denied/);
+    assert.equal(await clocks(), beforeReset);
+    assert.deepEqual(await storedProgress(page), durable);
+    await click("restart");
+    assert.notEqual((await storedProgress(page)).generation, durable.generation);
+    await page.reload();
+    await ready();
+    assert.equal(await clocks(), 0);
 
     // A second owner commits new native data while the manual picker is
     // open. Neither an explicit Load nor automatic resume can overwrite it.

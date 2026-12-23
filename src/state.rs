@@ -184,6 +184,9 @@ impl Machine {
             return Err(INVALID);
         }
         next.bus.bios.clone_from(&self.bus.bios);
+        if !next.replay_valid() {
+            return Err(INVALID);
+        }
         Ok(next)
     }
 }

@@ -178,6 +178,10 @@ impl Default for Stack {
 }
 
 impl Stack {
+    pub(super) fn state_valid(&self) -> bool {
+        matches!(self.frame_bank, 0 | 32) && self.bank.iter().all(|bank| matches!(bank, 0 | 32))
+    }
+
     pub fn begin_slot(&mut self, slot: usize) {
         let source = (slot + 27) & 31;
         if let Some(value) = self.pending[source].take() {
