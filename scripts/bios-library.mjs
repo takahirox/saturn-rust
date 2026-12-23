@@ -116,6 +116,7 @@ export async function biosLibrary(browser, url) {
       await emulator.import_cartridge_backup_ram(new Uint8Array(524288).fill(0x5A));
       return [0xA5, 0x5A, ...battery.slice(0, 4), ...battery.slice(8, 12)];
     });
+    await control("more").click();
     await control("restart").click();
     await ready();
     const checkConsole = async () => {

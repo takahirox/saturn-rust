@@ -68,7 +68,7 @@ button.primary:hover:not(:disabled) { background: #24407d; }
 }
 .player-stage {
   display: grid;
-  grid-template-areas: "picture picture" "left right" "start start";
+  grid-template-areas: "picture picture";
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 .display-well {
@@ -89,7 +89,7 @@ button.primary:hover:not(:disabled) { background: #24407d; }
   background: #080b10;
 }
 #screen { display: block; width: 100%; height: 100%; image-rendering: pixelated; }
-.player-shell:not(:fullscreen) #screen {
+.player-stage {
   scroll-margin-block: env(safe-area-inset-top) env(safe-area-inset-bottom);
 }
 #screen:focus-visible, #screen:focus-visible + #crt-screen {
@@ -108,6 +108,15 @@ button.primary:hover:not(:disabled) { background: #24407d; }
 }
 .empty-state p { padding: 0 12px; }
 .player-toolbar { margin-top: 8px; }
+#secondary { display: contents; }
+#player-options { width: min(340px, calc(100% - var(--dialog-left) - var(--dialog-right))); }
+#player-options[open] { display: grid; gap: 10px; }
+#player-options .dialog-header { margin: 0; }
+#player-options #secondary { display: grid; gap: 10px; border-top: 1px solid var(--line); padding-top: 10px; }
+#player-options :is(.display-filter, .audio-controls) { flex-wrap: wrap; }
+#player-options :is(#volume, select) { flex: 1; }
+#player-options #volume { min-width: 64px; }
+#player-options label:not(.visually-hidden) { font-size: .9rem; color: var(--muted); }
 .audio-controls, .display-filter { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
 #mute { display: grid; place-items: center; width: 44px; padding: 0; }
 #mute svg { pointer-events: none; }
@@ -186,25 +195,35 @@ dialog p { margin: 5px 0 14px; }
 .media-library-list li > :first-child { text-align: start; overflow-wrap: anywhere; }
 .media-library-list [aria-pressed="true"] { border-color: var(--accent); background: #e8edf8; }
 .media-library-note { color: var(--muted); font-size: .86rem; }
-:is(.visually-hidden, .player-shell:fullscreen :is(.display-filter label, #player-status)) { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+:is(.visually-hidden, .player-shell:is(:fullscreen, .full-window) #player-status) { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
-#touch-controls, #exit-fullscreen { display: none; }
-.touch-left { grid-area: left; justify-self: start; }
-.touch-right { grid-area: right; justify-self: end; }
-.touch-left, .touch-right { display: grid; gap: 4px; align-content: start; }
-.touch-right .shoulder { justify-self: end; }
-.shoulder { width: 64px; }
-.touch-start { grid-area: start; justify-self: center; min-width: 70px; }
-#touch-controls button, .dpad {
-  touch-action: none;
-  user-select: none;
+/* Leave the document scrollable and native controls, dialogs and feedback selectable. */
+.player-shell, .player-stage *, .player-toolbar button {
   -webkit-user-select: none;
+  user-select: none;
   -webkit-touch-callout: none;
 }
+.player-shell :is(input, select, textarea, [contenteditable], dialog, .player-feedback, .display-status) {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-touch-callout: default;
+}
+#touch-controls { display: contents; }
+.with-pads .player-stage {
+  gap: 6px;
+  grid-template-areas: "picture picture" "left right";
+  grid-template-columns: minmax(0, 1fr) max-content;
+}
+.touch-left { grid-area: left; justify-self: start; }
+.touch-right { grid-area: right; justify-self: end; grid-template-columns: 68px 64px; }
+.touch-left, .touch-right { display: grid; gap: 4px; align-content: start; }
+.shoulder { width: 64px; }
+#touch-controls button, .dpad { touch-action: none; }
 #touch-controls button { min-width: 44px; padding: 0 6px; }
 #touch-controls .pressed { background: #304d92; color: white; border-color: #304d92; }
 .dpad, .face-buttons { display: grid; grid-template-columns: repeat(3, 44px); }
 .dpad {
+  position: relative;
   grid-template-rows: repeat(3, 44px);
   grid-template-areas: ". up ." "left . right" ". down .";
   background: #d9dfe9;
@@ -214,10 +233,32 @@ dialog p { margin: 5px 0 14px; }
 .dpad .left { grid-area: left; }
 .dpad .right { grid-area: right; }
 .dpad .down { grid-area: down; }
-.face-buttons { gap: 2px; align-self: center; }
+.face-buttons { grid-column: 1 / -1; gap: 2px; margin-top: 18px; }
 .face-buttons button { border-radius: 50%; }
 
-.player-shell:fullscreen {
+.dpad[data-style="dpad"] #stick, .dpad:not([data-style="dpad"]) button { display: none; }
+.dpad:not([data-style="dpad"]) {
+  overflow: hidden;
+  background: radial-gradient(closest-side, #e8edf8 45%, #cbd5e7 94%, #a8b6d1 96%, transparent 100%);
+}
+#stick {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 54px;
+  height: 54px;
+  margin: -27px;
+  background: var(--accent);
+  border: 4px solid #5471b3;
+  border-radius: 50%;
+  pointer-events: none;
+}
+.dpad[data-style="floating"] #stick:not([style]), .dpad:has(button:disabled) #stick { opacity: .45; }
+
+#exit-fullscreen { display: none; }
+body:has(.full-window) { overflow: hidden; }
+.full-window { position: fixed; inset: 0; z-index: 1; height: 100dvh; }
+.player-shell:is(:fullscreen, .full-window) {
   display: flex;
   flex-direction: column;
   gap: 6px;
@@ -225,73 +266,58 @@ dialog p { margin: 5px 0 14px; }
   background: #10141c;
   overflow: auto;
 }
-.player-shell:fullscreen .player-stage {
+.player-shell:is(:fullscreen, .full-window) .player-stage {
   flex: 1 0 auto;
-  grid-template-areas: "picture picture";
   grid-template-rows: minmax(90px, 1fr);
 }
-.player-shell:fullscreen .display-well { container-type: size; padding: 0; }
-.player-shell:fullscreen .display-surround { max-width: min(100cqw, calc(100cqh * (var(--display-ratio)))); }
-.player-shell:fullscreen .player-toolbar { flex: none; justify-content: center; gap: 6px; margin-top: 0; }
-.player-shell:fullscreen :is(#volume-value, .display-status, .player-feedback) { color: #c4cad6; }
-.player-shell:fullscreen .player-feedback { display: contents; }
-.player-shell:fullscreen :is(.display-status, #error, #recovery, #save-warning, #open-save-management) { flex: none; margin: 0; }
-.player-shell:fullscreen :is(#error, #save-warning) { color: #ffb4ab; }
-.player-shell:fullscreen :is(#error, #save-warning):empty { position: absolute; }
-.player-shell:fullscreen #fullscreen { display: none; }
-.player-shell:fullscreen #exit-fullscreen { display: block; min-width: 44px; }
-
-@container player (width < 274px) {
-  .player-shell:fullscreen .player-toolbar button { padding-inline: 8px; }
-  .player-shell:fullscreen #play { min-width: 72px; }
-}
+.player-shell:is(:fullscreen, .full-window) .display-well { container-type: size; padding: 0; }
+.player-shell:is(:fullscreen, .full-window) .display-surround { max-width: min(100cqw, calc(100cqh * (var(--display-ratio)))); }
+.player-shell:is(:fullscreen, .full-window) .player-toolbar { flex: none; justify-content: center; gap: 6px; margin-top: 0; }
+.player-shell:is(:fullscreen, .full-window) :is(.player-toolbar #volume-value, .player-toolbar label, .display-status, .player-feedback) { color: #c4cad6; }
+.player-shell:is(:fullscreen, .full-window) .player-feedback { display: contents; }
+.player-shell:is(:fullscreen, .full-window) :is(.display-status, #error, #recovery, #save-warning, #open-save-management) { flex: none; margin: 0; }
+.player-shell:is(:fullscreen, .full-window) :is(#error, #save-warning) { color: #ffb4ab; }
+.player-shell:is(:fullscreen, .full-window) :is(#error, #save-warning):empty { position: absolute; }
+.player-shell:is(:fullscreen, .full-window) #fullscreen { display: none; }
+.player-shell:is(:fullscreen, .full-window) #exit-fullscreen { display: block; min-width: 44px; }
 
 @media (min-width: 920px) and (pointer: fine) {
   .workspace { grid-template-columns: minmax(0, 1fr) 220px; }
 }
-@media (any-pointer: coarse) {
-  #touch-controls { display: contents; }
-  .player-stage { gap: 6px; }
-  .player-shell:fullscreen .player-stage {
-    grid-template-areas: "picture picture" "left right" "start start";
-    grid-template-rows: minmax(90px, 1fr) auto auto;
+@media (max-width: 1099px), (any-pointer: coarse) {
+  .player-toolbar { justify-content: center; gap: 6px; }
+  .display-well { padding: 0; overflow: hidden; }
+  /* Reserve the header and one toolbar row. In portrait the pads need
+     another 180px plus the stage gap. Let very short pages scroll. */
+  .player-stage { --picture-height: calc(100dvh - 110px - max(8px, env(safe-area-inset-top)) - env(safe-area-inset-bottom)); }
+  @media (orientation: portrait) {
+    .with-pads .player-stage { --pad-height: 186px; }
   }
-
-  /* Narrow the neutral center of the D-pad while keeping its buttons
-     44px wide and the full pad clear of the face buttons. */
-  @container player (248px <= width < 274px) {
-    .player-stage, .player-shell:fullscreen .player-stage {
-      grid-template-areas: "picture picture" "left right";
-      grid-template-columns: minmax(0, 1fr) max-content;
-    }
-    .player-shell:fullscreen .player-stage { grid-template-rows: minmax(90px, 1fr) auto; }
-    .touch-left { justify-self: stretch; }
-    .dpad { grid-template-columns: 44px minmax(0, 1fr) 44px; }
-    .dpad :is(.up, .down) { justify-self: center; }
-    .touch-start {
-      grid-area: left;
-      place-self: start;
-      width: 70px;
-      margin-inline-start: 68px;
-    }
+  .display-surround {
+    max-width: calc(max(120px, var(--picture-height) - var(--pad-height, 0px)) * (var(--display-ratio)));
   }
-  @container player (width < 248px) {
-    .player-stage, .player-shell:fullscreen .player-stage {
-      grid-template-areas: "picture picture" "left left" "right right" "start start";
+}
+@container player (width < 300px) {
+  .player-toolbar button { padding-inline: 6px; }
+  #play { min-width: 72px; }
+}
+/* Keep all four direction targets intact by shrinking just the neutral center. */
+@container player (248px <= width < 274px) {
+  .touch-left { justify-self: stretch; }
+  .dpad { grid-template-columns: 44px minmax(0, 1fr) 44px; }
+  .dpad :is(.up, .down) { justify-self: center; }
+}
+@container player (width < 248px) {
+  .with-pads .player-stage { grid-template-areas: "picture picture" "left left" "right right"; }
+  .touch-left, .touch-right { justify-self: center; }
+}
+@media (orientation: landscape) {
+  @container player (width >= 410px) {
+    .with-pads .player-stage {
+      grid-template-areas: "left picture right";
+      grid-template-columns: max-content minmax(0, 1fr) max-content;
+      align-items: center;
     }
-    .player-shell:fullscreen .player-stage { grid-template-rows: minmax(90px, 1fr) auto auto auto; }
-    .touch-left, .touch-right { justify-self: center; }
-  }
-  @media (orientation: landscape) {
-    @container player (width >= 410px) {
-      .player-stage, .player-shell:fullscreen .player-stage {
-        grid-template-areas: "left picture right" "left start right";
-        grid-template-columns: max-content minmax(0, 1fr) max-content;
-        align-items: center;
-      }
-      .display-well { align-self: stretch; }
-      .display-surround { max-width: calc(max(150px, 100svh - 166px) * (var(--display-ratio))); }
-      .player-shell:fullscreen .player-stage { grid-template-rows: minmax(90px, 1fr) auto; }
-    }
+    .display-well { align-self: stretch; }
   }
 }

@@ -74,7 +74,7 @@ const assert = timings.instrumentAssertions(nodeAssert);
 setup("assets");
 // Fail before upload if web/ includes anything beyond the public runtime assets.
 const assets = ["app.webmanifest", "icon-192.png", "icon-512.png", "icon-maskable-512.png", "apple-touch-icon.png",
-  "service-worker.js", "bios-library.js", "disc-library.js", "console-saves.js", "worker-emulator.js", "playback-client.js", "playback-worker.js", "sound-client.js", "sound-worker.js", "audio.js", "audio-worklet.js", "video-render-client.js", "video-worker.js", "app.js", "crt-display.js", "index.html", "pkg/saturn_rust.js", "pkg/saturn_rust_bg.wasm", "pkg/saturn_rust_compatible_bg.wasm", "style.css", "star-collector.iso", "star-collector-LICENSE.txt", "prism-courier.iso", "prism-courier-LICENSE.txt", "hardware-lab.iso", "hardware-lab-audio.bin", "hardware-lab.cue", "hardware-lab-LICENSE.txt"];
+  "service-worker.js", "bios-library.js", "disc-library.js", "joystick.js", "player-settings.js", "console-saves.js", "worker-emulator.js", "playback-client.js", "playback-worker.js", "sound-client.js", "sound-worker.js", "audio.js", "audio-worklet.js", "video-render-client.js", "video-worker.js", "app.js", "crt-display.js", "index.html", "pkg/saturn_rust.js", "pkg/saturn_rust_bg.wasm", "pkg/saturn_rust_compatible_bg.wasm", "style.css", "star-collector.iso", "star-collector-LICENSE.txt", "prism-courier.iso", "prism-courier-LICENSE.txt", "hardware-lab.iso", "hardware-lab-audio.bin", "hardware-lab.cue", "hardware-lab-LICENSE.txt"];
 assert.deepEqual((await readdir("web", { recursive: true })).sort(), [...assets, "pkg"].sort());
 assert((await lstat("web/pkg")).isDirectory());
 for (const asset of assets) {
@@ -278,7 +278,17 @@ try {
       assert(Math.abs(layout.width / layout.height - 4 / 3) < 0.005);
       assert.deepEqual(layout.native, [320, 224]);
       assert.equal(layout.pixels, "pixelated");
-      const controls = isPlay ? ["view-debug", "play", "restart", "fullscreen"] : ["view-play", "step", "run", "reset", "frame", "count"];
+      const controls = isPlay ? ["view-debug", "play", "more", "fullscreen"] : ["view-play", "step", "run", "reset", "frame", "count"];
+      if (isPlay) {
+        if (width >= 1100) controls.push("restart");
+        else {
+          await page.locator("#more").click();
+          for (const id of ["restart", "volume", "display-filter", "direction", "toggle-pads"]) {
+            assert(await page.locator(`#player-options #${id}`).isVisible(), `Missing ${id} in More at ${width}`);
+          }
+          await page.keyboard.press("Escape");
+        }
+      }
       controls.push("disc-choose", "bios-choose");
       for (const id of controls) {
         const control = page.locator(`#${id}`);
@@ -3094,33 +3104,25 @@ try {
   await page.locator("#frame").click();
   assert.equal(Number((await machine()).frames), beforeFrame + 1);
   await showView("play");
-  // Exercise actual Fullscreen API when allowed by the headless browser.
-  let fullscreenResult = "unavailable";
-  await page.locator("#fullscreen").click();
-  await page.waitForFunction(() => document.fullscreenElement || document.getElementById("fullscreen-status").textContent);
-  if (await page.evaluate(() => !!document.fullscreenElement)) {
-    fullscreenResult = "entered/exited";
-    assert.equal(await page.evaluate(() => document.fullscreenElement.id), "player-shell");
-    await page.waitForFunction(() => document.activeElement === document.getElementById("screen"));
+  // Both presentation modes must support keyboard input and a visible exit.
+  const checkFullscreen = async native => {
+    await page.locator("#fullscreen").click();
+    await page.waitForFunction(() => document.activeElement.id === "screen");
+    assert.equal(await page.evaluate(() => document.fullscreenElement?.id === "player-shell"), native);
+    assert.equal(await page.locator("#player-shell.full-window").count(), native ? 0 : 1);
     const rect = await page.locator("#screen").boundingBox();
     assert(Math.abs(rect.width / rect.height - 4 / 3) < 0.005);
     await page.locator("#exit-fullscreen").click();
-    await page.waitForFunction(() => !document.fullscreenElement);
-    await page.waitForFunction(() => document.activeElement === document.getElementById("fullscreen") && document.getElementById("fullscreen").textContent === "Fullscreen");
-  } else assert.match(await value("fullscreen-status"), /unavailable|could not open/i);
-  // Deterministic denied/unavailable paths, even on browsers that permit it.
+    await page.waitForFunction(() => !document.fullscreenElement && document.activeElement.id === "fullscreen");
+  };
+  await checkFullscreen(await page.evaluate(() => document.fullscreenEnabled));
   await page.evaluate(() => {
-    window.originalFullscreen = document.getElementById("player-shell").requestFullscreen;
     document.getElementById("player-shell").requestFullscreen = () => Promise.reject(new Error("test denial"));
   });
-  if (await page.evaluate(() => document.fullscreenEnabled)) {
-    await page.locator("#fullscreen").click();
-    assert.match(await value("fullscreen-status"), /test denial/);
-  }
+  await checkFullscreen(false);
   await page.evaluate(() => { document.getElementById("player-shell").requestFullscreen = undefined; });
-  await page.locator("#fullscreen").click();
-  assert.match(await value("fullscreen-status"), /unavailable/);
-  await page.evaluate(() => { document.getElementById("player-shell").requestFullscreen = window.originalFullscreen; });
+  await checkFullscreen(false);
+  await page.evaluate(() => { delete document.getElementById("player-shell").requestFullscreen; });
   await responsive(true);
   await page.locator("#restart").click();
   await page.waitForFunction(() => window.emulatedFrames() > 0);

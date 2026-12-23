@@ -3,6 +3,8 @@ import { BIOS_SIZE, clearSelectedBios, identifyBios, listBios, readBios, remembe
 import { BATTERY_RECOVERY_SIZE } from "./console-saves.js";
 import { CrtDisplay } from "./crt-display.js";
 import { listDiscs, readDiscCopy, rememberDisc, removeDiscCopy, selectDiscCopy, selectedDisc } from "./disc-library.js";
+import { stickMask } from "./joystick.js";
+import { readPreferences, savePreferences, setupPersistence } from "./player-settings.js";
 import { WorkerEmulator } from "./worker-emulator.js";
 const $ = (id) => document.getElementById(id);
 
@@ -105,6 +107,15 @@ let bootGeneration = 0;
 let resetting = false;
 let queuedAudio = [];
 const screen = $("screen");
+const shell = $("player-shell");
+const options = $("player-options");
+const direction = $("direction");
+const filter = $("display-filter");
+const preferences = readPreferences();
+const requestPersistence = setupPersistence($("persist"), $("persist-status"));
+for (const [selector, value] of [[direction, preferences.direction], [filter, preferences.filter]]) {
+  if ([...selector.options].some(option => option.value === value)) selector.value = value;
+}
 const context = screen.getContext("2d");
 const crtDisplay = new CrtDisplay(screen, $("crt-screen"), $("display-filter"), $("display-filter-status"));
 let biosBytes = null;
@@ -158,7 +169,7 @@ export const audio = new AudioOutput((stats) => {
   if (enable.hidden === blocked) {
     const restoreFocus = !blocked && document.activeElement === enable;
     enable.hidden = !blocked;
-    if (restoreFocus) (playing ? screen : $("mute")).focus({ preventScroll: true });
+    if (restoreFocus) (playing ? screen : options.contains($("mute")) ? $("more") : $("mute")).focus({ preventScroll: true });
   }
   setText("audio-warning", blocked ? "Audio is blocked." : "");
   setText("audio-diagnostics", `${stats.rendered} audio frames · ${stats.underflow} underflow · ${stats.dropped} dropped`);
@@ -171,15 +182,35 @@ function enableAudio() {
   });
 }
 $("audio-enable").addEventListener("click", enableAudio);
+function rememberPlayer() {
+  savePreferences({
+    muted: audio.muted, volume: $("volume").valueAsNumber, filter: filter.value,
+    direction: direction.value, padsVisible,
+  });
+}
+filter.addEventListener("change", rememberPlayer);
+if (preferences.muted === true) {
+  audio.setMuted(true);
+  $("mute").setAttribute("aria-pressed", "true");
+}
 $("mute").addEventListener("click", () => {
   audio.setMuted(!audio.muted);
   $("mute").setAttribute("aria-pressed", String(audio.muted));
+  rememberPlayer();
 });
-$("volume").addEventListener("input", () => {
+function applyVolume() {
   const volume = $("volume").valueAsNumber;
   audio.setVolume(volume / 100);
   $("volume").setAttribute("aria-valuetext", `${volume}%`);
   setText("volume-value", `${volume}%`);
+}
+if (Number.isInteger(preferences.volume) && preferences.volume >= 0 && preferences.volume <= 100) {
+  $("volume").valueAsNumber = preferences.volume;
+  applyVolume();
+}
+$("volume").addEventListener("input", () => {
+  applyVolume();
+  rememberPlayer();
 });
 export async function pumpAudio() { audio.deliver(await emulator.audio_samples(8192)); }
 
@@ -201,6 +232,30 @@ const touchControls = $("touch-controls");
 const touchButtons = [...touchControls.querySelectorAll("[data-mask]")];
 const dpad = $("dpad");
 const dpadLeft = dpad.querySelector(".left");
+
+const stick = $("stick");
+const coarse = matchMedia("(any-pointer: coarse)");
+let padsVisible = typeof preferences.padsVisible === "boolean" ? preferences.padsVisible : undefined;
+function updatePads() {
+  releaseTouchInput();
+  touchControls.hidden = !(padsVisible ?? coarse.matches);
+  shell.classList.toggle("with-pads", !touchControls.hidden);
+  setText("toggle-pads", touchControls.hidden ? "Show touch pads" : "Hide touch pads");
+  dpad.dataset.style = direction.value;
+  dpad.setAttribute("aria-label", direction.selectedOptions[0].textContent);
+}
+updatePads();
+coarse.addEventListener("change", updatePads);
+direction.addEventListener("change", () => {
+  updatePads();
+  rememberPlayer();
+});
+$("toggle-pads").addEventListener("click", () => {
+  padsVisible = touchControls.hidden;
+  updatePads();
+  rememberPlayer();
+  options.close();
+});
 
 function acceptsTouchInput() {
   return playing && !document.hidden && acceptsInput();
@@ -227,33 +282,75 @@ function updateTouchMask() {
   sendPlayerOneInput();
 }
 
+function moveDirection(touch, event) {
+  if (!touch.origin) return dpadMask(event);
+  const dx = event.clientX - touch.origin.x;
+  const dy = event.clientY - touch.origin.y;
+  const scale = Math.min(1, 36 / Math.hypot(dx, dy));
+  stick.style.transform = `translate(${dx * scale}px, ${dy * scale}px)`;
+  return stickMask(dx, dy, touch.mask);
+}
+
+function resetStick() {
+  stick.removeAttribute("style");
+}
+
+// If a menu opens over a held finger, Chromium can synthesize a click on
+// the newly exposed action at lift-off, even after pointerdown was cancelled.
+touchControls.addEventListener("touchstart", event => {
+  if (event.target.closest("#dpad, [data-mask]")) event.preventDefault();
+}, { passive: false });
 touchControls.addEventListener("pointerdown", event => {
   if (event.button !== 0 || !acceptsTouchInput()) return;
   const target = event.target.closest("#dpad") || event.target.closest("[data-mask]");
   if (!target) return;
   event.preventDefault(); // Preserve display focus and suppress synthetic mouse activation.
   if (document.activeElement !== screen) screen.focus({ preventScroll: true });
+  const touch = { target, mask: 0 };
+  if (target === dpad && direction.value !== "dpad") {
+    // One thumb owns the stick. Other pointers can still hold any Saturn buttons.
+    if ([...touches.values()].some(held => held.origin)) return;
+    const box = dpad.getBoundingClientRect();
+    const floating = direction.value === "floating";
+    const x = floating ? event.clientX - box.left : box.width / 2;
+    const y = floating ? event.clientY - box.top : box.height / 2;
+    touch.origin = { x: box.left + x, y: box.top + y };
+    // Keep the indicator visible at the edge without shifting the actual origin.
+    stick.style.left = `clamp(20px, ${x}px, 100% - 20px)`;
+    stick.style.top = `clamp(20px, ${y}px, 100% - 20px)`;
+  }
   target.setPointerCapture(event.pointerId);
-  touches.set(event.pointerId, { target, mask: target === dpad ? dpadMask(event) : Number(target.dataset.mask) });
+  touch.mask = target === dpad ? moveDirection(touch, event) : Number(target.dataset.mask);
+  touches.set(event.pointerId, touch);
   updateTouchMask();
 });
 touchControls.addEventListener("pointermove", event => {
   const touch = touches.get(event.pointerId);
   if (touch?.target !== dpad) return;
-  touch.mask = dpadMask(event);
+  touch.mask = moveDirection(touch, event);
   updateTouchMask();
 });
 for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
   touchControls.addEventListener(type, event => {
+    if (touches.get(event.pointerId)?.origin) resetStick();
     if (touches.delete(event.pointerId)) updateTouchMask();
   });
 }
-touchControls.addEventListener("contextmenu", event => event.preventDefault());
+for (const type of ["contextmenu", "dragstart", "selectstart"]) {
+  shell.addEventListener(type, event => {
+    // selectstart may target a text node.
+    const target = event.target instanceof Element ? event.target : event.target.parentElement;
+    if (!target.closest("input, select, textarea, [contenteditable], dialog, .player-feedback, .display-status")) {
+      event.preventDefault();
+    }
+  });
+}
 
 function releaseTouchInput() {
   if (!touches.size) return;
   const held = [...touches];
   touches.clear();
+  resetStick();
   for (const [id, { target }] of held) if (target.hasPointerCapture(id)) target.releasePointerCapture(id);
   updateTouchMask();
 }
@@ -334,7 +431,9 @@ async function startPlaying() {
   queuedAudio = [];
   audio.setPaused(true);
   screen.focus({ preventScroll: true });
-  screen.scrollIntoView({ block: "nearest", inline: "nearest" });
+  if (!document.fullscreenElement && !shell.classList.contains("full-window")) {
+    shell.querySelector(".player-stage").scrollIntoView({ block: "nearest", inline: "nearest" });
+  }
   await emulator.play();
 }
 
@@ -484,38 +583,68 @@ $("settings").addEventListener("toggle", () => {
   if ($("settings").open) void act(pause, { clearError: false });
 });
 $("open-save-management").addEventListener("click", () => void act(async () => {
-  if (document.fullscreenElement === $("player-shell")) await document.exitFullscreen();
+  await exitPlayer();
   $("settings").open = true;
   $("backup-controls").focus();
 }, { clearError: false }));
 
-let fullscreenReturnFocus;
+// Keep a single set of native controls, inline where the toolbar has room.
+const compact = matchMedia("(max-width: 1099px), (any-pointer: coarse)");
+function arrangeToolbar() {
+  if (compact.matches) options.append($("secondary"));
+  else $("more").before($("secondary"));
+}
+compact.addEventListener("change", arrangeToolbar);
+arrangeToolbar();
+$("more").addEventListener("click", () => {
+  releaseButtons();
+  options.showModal();
+});
+options.addEventListener("close", () => {
+  if (playing) screen.focus({ preventScroll: true });
+});
+
+function fullscreenChanged() {
+  releaseButtons();
+  const expanded = document.fullscreenElement === shell || shell.classList.contains("full-window");
+  (expanded ? screen : $("fullscreen")).focus({ preventScroll: true });
+}
+
+function fullWindow(enabled) {
+  shell.classList.toggle("full-window", enabled);
+  for (const node of document.querySelectorAll(".site-header, .workspace > :not(.player-column)")) {
+    node.inert = enabled;
+  }
+  fullscreenChanged();
+}
+
+async function exitPlayer() {
+  if (shell.classList.contains("full-window")) fullWindow(false);
+  else if (document.fullscreenElement === shell) await document.exitFullscreen();
+}
+
 $("fullscreen").addEventListener("click", async () => {
   setText("fullscreen-status", "");
-  if (!$("player-shell").requestFullscreen || !document.fullscreenEnabled) {
-    setText("fullscreen-status", "Fullscreen is unavailable in this browser.");
-    return;
+  if (document.fullscreenEnabled && shell.requestFullscreen) {
+    try {
+      await shell.requestFullscreen();
+      return;
+    } catch {
+      // A browser or embedding policy can refuse an otherwise available API.
+    }
   }
-  try {
-    fullscreenReturnFocus = document.activeElement;
-    await $("player-shell").requestFullscreen();
-  } catch (error) {
-    setText("fullscreen-status", `Could not open fullscreen: ${error}`);
-  }
+  fullWindow(true);
 });
 $("exit-fullscreen").addEventListener("click", () => {
-  void document.exitFullscreen().catch(error => {
+  void exitPlayer().catch(error => {
     setText("fullscreen-status", `Could not exit fullscreen: ${error}`);
   });
 });
-document.addEventListener("fullscreenchange", () => {
-  releaseButtons();
-  if (document.fullscreenElement === $("player-shell")) screen.focus({ preventScroll: true });
-  else fullscreenReturnFocus?.focus({ preventScroll: true });
+document.addEventListener("fullscreenchange", fullscreenChanged);
+document.addEventListener("keydown", event => {
+  if (event.key === "Escape" && shell.classList.contains("full-window") && !options.open) fullWindow(false);
 });
-for (const query of ["(orientation: portrait)", "(any-pointer: coarse)"]) {
-  matchMedia(query).addEventListener("change", releaseTouchInput);
-}
+matchMedia("(orientation: portrait)").addEventListener("change", releaseTouchInput);
 window.screen.orientation?.addEventListener("change", releaseTouchInput);
 
 async function act(operation, { current = () => true, clearError = true } = {}) {
@@ -656,6 +785,7 @@ async function selectBios({ file, id, name = "", restore = false }) {
     await rejectBios(`Select a raw 512 KiB BIOS (524288 bytes); received ${file.size} bytes.`, null);
     return;
   }
+  if (file) requestPersistence();
   let entry;
   try {
     entry = file ? { name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) } : await readBios(id);
@@ -914,6 +1044,7 @@ async function selectDisc({ files, entry }) {
       reject(entry ? rejectDiscCopy(entry, invalidFiles) : invalidFiles);
       return false;
     }
+    if (!entry) requestPersistence();
     const media = { name, entry, live };
     if (cue) {
       media.format = "cue";
@@ -1141,6 +1272,7 @@ try {
   $("retry-saves").addEventListener("click", () => void act(async () => {
     await pause();
     const generation = bootGeneration;
+    requestPersistence();
     const { resetRequired, transportError } = await emulator.retrySaves();
     if (generation !== bootGeneration) return;
     if (resetRequired) saveReplaced(generation);
@@ -1175,6 +1307,7 @@ try {
         const bytes = new Uint8Array(await file.arrayBuffer());
         if (generation !== backupGeneration) return;
         backupReadStatus = null;
+        if (!sessionOnly) requestPersistence();
         importingBackup = true;
         const importBoot = bootGeneration;
         output.textContent = `Importing ${description}…`;
@@ -1296,6 +1429,7 @@ try {
   });
   $("restart").addEventListener("click", async () => {
     if ($("restart").disabled) return;
+    if (options.open) options.close();
     if (deferredDisc) {
       await act(() => selectDisc({ entry: deferredDisc }));
       return;
