@@ -136,8 +136,9 @@ impl Machine {
         hash.finalize().into()
     }
 
-    /// The host must retain an ordered renderer snapshot at this same boundary
-    /// when using the external renderer.
+    /// With an external renderer, deliver all video chunks flushed by this call
+    /// before saving the renderer at the same boundary. Restoring the board
+    /// starts with an empty delivery queue.
     pub fn save_state(&self) -> Result<Vec<u8>, &'static str> {
         if !self.fast.between_fields() {
             return Err("Complete the current Sound field before saving");

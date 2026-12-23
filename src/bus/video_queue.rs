@@ -307,8 +307,29 @@ pub(super) struct Domain {
     line_rendering: bool,
     quiet: Option<(u32, Vec<FrontPatch>)>,
     #[cfg(not(target_arch = "wasm32"))]
+    #[serde(with = "outgoing_state")]
     outgoing: VecDeque<Vec<u8>>,
 }
+
+// The paired renderer snapshot already includes the flushed commands. Keep
+// SRMACH03's native queue slot empty and discard chunks from older saves.
+#[cfg(not(target_arch = "wasm32"))]
+mod outgoing_state {
+    use super::VecDeque;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    type Chunks = VecDeque<Vec<u8>>;
+
+    pub fn serialize<S: Serializer>(_: &Chunks, serializer: S) -> Result<S::Ok, S::Error> {
+        Chunks::new().serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Chunks, D::Error> {
+        Chunks::deserialize(deserializer)?;
+        Ok(Chunks::new())
+    }
+}
+
 impl Domain {
     pub(super) fn new(video: &Vdp2, raster: &Raster, sprites: &Vdp1) -> Option<Self> {
         let mut renderer = Renderer {
