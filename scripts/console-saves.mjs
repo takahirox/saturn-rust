@@ -357,6 +357,14 @@ async function localClock(browser, url) {
     };
     const battery = () => page.evaluate(async () => [...await (await import("./app.js")).emulator.export_smpc_battery()]);
     const reload = async () => { await page.reload(); await ready(page); };
+    const setHidden = async hidden => {
+      await page.evaluate(hidden => {
+        Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
+        document.dispatchEvent(new Event("visibilitychange"));
+        if (!hidden) delete document.hidden;
+      }, hidden);
+      await standby(page);
+    };
     const click = async id => { await page.locator("#" + id).click(); await standby(page); };
     const open = async () => { await settings(page).click(); await standby(page); };
     const select = async rom => {
@@ -386,20 +394,21 @@ async function localClock(browser, url) {
     await reload();
     assert(await startup.isChecked());
     assert.deepEqual(await battery(), captured, await text(page, "state-status"));
+    // Backgrounding the still-paused guest republishes the recovered checkpoint
+    // while the stored clock is still one field ahead.
+    await setHidden(true);
+    assert.equal(await text(page, "state-status"), "Session saved locally.");
+    await reload();
+    assert.equal(await text(page, "state-status"), "Session restored.");
+    assert.deepEqual(await battery(), captured);
     // Neither entering fullscreen nor a visibility pause/resume may use
     // the new host year. The reset-vector guest never executes SETTIME.
     await click("play");
     await click("fullscreen");
     await page.waitForFunction(() => document.fullscreenElement);
     await click("exit-fullscreen");
-    for (const hidden of [true, false]) {
-      await page.evaluate(hidden => {
-        Object.defineProperty(document, "hidden", { configurable: true, value: hidden });
-        document.dispatchEvent(new Event("visibilitychange"));
-        if (!hidden) delete document.hidden;
-      }, hidden);
-      await standby(page);
-    }
+    await setHidden(true);
+    await setHidden(false);
     await page.waitForFunction(() => document.querySelector("#play").textContent === "Pause");
     await click("play");
     const paused = await battery();
