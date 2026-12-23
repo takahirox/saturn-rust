@@ -389,18 +389,19 @@ async function localClock(browser, url) {
     // #377: commit another field of ordinary RTC progression, then lose
     // the newer gameplay checkpoint. The previous complete one remains safe.
     await page.evaluate(async () => (await import("./app.js")).emulator.advanceField());
-    assert.notDeepEqual(await battery(), captured);
+    const advanced = await battery();
+    assert.notDeepEqual(advanced, captured);
     now = Date.UTC(2030, 11, 31, 14, 59, 59);
     await reload();
     assert(await startup.isChecked());
-    assert.deepEqual(await battery(), captured, await text(page, "state-status"));
-    // Backgrounding the still-paused guest republishes the recovered checkpoint
-    // while the stored clock is still one field ahead.
+    assert.equal(await text(page, "state-status"), "Session restored.");
+    assert.deepEqual(await battery(), advanced, "Resume kept the later RTC without adding offline time");
+    // A second paused checkpoint must retain that progress on another reopen.
     await setHidden(true);
     assert.equal(await text(page, "state-status"), "Session saved locally.");
     await reload();
     assert.equal(await text(page, "state-status"), "Session restored.");
-    assert.deepEqual(await battery(), captured);
+    assert.deepEqual(await battery(), advanced);
     // Neither entering fullscreen nor a visibility pause/resume may use
     // the new host year. The reset-vector guest never executes SETTIME.
     await click("play");
@@ -1315,7 +1316,7 @@ async function storageFailures(browser, url) {
     await page.route(testPage, route => route.fulfill({ contentType: "text/html", body: "<title>Console storage test</title>" }));
     await page.goto(testPage);
     const result = await page.evaluate(async () => {
-      const { ConsoleSaves } = await import("./console-saves.js");
+      const { ConsoleSaves, StateStore } = await import("./console-saves.js");
       const { Emulator, default: init } = await import("./pkg/saturn_rust.js");
       await init();
       const require = (value, description) => { if (!value) throw new Error(description); };
@@ -1484,6 +1485,23 @@ async function storageFailures(browser, url) {
       await durableClock.restore();
       require(durableClock.machine.export_smpc_battery().every((byte, i) => byte === expectedRecovery[i]),
         "session-only clock recovery preserved the stored snapshot");
+
+      // A second tab can publish a checkpoint without changing the battery token.
+      // Sync must check both, including when no follow-up checkpoint is written.
+      const staleStates = new StateStore(recovery), states = new StateStore(durableClock);
+      await staleStates.session();
+      await states.writeCheckpoint({ blob: new Blob(["checkpoint"]) }, states.capture());
+      await failed(staleStates.syncClock(), /Local saves changed/);
+      require(recovery.machine.export_smpc_battery().every((byte, i) => byte === expectedRecovery[i]),
+        "generation conflict left the live RTC unchanged");
+      require((await states.session()).blob, "generation conflict preserved the newer checkpoint");
+      await states.syncClock();
+      const synced = make(new Emulator());
+      await synced.restore();
+      const retired = await new StateStore(synced).session();
+      require(!retired.blob && retired.token === synced.head.token && !synced.head.resume &&
+        synced.machine.export_smpc_battery().every((byte, i) => byte === durableClock.battery[i]),
+        "sync persisted the new clock and retired the old checkpoint together");
 
       const withoutStorage = () => new ConsoleSaves(new Emulator(), () => {}, { now: () => now, database: () => null });
       now = 20000;

@@ -11,14 +11,34 @@
   Thursday, February 29 at midnight. The test also checked a BIOS with a
   disc, year rollover on Reset, a guest-set clock on upgrade, and a
   half-second phase of 13,437,050 reference clocks after **Sync now**.
-- After an extra field committed only RTC progress, reopening restored the
-  previous complete checkpoint's exact battery bytes. **Sync now** replaced
-  the paused checkpoint and preserved running intent when invoked during
-  playback. A timing mismatch left the clock alone until Play. Manual Load
-  and offline resume both restored the captured HLE clock. Stale and
-  storage-denied synchronization attempts left the current clock intact.
+- Before integration with #377, an interrupted checkpoint restored the
+  older battery bytes. The integrated player follows the
+  [automatic resume protocol](save-states.md#storage-and-recovery).
+  It resumes gameplay at the last complete checkpoint and keeps the latest
+  committed RTC. Manual Load restores the clock captured in the state.
+- **Sync now** replaced the paused checkpoint and preserved running intent
+  during playback. A timing mismatch left the clock alone until Play. Stale
+  and storage-denied synchronization attempts left the current clock intact.
 
 ## Checks
+
+### Integration with #377 on main at `ddb33f2`
+
+Local fixture verification, formatting, the locked native build, all
+1,723 all-features tests, the optimized Wasm build, native and Wasm Clippy
+with warnings denied and all 37 Node tests passed. Both Chromium shards
+passed in `npm run test:browser`. The aggregate verified all 79 groups
+against the same web build.
+
+The controlled clock test committed one more field after a paused
+checkpoint. Two reopens retained that field's RTC despite changing the
+host year. The PWA checks exercised polling during hashing, offline
+resume and rejection of newer shared memory writes. A separate storage
+check rejected sync after another writer changed only the checkpoint
+generation, then confirmed that a successful sync retired the checkpoint
+even without a follow-up save.
+
+### Earlier checks before integration
 
 Fixture verification, Rust formatting and build, 1,723 all-features tests,
 native and Wasm Clippy with warnings denied, the optimized web build and
