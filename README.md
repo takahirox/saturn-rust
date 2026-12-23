@@ -104,8 +104,9 @@ load, download the previous devices from **Save state → Recovery** and use
 that recovery copy.
 
 The player keeps one separate automatic checkpoint. With the same local
-media, configuration and unchanged console saves, reopening restores Play
-or Pause, even offline. Use **Enable audio** if playback resumed silently.
+media, configuration and unchanged shared saves and settings, reopening
+restores Play or Pause, even offline. Normal clock progression is retained.
+Use **Enable audio** if playback resumed silently.
 Reset discards the previous timeline. An abrupt exit can lose progress since
 the last successful checkpoint. See [save states](docs/save-states.md) for
 compatibility, storage limits and troubleshooting.
