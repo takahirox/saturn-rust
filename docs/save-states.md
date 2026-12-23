@@ -31,7 +31,9 @@ emulated PCM still in the device. Host input levels, AudioWorklet buffers,
 browser pacing, generated code, lookup templates and retained rendering
 optimizations are excluded. Controller protocol work already sampled by
 the guest remains part of the device. The CPU compiler starts with an
-empty map. Fresh video row caches rebuild on scanout.
+empty map and fresh profiling data. If compilation failed before capture,
+resident workloads stay on lean timing after restore. Fresh video row
+caches rebuild on scanout.
 
 Loading prepares a separate board against the already mounted immutable
 media and stages a separate renderer. The player validates both records,
@@ -48,7 +50,7 @@ Automatic playback waits for user activation to enable audio.
 The portable browser envelope is at most 32 MiB plus 44 bytes. It contains
 eight ASCII bytes `SRPLAY01`, a big-endian u32 board length, the board,
 the renderer, then a SHA-256 digest of all preceding bytes. Each inner
-record has a 16 MiB limit, an eight-byte tag (`SRMACH03` or `SRVIDE01`),
+record has a 16 MiB limit, an eight-byte tag (`SRMACH04` or `SRVIDE01`),
 32 identity bytes (zero for the renderer), fixed-width little-endian
 bincode 1 data and a little-endian CRC-32/ISO-HDLC of the preceding record
 bytes. Reject trailing bytes, incompatible tags and failed integrity or
@@ -57,9 +59,11 @@ a sender. Only import trusted files.
 
 Compatibility follows the serialized Rust field order, enum variants and
 execution semantics. Bump the tags for incompatible changes. There is no
-migration from unknown versions. Board revision 03 records when Sound last
-restarted so its local time can be checked against the board clock even
-after SYSRES or a PLL change. Earlier revisions are rejected.
+migration from unknown versions. Board revision 04 preserves the Wasm
+compiler fallback decision that determines lean playback timing. Earlier
+revisions lack this decision and are rejected. The board also records when
+Sound last restarted so its local time can be checked against the board
+clock even after SYSRES or a PLL change.
 The board retains each controller protocol and any sampled handshake
 packet. Live buttons, axes and triggers return to neutral.
 
@@ -112,7 +116,9 @@ Run `cargo test --locked --all-features --test save_states --test cdda --test ch
 These original guests exercise the two processors, ordered video and Sound,
 mid-transfer DMA and 68000 output, mixed data and audio, mid-sector
 de-emphasis, open cover and ejection, and media and format rejection.
-After the [web build](setup.md), run `npm run test:browser -- --group=pwa`
+After the [web build](setup.md), run `node --test scripts/sh2-regions.test.mjs`
+to compare uninterrupted and restored ROM and writable loops on the
+compatible Wasm build without tail calls. Run `npm run test:browser -- --group=pwa`
 for the state picker, interrupted transactions, cross-tab conflicts,
 configuration and media mismatches, and offline Play and Pause.
 The full browser suite also checks raw save management, local libraries,

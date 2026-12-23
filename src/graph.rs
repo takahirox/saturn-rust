@@ -6,11 +6,17 @@
 use super::*;
 use crate::bus::{CpuBus, Memory};
 const SIZE: usize = 32768;
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Graph {
+    // Rebuild dispatch links and profiling data in the new Wasm instance.
+    #[serde(skip)]
     map: Vec<[u32; 2]>,
+    #[serde(skip)]
     history: Vec<u16>,
+    #[serde(skip)]
     pub stats: [u32; 12],
+    // A failed compiler keeps resident workloads on lean timing. Preserve
+    // that decision even when the next field starts with an empty map.
     unavailable: bool,
     pub(super) interpret_only: bool,
 }
