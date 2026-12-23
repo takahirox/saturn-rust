@@ -23,6 +23,23 @@ impl Emulator {
             machine: Machine::new(),
         }
     }
+    pub fn save_state(&self) -> Result<Vec<u8>, JsValue> {
+        self.machine.save_state().map_err(JsValue::from_str)
+    }
+    pub fn state_identity(&self) -> Vec<u8> {
+        self.machine.state_identity().to_vec()
+    }
+    pub fn prepare_state(&self, bytes: &[u8]) -> Result<Emulator, JsValue> {
+        Ok(Self {
+            machine: self
+                .machine
+                .prepare_state(bytes)
+                .map_err(JsValue::from_str)?,
+        })
+    }
+    pub fn state_cover_open(&self) -> bool {
+        self.machine.bus.cd.cover_open()
+    }
     pub fn set_pal(&mut self, pal: bool) {
         self.machine.set_pal(pal);
     }
@@ -462,6 +479,12 @@ impl Emulator {
     pub fn enable_video_transport(&mut self, enabled: bool) -> bool {
         self.machine.enable_video_transport(enabled)
     }
+    pub fn video_boundary(&self) -> Vec<u8> {
+        let board = &self.machine.bus;
+        board
+            .vdp2
+            .video_boundary(&board.raster, self.machine.fast_mode())
+    }
     pub fn video_transport_enabled(&self) -> bool {
         self.machine.video_transport_enabled()
     }
@@ -487,6 +510,18 @@ impl VideoRenderer {
         Self {
             inner: crate::bus::video_queue::Renderer::default(),
         }
+    }
+    pub fn save_state(&self) -> Result<Vec<u8>, JsValue> {
+        self.inner.save_state().map_err(JsValue::from_str)
+    }
+    pub fn prepare_state(bytes: &[u8]) -> Result<VideoRenderer, JsValue> {
+        Ok(Self {
+            inner: crate::bus::video_queue::Renderer::prepare_state(bytes)
+                .map_err(JsValue::from_str)?,
+        })
+    }
+    pub fn video_boundary(&self) -> Vec<u8> {
+        self.inner.video_boundary()
     }
     pub fn replay(&mut self, bytes: &[u8]) -> Result<(), JsValue> {
         self.inner

@@ -50,6 +50,16 @@ export class PlaybackClient {
         if (data.type === "save-status") { onSaveStatus(data.status); return; }
         if (data.type === "fatal") throw new Error(data.message);
         if (data.type === "playback-error") { if (data.epoch === this.epoch) this.onError(new Error(data.message)); return; }
+        if (data.type === "audio-backlog") {
+          // The Worker waits for admission before sending the next chunk
+          // or starting a new field. No presentation credit is involved.
+          const result = data.epoch === this.epoch ? this.onAudio(data) : null;
+          Promise.resolve(result).then(() => {
+            data.port.postMessage(true);
+            data.port.close();
+          }).catch(error => this.fail(error));
+          return;
+        }
         if (data.type === "audio") {
           if (data.sequence !== this.nextAudio++ || !(data.pcm instanceof Int16Array)) throw new Error("PCM order changed");
           audio.push(data);

@@ -416,3 +416,10 @@ body:has(.full-window, dialog[open]) { overflow: hidden; }
     .compact .touch-start { margin-top: 2px; }
   }
 }
+
+#state-list, #state-other-list { max-height: 42dvh; overflow: auto; margin-bottom: 12px; }
+#state-list label { display: flex; align-items: center; gap: 10px; padding: 8px; cursor: pointer; }
+#state-list label:has(:checked) { background: #e4ecff; border-radius: 6px; }
+#state-picker canvas { width: 96px; height: 72px; background: black; }
+#state-other-list > div { display: flex; align-items: center; gap: 10px; padding: 8px; }
+#state-import { max-width: 100%; }

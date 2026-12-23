@@ -21,7 +21,7 @@ export class SoundClient {
   }
   spawn() {
     this.disabled = false; this.failure = null; this.active = false;
-    this.remoteFailure = null; this.remoteWaiter = null;
+    this.remoteFailure = null; this.remoteWaiter = null; this.pcmReplies = 0;
     if (!this.machine.export_sound_delta) { this.disabled = true; this.ready = Promise.resolve(); return; }
     let worker;
     try { worker = this.worker = new Worker(new URL("./sound-worker.js", import.meta.url), { type: "module" }); }
@@ -31,8 +31,14 @@ export class SoundClient {
     worker.onmessage = ({ data }) => {
       if (this.worker !== worker) return;
       if (data.type === "ready") { this.readyResolve(); return; }
+      if (data.type === "settled" && this.settleResolve && data.job === this.serial) {
+        this.settleResolve();
+        this.settleResolve = this.settleReject = null;
+        return;
+      }
       if (data.type?.startsWith("remote-")) { this.remoteMessage(data); return; }
       if (data.type === "reset" && this.resetResolve && data.job === this.serial && !this.active) {
+        this.pcmReplies = 0;
         const resolve = this.resetResolve;
         this.resetResolve = null; this.resetReject = null; resolve(); return;
       }
@@ -58,8 +64,15 @@ export class SoundClient {
   remoteMessage(data) {
     const m = this.machine;
     if (data.type === "remote-pcm") {
+      this.pcmReplies++;
       if (!this.remoteFailure) m.push_remote_sound_pcm(data.interval, data.pcm);
     } else if (data.type === "remote-state" && this.remoteWaiter?.job === data.job) {
+      // The returned state excludes PCM already sent on this FIFO. Keep the
+      // replay log intact if any of those replies failed to reach Main.
+      if (data.pcmReplies !== this.pcmReplies) {
+        this.failRemote(new TransportError("Incomplete remote Sound output"));
+        return;
+      }
       const waiter = this.remoteWaiter;
       this.remoteWaiter = null; waiter.resolve(data);
     } else this.failRemote(new TransportError(data.message ?? "Unexpected remote Sound reply"));
@@ -85,13 +98,39 @@ export class SoundClient {
       this.worker.postMessage({ type: "remote-finish", job, at });
     });
   }
-  /// Take Sound back locally (pause, debugger operations, failure).
+  async takeRemoteSound(at) {
+    const { pcm, packet } = await this.remoteFinish(at);
+    try { this.machine.restore_remote_sound(pcm, packet); }
+    catch (error) { throw new TransportError(String(error?.message ?? error)); }
+  }
+  // A completed field already posted its final frontier. Take the owner's
+  // delta just as for a CPU read, even after many fields without a read.
+  async settleAtBoundary() {
+    if (!this.remoteOn) return;
+    const at = this.machine.remote_sound_time();
+    if (at != null && this.remoteAvailable()) {
+      try { await this.takeRemoteSound(at); return; }
+      catch (error) { this.failRemote(error); }
+    }
+    this.settle();
+  }
+  // Synchronous fallback when the owner is unavailable.
   settle() {
     const m = this.machine;
     if (!this.remoteOn) return;
     m.settle_remote_sound();
     if (this.remoteFailure) { m.set_remote_sound(false); this.remoteOn = false; m.take_remote_sound_messages(); }
     else this.postRemoteRecords();
+  }
+  // Also fence stale PCM replies after local fallback before encoding.
+  async waitForSettlement() {
+    if (this.active || this.remoteWaiter || this.settleResolve) throw new TransportError("Sound is still busy");
+    if (this.disabled || !this.worker) return;
+    await new Promise((resolve, reject) => {
+      this.settleResolve = resolve;
+      this.settleReject = reject;
+      this.worker.postMessage({ type: "settle", job: this.serial });
+    });
   }
   async advanceRelaxedField(onYield) {
     const m = this.machine;
@@ -102,11 +141,7 @@ export class SoundClient {
         this.postRemoteRecords();
         if (progress === 0) return;
         onYield?.();
-        if (progress === 2) {
-          const { pcm, packet } = await this.remoteFinish(m.remote_sound_time());
-          try { m.restore_remote_sound(pcm, packet); }
-          catch (error) { throw new TransportError(String(error?.message ?? error)); }
-        }
+        if (progress === 2) await this.takeRemoteSound(m.remote_sound_time());
       }
     } catch (error) {
       if (!(error instanceof TransportError)) throw error;
@@ -122,6 +157,8 @@ export class SoundClient {
     this.disabled = true; this.failure = error;
     this.worker?.terminate(); this.worker = null;
     this.readyReject?.(error); this.finishReject?.(error); this.resetReject?.(error);
+    this.settleReject?.(error);
+    this.settleResolve = this.settleReject = null;
     this.resetResolve = null; this.resetReject = null;
     this.finishResolve = null; this.finishReject = null;
     for (const waiter of this.waiters.splice(0)) waiter.reject(error);

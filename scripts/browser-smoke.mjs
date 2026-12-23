@@ -289,12 +289,13 @@ with BrowserServer(("127.0.0.1", 0), SimpleHTTPRequestHandler) as server:
       assert.equal(layout.pixels, "pixelated");
       const controls = isPlay ? ["view-debug", "play", "more", "mute", "volume", "fullscreen"] : ["view-play", "step", "run", "reset", "frame", "count"];
       if (isPlay) {
-        if (width >= 1100) controls.push("restart");
+        if (width >= 1100) controls.push("restart", "states");
         else {
           await page.locator("#more").click();
           for (const id of ["restart", "display-filter", "direction", "toggle-pads"]) {
             assert(await page.locator(`#player-options #${id}`).isVisible(), `Missing ${id} in More at ${width}`);
           }
+          assert(await page.locator("#player-options #states").isVisible(), `Missing Save state in More at ${width}`);
           await page.keyboard.press("Escape");
         }
       }

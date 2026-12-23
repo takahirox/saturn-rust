@@ -1044,7 +1044,7 @@ async function playerLayouts(browser, desktop, url) {
     assert.deepEqual(await mobile.evaluate(async () => ({
       local: Object.keys(localStorage), session: sessionStorage.length, databases: await indexedDB.databases(),
       caches: await caches.keys(), cookies: document.cookie,
-    })), { local: ["saturn-rust-player"], session: 0, databases: [{ name: "saturn-rust-bios", version: 1 }, { name: "saturn-rust-console", version: 1 }, { name: "saturn-rust-discs", version: 1 }], caches: [], cookies: "" });
+    })), { local: ["saturn-rust-player"], session: 0, databases: [{ name: "saturn-rust-bios", version: 1 }, { name: "saturn-rust-console", version: 2 }, { name: "saturn-rust-discs", version: 1 }], caches: [], cookies: "" });
 
     await mobile.setViewportSize({ width: 844, height: 390 });
     await enterFullscreen(mobile);
@@ -1080,6 +1080,11 @@ async function playerLayouts(browser, desktop, url) {
     await reset.tap();
     await waitForGuest(mobile, () => document.getElementById("empty-state").hidden);
     assert.equal(await alert.textContent(), "");
+    await mobile.locator("#more").tap();
+    await mobile.locator("#player-options #states").tap();
+    assert(await mobile.getByRole("dialog", { name: "Save state" }).isVisible());
+    assert(await mobile.locator("#player-options").isHidden());
+    await mobile.locator("#state-close").tap();
     await mobile.getByRole("button", { name: "Exit fullscreen" }).tap();
   } finally { await touch.close(); }
 }

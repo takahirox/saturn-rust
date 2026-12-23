@@ -52,7 +52,7 @@ pub enum FieldProgress {
 /// faster compiled over the cache model than interpreted lean, and code that
 /// keeps missing the reverse, so the two take turns by workload. Every input
 /// is a guest-visible count: the choice replays identically.
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct Residency {
     previous: Option<(u64, u64)>,
     resident: u16,
@@ -122,7 +122,7 @@ impl Residency {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Fast {
     pub(crate) enabled: bool,
     /// See `Machine::set_lean_cpu`.
@@ -149,11 +149,13 @@ pub(crate) struct Fast {
     idle: [Option<LoopHead>; 2],
     /// One verified iteration of each CPU's idle loop (see `IdleSkip`).
     /// Boxed: the relaxed scheduler's hot state stays compact.
+    #[serde(skip)]
     idle_skip: [Option<Box<IdleSkip>>; 2],
     /// The closing instruction of the last idle direct-tier run touched a
     /// device or on-chip register.
     idle_device: bool,
     /// Each CPU's counted polling loop (see `poll`).
+    #[serde(skip)]
     poll: [poll::Poll; 2],
     /// A loop head whose iteration was found unrepeatable twice in a row,
     /// and the count so far: probing it again would only cost a CPU copy
@@ -188,7 +190,7 @@ pub(crate) struct Fast {
 /// Architectural state at a short loop head. Devices do not change within
 /// a slice, so an iteration that writes nothing and returns to an identical
 /// state repeats until the next device update.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct LoopHead {
     pc: u32,
     r: [u32; 16],
@@ -246,6 +248,10 @@ struct IdleSkip {
 }
 
 impl Fast {
+    pub(crate) fn between_fields(&self) -> bool {
+        self.resume.is_none() && self.held_irq_check == [None, None]
+    }
+
     pub(crate) fn reset(&mut self) {
         #[cfg(all(target_arch = "wasm32", feature = "sound-worker"))]
         {

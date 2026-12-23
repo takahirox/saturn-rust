@@ -19,6 +19,59 @@ fn sound() -> Sound {
     s
 }
 #[test]
+fn restore_rejects_orphaned_and_mismatched_sound_grants() {
+    let setup = |bus: &mut crate::bus::Bus| {
+        let sound = &mut bus.sound;
+        sound.set_enabled(true).unwrap();
+        for _ in 0..100 {
+            sound.advance(1).unwrap();
+            if let Some(grant) = &sound.memory.admitted {
+                assert_eq!(grant.owner, Owner::Cpu);
+                return;
+            }
+        }
+        panic!("missing reset vector grant");
+    };
+    crate::state::assert_rejected_progress(setup, |bus| {
+        bus.sound.memory.cpu.request = None;
+    });
+    crate::state::assert_rejected_progress(setup, |bus| {
+        bus.sound.memory.admitted.as_mut().unwrap().owner = Owner::Dma;
+    });
+    crate::state::assert_rejected_progress(setup, |bus| {
+        bus.sound.memory.admitted.as_mut().unwrap().request.width = 4;
+    });
+}
+
+#[test]
+fn restore_checks_each_beat_of_a_main_longword() {
+    let mut s = sound();
+    let config = s.scsp.ram_config();
+    let memory = &mut s.memory;
+    memory.submit(Owner::Main, request(0x1000, 4, Some(0x12345678)));
+    memory.grant(config, 1);
+    assert!(memory.state_valid(None));
+    memory.complete(&mut s.ram, 2);
+    memory.grant(config, 2);
+    assert!(memory.state_valid(None));
+    let reject = |change: fn(&mut Controller)| {
+        let mut bad = memory.checkpoint_state();
+        change(&mut bad);
+        assert!(!bad.state_valid(None));
+    };
+    reject(|m| m.main.offset = 1);
+    reject(|m| m.main.offset = 4);
+    reject(|m| m.main.request.as_mut().unwrap().width = 3);
+    reject(|m| m.main.result = Some(0));
+    reject(|m| m.admitted.as_mut().unwrap().request.address -= 2);
+    reject(|m| m.admitted.as_mut().unwrap().request.write = Some(0x1234));
+    reject(|m| m.admitted.as_mut().unwrap().owner = Owner::Cpu);
+    memory.complete(&mut s.ram, 3);
+    assert!(memory.state_valid(None));
+    assert_eq!(memory.take(Owner::Main), Some(0x12345678));
+}
+
+#[test]
 fn arrival_edges_wake_idle_allocation_and_reads_survive_later_acknowledgement() {
     for chunk in [1, 3, 17, 10000] {
         // At5 means after that boundary's allocation has run. Even a request

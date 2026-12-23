@@ -486,3 +486,14 @@ fn dma_bank_conflicts_are_diagnosed_before_any_parallel_instruction_side_effect(
         }
     }
 }
+
+#[test]
+fn restore_rejects_invalid_dsp_dma_bank_cursor() {
+    crate::state::assert_rejected_progress(
+        |bus| {
+            bus.scu.dsp = start(true, false, 1, 2, 0x05A00000);
+            bus.scu.dsp.dma_beat(&mut Port::default()).unwrap();
+        },
+        |bus| bus.scu.dsp.dma.as_mut().unwrap().cursor = 64,
+    );
+}

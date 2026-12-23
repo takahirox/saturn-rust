@@ -4,6 +4,36 @@ use super::*;
 use crate::sound::SOUND_RAM_SIZE;
 
 #[test]
+fn restore_checks_dsp_metadata_and_continues_live_steps_in_relaxed_playback() {
+    let mut live = crate::Machine::new();
+    live.reset(crate::Boot::ExternalBios(&vec![0; crate::bus::BIOS_SIZE]))
+        .unwrap();
+    let dsp = &mut live.bus.sound.scsp.dsp;
+    dsp.write(0xC02, 0x1234).unwrap(); // TEMP0 feeds the accumulator on zero steps.
+    dsp.write(0x808, 1).unwrap();
+    dsp.write(0x800 + 65 * 8 + 4, 0x1002).unwrap(); // Store ACC in EFREG0.
+    assert!(dsp.program_cannot_fault());
+    let reject = |corrupt: fn(&mut Dsp)| {
+        crate::state::assert_rejected_machine(&live, |m| corrupt(&mut m.bus.sound.scsp.dsp));
+    };
+    reject(|d| d.live_steps[1] = 0);
+    reject(|d| d.nonzero_program = 0);
+    reject(|d| d.nonzero_temp = 0);
+    reject(|d| d.programmed = false);
+    reject(|d| {
+        d.write(0x804, 0x2000).unwrap(); // Memory access on an even step faults.
+        d.validated_program.set(Some(true));
+    });
+
+    let mut restored = live.prepare_state(&live.save_state().unwrap()).unwrap();
+    for m in [&mut live, &mut restored] {
+        m.bus.sound.advance_fast(400, None).unwrap();
+        assert_eq!(m.bus.sound.scsp.dsp.effects[0], 0x1234);
+    }
+    assert!(live.save_state().unwrap() == restored.save_state().unwrap());
+}
+
+#[test]
 fn zero_word_specialization_matches_the_full_decoder_and_delayed_input_stages() {
     for step in 0..128 {
         for temp in [-0x800000, -1, 0, 1, 0x7FFFFF] {

@@ -84,6 +84,23 @@ function writableProgram() {
   return image;
 }
 
+function compareField(control, candidate) {
+  for (const machine of [control, candidate]) machine.advance_frame();
+  for (const name of [
+    "peripheral_clocks",
+    "instruction_count",
+    "registers",
+    "special_registers",
+    "delay_target",
+  ]) {
+    assert.deepEqual(candidate[name](), control[name](), name);
+  }
+  for (const address of [ram, ram + 4]) {
+    assert.equal(candidate.read_long(address), control.read_long(address));
+  }
+  assert.deepEqual(candidate.audio_samples(8192), control.audio_samples(8192));
+}
+
 function checkLinked(lean) {
   const module = readFileSync(new URL("../web/pkg/saturn_rust_bg.wasm", import.meta.url));
   initSync({ module });
@@ -101,20 +118,7 @@ function checkLinked(lean) {
       const before = candidate.region_stats();
       let completed = 0;
       for (; completed < 180; completed++) {
-        for (const machine of [control, candidate]) machine.advance_frame();
-        for (const name of [
-          "registers",
-          "special_registers",
-          "instruction_count",
-          "peripheral_clocks",
-          "delay_target",
-        ]) {
-          assert.deepEqual(candidate[name](), control[name](), name);
-        }
-        for (const address of [ram, ram + 4]) {
-          assert.equal(candidate.read_long(address), control.read_long(address));
-        }
-        assert.deepEqual(candidate.audio_samples(8192), control.audio_samples(8192));
+        compareField(control, candidate);
         const stats = candidate.region_stats();
         if (completed < 64) assert.equal(stats[2], before[2]);
         if (bytes === writable && stats[4] === before[4]) continue;
@@ -139,27 +143,81 @@ test("linked SH-2 code matches the interpreter across deadlines and a new progra
 // interpreter must leave and rejoin the lean tier at the same fields.
 test("lean playback hands a resident loop to linked code as the interpreter does", () => checkLinked(true));
 
-test("a browser without Wasm tail calls stays on the interpreter", async () => {
-  const fallback = await import("../web/pkg/saturn_rust.js?fallback-test");
+async function compatibleBuild(name) {
+  // Isolate the compiler's sticky failure flag for each fixture.
+  const fallback = await import(`../web/pkg/saturn_rust.js?fallback=${name}`);
   const binary = new URL("../web/pkg/saturn_rust_compatible_bg.wasm", import.meta.url);
   fallback.initSync({ module: readFileSync(binary) });
-  const machine = new fallback.Emulator();
+  return fallback;
+}
+
+async function checkFallback(name, bytes, lean) {
+  const fallback = await compatibleBuild(name);
+  const control = new fallback.Emulator(),
+    fresh = new fallback.Emulator();
   const validate = WebAssembly.validate;
+  let restored;
   let attempts = 0;
   try {
     WebAssembly.validate = () => {
       attempts++;
       return false;
     };
-    machine.reset_bios(program(1));
-    machine.set_fast_mode(true);
-    for (let field = 0; field < 80; field++) machine.advance_frame();
+    for (const machine of [control, fresh]) {
+      machine.reset_bios(bytes);
+      machine.set_fast_mode(true);
+      machine.set_lean_cpu(lean);
+    }
+    // In lean mode let the workload become resident again after the failed handover.
+    for (let field = 0; field < (lean ? 135 : 80); field++) control.advance_frame();
     assert.equal(attempts, 1);
-    assert.equal(machine.region_stats()[2], 0);
-    assert.notEqual(machine.read_long(ram), 0);
+    assert.equal(control.region_stats()[2], 0);
+    assert.notEqual(control.read_long(ram), 0);
+    restored = fresh.prepare_state(control.save_state());
+    compareField(control, restored);
   } finally {
     WebAssembly.validate = validate;
-    machine.free();
+    restored?.free();
+    fresh.free();
+    control.free();
+  }
+}
+test("a browser without Wasm tail calls stays on the interpreter", () => checkFallback("timed", program(1), false));
+test("lean restore without Wasm tail calls preserves ROM loop timing", () => checkFallback("rom", program(1), true));
+test("lean restore without Wasm tail calls preserves writable loop timing", () =>
+  checkFallback("writable", writableProgram(), true));
+
+test("the compatible Wasm build rejects a resident lean state from the tail-call build", async () => {
+  initSync({ module: readFileSync(new URL("../web/pkg/saturn_rust_bg.wasm", import.meta.url)) });
+  const fallback = await compatibleBuild("cross-build");
+  const source = new Emulator(),
+    destination = new fallback.Emulator();
+  let restored;
+  try {
+    const bytes = program(1);
+    for (const machine of [source, destination]) {
+      machine.reset_bios(bytes);
+      machine.set_fast_mode(true);
+    }
+    // Timed playback uses the cache model with or without generated code.
+    destination.prepare_state(source.save_state()).free();
+    source.set_lean_cpu(true);
+    destination.set_lean_cpu(true);
+    for (let field = 0; field < 135; field++) source.advance_frame();
+    assert.ok(source.region_stats()[2] > 0);
+    const state = source.save_state();
+    // With a delayed compiler failure the first restored field still
+    // matched. Check through the next tier choice on the original build.
+    restored = source.prepare_state(state);
+    compareField(source, restored);
+    compareField(source, restored);
+    const before = destination.save_state();
+    assert.throws(() => destination.prepare_state(state), /timing mode/);
+    assert.equal(Buffer.compare(destination.save_state(), before), 0);
+  } finally {
+    restored?.free();
+    destination.free();
+    source.free();
   }
 });
 

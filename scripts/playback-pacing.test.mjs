@@ -20,6 +20,7 @@ async function simulate({ period = 449204000 / 26874100, cost, paced = true,
     performance: { now: () => now },
     self: { postMessage: message => messages.push(message) },
     stop: async () => { context.playing = false; },
+    drainSettledAudio: async () => {},
     delay: async ms => {
       assert(ms > 0);
       delays.push({ after: fields, ms, at: now }); now += ms;

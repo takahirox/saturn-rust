@@ -94,6 +94,17 @@ export class WorkerEmulator {
     this.acceptView(response.view, response.epoch);
     return this.state;
   }
+  async saveState(action, args = {}) {
+    this.flush();
+    await this.commands;
+    const result = await this.client.call("state", { action, ...args, target: args.id });
+    if (action === "load" || action === "resume") {
+      this.input = { buttons: 0, port2Buttons: 0, ports: [] };
+      this.client.epoch = result.epoch;
+      this.acceptView(result.view, result.epoch);
+    }
+    return result;
+  }
   async retrySaves() {
     const { view, epoch, resetRequired, transportError } = await this.client.retrySaves();
     this.acceptView(view, epoch);

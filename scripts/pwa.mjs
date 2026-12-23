@@ -1,3 +1,4 @@
+import { saveStates } from "./save-states.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { appendFile, copyFile, cp, readFile, rename, symlink } from "node:fs/promises";
@@ -101,6 +102,7 @@ async function shell(page, base, assets) {
 }
 
 export async function pwa(browser, base, mount, assets) {
+  await saveStates(browser, base);
   const context = await browser.newContext({ serviceWorkers: "allow" });
   const errors = [];
   context.on("weberror", error => errors.push(error.error().message));

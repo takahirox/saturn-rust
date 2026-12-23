@@ -44,7 +44,7 @@ BIOS and Cartridge slots, including from fullscreen.
   **Clear** empties the slot. **Remove** in **My discs** deletes a saved copy.
 - **BIOS → Insert/Change** opens **My BIOS files**. Open an authorized raw
   512 KiB file or choose a saved copy. The player restores the last saved
-  selection and waits for **Play**. A BIOS can boot with or without a disc.
+  selection and waits for **Play** unless a session resumes. A BIOS can boot with or without a disc.
   Pending or rejected BIOS selections block Play. Replace or clear the BIOS
   to recover. **Clear** keeps the library and returns to BIOS-less HLE with
   a disc. Changing firmware stops playback.
@@ -89,6 +89,26 @@ native fullscreen is unavailable. Choose **Exit** to return.
 
 When local preferences are available, the player remembers volume, mute,
 display filter, direction control and your choice to hide or show the pads.
+
+Choose **More → Save state** on touch and smaller screens or **Save state**
+on the desktop toolbar. Playback pauses while you choose a target. Select
+**New state** or a dated preview and press **Save**. Only **Load** restores the
+selected point. **Export** downloads an `.srs` file and **Import** adds a
+separate entry. Import only trusted states and keep exports private because
+they contain live console memory.
+
+**Loading replaces shared saves for every game**, including detached Power
+Memory and the clock. Cancel the prompt to keep current progress. After a
+load, download the previous devices from **Save state → Recovery** and use
+**Advanced → Save management** to put them back. The next load replaces
+that recovery copy.
+
+The player keeps one separate automatic checkpoint. With the same local
+media, configuration and unchanged console saves, reopening restores Play
+or Pause, even offline. Use **Enable audio** if playback resumed silently.
+Reset discards the previous timeline. An abrupt exit can lose progress since
+the last successful checkpoint. See [save states](docs/save-states.md) for
+compatibility, storage limits and troubleshooting.
 
 **Display filter** defaults to **CRT S-Video**, which keeps more color detail
 than **CRT Composite**. Composite softens horizontal edges and blends dithering
@@ -160,7 +180,7 @@ console saves intact. **My discs** stores original disc files in the Origin
 Private File System (OPFS) and disc metadata and selection in a separate
 IndexedDB database. Copies consume this site's local storage quota. Clearing
 site data can erase both libraries, so keep your original disc and BIOS files.
-Other ROMs, traces, save states and expansion RAM stay in session memory. The
+Save states also capture volatile memory such as expansion RAM. The
 player fetches its public runtime assets and has no uploads, automatic firmware
 or disc downloads, network sync or analytics.
 

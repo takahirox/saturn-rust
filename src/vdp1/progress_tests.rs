@@ -662,3 +662,22 @@ fn automatic_drawing_starts_at_the_first_hblank_after_the_field_change() {
         assert_eq!(bus.read16(REGISTERS + 0x10), Ok(2));
     }
 }
+
+#[test]
+fn restore_rejects_invalid_command_and_pixel_cursors() {
+    crate::state::assert_rejected_progress(
+        |bus| {
+            line(bus, 2);
+            bus.vdp1.advance(17).unwrap();
+        },
+        |bus| bus.vdp1.command_read = bus.vdp1.command_words.len(),
+    );
+    crate::state::assert_rejected_progress(
+        |bus| {
+            line(bus, 2);
+            command(bus, 32, &[(4, 0xC3)]);
+            bus.vdp1.advance(65).unwrap();
+        },
+        |bus| bus.vdp1.pending_pixel.as_mut().unwrap().address = super::BUFFER_SIZE,
+    );
+}

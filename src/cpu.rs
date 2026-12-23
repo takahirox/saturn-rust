@@ -20,7 +20,7 @@ const Q: u32 = 0x100;
 const M: u32 = 0x200;
 const SR_MASK: u32 = 0x3F3;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CpuError {
     NotRunning,
     Bus {
@@ -87,7 +87,7 @@ impl ExecutionErrors for DiscardedErrors {
     fn convert(_error: CpuError, _instruction: Option<u16>) -> Self::Error {}
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum CpuStatus {
     Reset,
     Running,
@@ -96,13 +96,13 @@ pub enum CpuStatus {
     Faulted(CpuError),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Exception {
     pub vector: u8,
     pub saved_pc: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct CpuState {
     pub r: [u32; 16],
     /// Next fetch address; while sleeping, the instruction after SLEEP.
@@ -159,7 +159,7 @@ impl CpuState {
     }
 }
 
-#[derive(Debug, Default, Clone, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Cpu {
     state: CpuState,
     /// System/control transfers and delayed conditional branches inhibit interrupts
@@ -184,13 +184,13 @@ pub(crate) enum CachedClass {
     Other,
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum CachedEffect {
     Scalar(scalar::Kind),
     Load,
     Store(u32),
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Branch {
     target: Option<u32>,
     delayed: bool,
@@ -244,7 +244,7 @@ impl Branch {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct PreparedBranch {
     branch: Branch,
     fetch: fetch::Fetch,
@@ -286,7 +286,7 @@ impl ResidentControl {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct CachedInstruction {
     pub at: u64,
     pub operand: Option<(u32, u32)>,
@@ -378,6 +378,10 @@ impl Cpu {
     }
     pub fn state(&self) -> &CpuState {
         &self.state
+    }
+
+    pub(crate) fn cached_pipeline_valid(&self) -> bool {
+        self.load_pipeline.state_valid()
     }
 
     pub(crate) fn decoded_opcode(&self) -> Option<u16> {

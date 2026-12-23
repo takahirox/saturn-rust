@@ -59,6 +59,7 @@ fn scene(mode: u16, kind: u16, runs: bool) -> Vdp1 {
 fn assert_same(candidate: &Vdp1, reference: &mut Vdp1, context: &str) {
     // Compare every retained field, including partial fetches, sampled pixels,
     // erase/blank budgets, both buffers and the ordered display journal.
+    assert!(candidate.state_valid(), "invalid VDP1 progress: {context}");
     reference.owned_texture_runs = candidate.owned_texture_runs;
     if candidate.phase != reference.phase {
         let summary = |v: &Vdp1| {

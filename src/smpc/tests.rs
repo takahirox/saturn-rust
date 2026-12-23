@@ -11,6 +11,20 @@ fn issue(s: &mut Smpc, command: u8) {
 }
 
 #[test]
+fn restore_rejects_binary_month_that_aliases_a_valid_packet() {
+    crate::state::assert_rejected_progress(
+        |bus| bus.smpc.battery.memory = [1, 2, 3, 4],
+        |bus| {
+            let battery = &mut bus.smpc.battery;
+            let packet = battery.packet();
+            battery.month = 33; // Weekday 6 already sets bit 5.
+            assert_eq!(battery.packet(), packet);
+            battery.memory = [0; 4];
+        },
+    );
+}
+
+#[test]
 fn status_overlap_retains_one_control_and_executes_it_after_status_publication() {
     for (control, clocks) in [(0x19, 807), (0x1a, 807), (6, 807), (9, 1075)] {
         for pen in [0, 8] {

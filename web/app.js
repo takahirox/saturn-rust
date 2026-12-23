@@ -104,7 +104,7 @@ function sendPlayerOneInput() {
 let pendingActions = 0;
 let pauseRevision = 0;
 let bootGeneration = 0;
-let resetting = false;
+let resetting = false, resetPending = false, retiringMedia;
 let queuedAudio = [];
 const screen = $("screen");
 const shell = $("player-shell");
@@ -143,7 +143,7 @@ function playerInputReady(mode = effectiveBootMode()) {
 }
 const liveDiscSession = () => sessionStarted && bootValid && effectiveBootMode() === "bios";
 function acceptsInput() {
-  return !$("help").open && !$("bios-picker").open && !$("disc-picker").open && !deferredDisc &&
+  return !restoringSession && !picker.open && !$("help").open && !$("bios-picker").open && !$("disc-picker").open && !deferredDisc &&
     bootValid && playerInputReady() && !loadingFile() && !loadingBackup() && pendingActions === 0 && !selectionError();
 }
 const backupDevices = [
@@ -373,7 +373,327 @@ function releaseButtons() {
   }
 }
 
-async function pause({ checkpoint = playing } = {}) {
+// Use the stage's scrollable feedback area and the responsive Reset group.
+$("display-filter-status").after($("state-status"));
+$("restart").after($("states"));
+const picker = $("state-picker");
+let restoringSession = true, stateTarget = "", pickerPlaying = false;
+
+// Only one automatic write may be outstanding. A transition during that write
+// replaces the pending intent, never the manual target's contents.
+let checkpointWrite, checkpointIntent, checkpointTimer;
+let timeline, checkpointGeneration, writingGeneration;
+const discardedTimeline = "saturn-rust-discarded-session";
+const stateStatus = message => setText("state-status", message);
+const stateError = error => stateStatus("Resume unavailable. " + error.message);
+const timing = () => {
+  const query = new URLSearchParams(location.search);
+  return [query.get("timing") === "exact", query.get("cpu") !== "timed"].join("/");
+};
+
+function checkpoint(intent = playing) {
+  clearTimeout(checkpointTimer);
+  if (resetPending || retiringMedia || saveStorage.state === "session-only") return;
+  if (restoringSession || !sessionStarted || !bootValid || resetting || changingLiveDisc || loadingFile() || deferredDisc) return;
+  if ((loadedDisc && !discId) || (biosBytes && !biosId) || debugFixture) {
+    stateStatus("Resume needs locally retained media.");
+    return;
+  }
+  if (!crypto.randomUUID || !crypto.subtle) {
+    stateStatus("Resume needs a secure browser context.");
+    return;
+  }
+  timeline ??= crypto.randomUUID();
+  checkpointIntent = { timeline, playing: intent, target: stateTarget, biosId, discId, cartridge, timing: timing() };
+  if (!checkpointWrite) {
+    checkpointWrite = (async () => {
+      while (checkpointIntent) {
+        const session = checkpointIntent;
+        checkpointIntent = null;
+        // Reserve the generation before the Worker can commit it. Navigation
+        // may interrupt Reset before we receive the write acknowledgement.
+        writingGeneration = session.generation = crypto.randomUUID();
+        try {
+          await emulator.saveState("checkpoint", { session });
+          if (timeline === session.timeline) checkpointGeneration = session.generation;
+          if (!session.playing) stateStatus("Session saved locally.");
+        } catch (error) { stateError(error); }
+        finally { writingGeneration = undefined; }
+      }
+    })().finally(() => { checkpointWrite = null; });
+  }
+  return checkpointWrite;
+}
+
+async function forgetSession({ keepTarget = false, action } = {}) {
+  if (restoringSession) return;
+  clearTimeout(checkpointTimer);
+  checkpointIntent = null;
+  // A session-only import deliberately leaves the stored console and its
+  // checkpoint untouched, even if storage becomes accessible later.
+  if (saveStorage.state === "session-only") {
+    if (!keepTarget) stateTarget = "";
+    stateStatus("Session only. Automatic resume is disabled.");
+    return true;
+  }
+  const cancel = error => {
+    stateStatus(action + " cancelled. Retry when local storage is available. " + error.message);
+    return false;
+  };
+  if (action && sessionReadPending && !checkpointGeneration) {
+    try { await readSession(); }
+    catch (error) { return cancel(error); }
+  }
+  stateStatus("");
+  // Tabs share a timeline after resume. Only invalidate the generations
+  // observed or being written here if the IndexedDB tombstone is interrupted.
+  const discarded = [checkpointGeneration, writingGeneration].filter(Boolean).join(",");
+  let marked = false;
+  if (discarded) {
+    try {
+      localStorage.setItem(discardedTimeline, discarded);
+      marked = true;
+    } catch { /* IndexedDB still primary. */ }
+  }
+  try {
+    await checkpointWrite;
+    await emulator.saveState("forget");
+    try {
+      if (discarded && localStorage.getItem(discardedTimeline) === discarded) localStorage.removeItem(discardedTimeline);
+    } catch { /* Already invalidated in IndexedDB. */ }
+  } catch (error) {
+    if (discarded && !marked) {
+      // Keep the generation pinned so a retry can retire the same record.
+      if (action) return cancel(error);
+      stateError(error);
+      return false;
+    }
+    stateError(error);
+  }
+  timeline = checkpointGeneration = undefined;
+  if (!keepTarget) stateTarget = "";
+  return true;
+}
+
+// A successful empty read is different from never seeing the session store.
+// StateStore pins the observed generation and compares it again at commit.
+let sessionReadPending = true;
+async function readSession() {
+  const session = await emulator.saveState("session");
+  checkpointGeneration = session?.generation;
+  sessionReadPending = false;
+  return session;
+}
+
+async function resumeSession() {
+  try {
+    let session;
+    try {
+      session = await readSession();
+    } catch (error) {
+      // Fall back to normal boot, but pin the generation for Reset before
+      // enabling controls. A later write from another tab must still win.
+      await readSession();
+      throw error;
+    }
+    if (!session) return;
+    const discarded = localStorage.getItem(discardedTimeline);
+    if (!session.timeline || !session.generation || discarded === session.timeline ||
+        discarded?.split(",").includes(session.generation)) {
+      throw new Error("Session discarded. Use Play to boot.");
+    }
+    if (selectionError() || session.biosId !== biosId || session.discId !== discId ||
+        session.cartridge !== cartridge || session.timing !== timing()) {
+      throw new Error("Media, cartridge or timing changed. Use Play to boot.");
+    }
+    if (deferredDisc && !await selectDisc({ entry: deferredDisc })) throw new Error("Reopen the original disc.");
+    if (!bootValid) throw new Error("Reopen the original media.");
+    const result = await emulator.saveState("resume");
+    timeline = session.timeline;
+    sessionStarted = true;
+    coverOpen = result.coverOpen;
+    presentFrame(result);
+    stateTarget = session.target ?? "";
+    stateStatus("Session restored.");
+    if (session.playing) {
+      if (document.hidden) visibilityPause = Promise.resolve();
+      else await startPlaying();
+      // Keep the gesture prompt through temporary pauses until WebAudio starts.
+      if (!audio.node || audio.context.state !== "running") audio.status("blocked");
+    }
+  } catch (error) { stateError(error); }
+  finally { restoringSession = false; }
+}
+
+function statePreview(item) {
+  const canvas = document.createElement("canvas");
+  canvas.width = 160;
+  canvas.height = 120;
+  canvas.getContext("2d").putImageData(new ImageData(item.preview, 160, 120), 0, 0);
+  return canvas;
+}
+
+function otherStateRow(item) {
+  const row = document.createElement("div");
+  const info = document.createElement("div");
+  const actions = document.createElement("div");
+  actions.className = "backup-actions";
+  const date = new Date(item.date).toLocaleString();
+  const download = document.createElement("button");
+  download.textContent = "Export";
+  download.onclick = () => exportState(item.id);
+  const remove = document.createElement("button");
+  remove.textContent = "Delete";
+  remove.onclick = () => deleteState(item.id, `Delete the state from ${date} permanently?`);
+  actions.append(download, remove);
+  info.append(date, actions);
+  row.append(statePreview(item), info);
+  return row;
+}
+
+async function refreshStates({ opening = false } = {}) {
+  $("state-list").replaceChildren();
+  $("state-other-list").replaceChildren();
+  $("state-other").hidden = true;
+  $("state-save").disabled = $("state-existing").disabled = true;
+  $("state-recovery").hidden = true;
+  if (opening) {
+    await pause({ checkpoint: false });
+    await checkpointWrite;
+  }
+  const manageOnly = $("state-current").hidden;
+  const { current, other } = await emulator.saveState("list", { manageOnly });
+  const recovery = await emulator.saveState("recovery");
+  if (!manageOnly && !current.some(item => item.id === stateTarget)) stateTarget = "";
+  const list = document.createDocumentFragment();
+  for (const item of manageOnly ? [] : [{ id: "" }, ...current]) {
+    const label = document.createElement("label");
+    const radio = document.createElement("input");
+    radio.type = "radio";
+    radio.name = "state";
+    radio.value = item.id;
+    radio.checked = item.id === stateTarget;
+    radio.onchange = () => {
+      stateTarget = item.id;
+      $("state-existing").disabled = !stateTarget;
+      setText("state-message", "");
+    };
+    label.append(radio);
+    if (item.id) {
+      label.append(statePreview(item), new Date(item.date).toLocaleString());
+    } else label.append("New state");
+    list.append(label);
+  }
+  $("state-other-list").append(...other.map(otherStateRow));
+  setText("state-other-count", String(other.length));
+  if (opening) $("state-other").open = manageOnly;
+  $("state-other").hidden = !other.length;
+  $("state-list").append(list);
+  $("state-save").disabled = !$("state-list").querySelector("input:checked");
+  $("state-existing").disabled = manageOnly || !stateTarget;
+  $("state-retry").hidden = true;
+  $("state-recovery").hidden = !recovery;
+}
+
+function downloadState(blob, name) {
+  if (!blob) throw new Error("State missing. Reopen the picker.");
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = name;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+
+async function pickerAction(operation) {
+  picker.querySelector("fieldset").disabled = $("state-close").disabled = true;
+  setText("state-message", "Working…");
+  try {
+    const message = await operation();
+    setText("state-message", message ?? "");
+  } catch (error) {
+    if ($("state-save").disabled) $("state-retry").hidden = false;
+    setText("state-message", "Could not finish. " + error.message + " Check local storage and retry.");
+  } finally {
+    picker.querySelector("fieldset").disabled = $("state-close").disabled = false;
+  }
+}
+
+function openStateList() {
+  return pickerAction(() => refreshStates({ opening: true }));
+}
+$("state-retry").onclick = openStateList;
+$("states").onclick = () => {
+  if (options.open) options.close();
+  pickerPlaying = playing;
+  picker.showModal();
+  void openStateList();
+};
+picker.oncancel = event => { if ($("state-close").disabled) event.preventDefault(); };
+picker.onclose = () => {
+  const resume = pickerPlaying && !document.hidden && bootValid;
+  pickerPlaying = false;
+  void checkpoint(resume);
+  if (resume) void act(startPlaying);
+};
+$("state-save").onclick = () => pickerAction(async () => {
+  const selected = $("state-list").querySelector("input:checked");
+  if (!selected) throw new Error("Select a save destination.");
+  const result = await emulator.saveState("save", { id: selected.value });
+  stateTarget = result.id;
+  await refreshStates();
+  return "State saved locally.";
+});
+$("state-load").onclick = () => {
+  if (!confirm("Load this state and replace shared internal memory, Power Memory and clock settings for all games? The current data will be kept under Recovery until the next load.")) return;
+  void pickerAction(async () => {
+    queuedAudio = [];
+    audio.setPaused(true);
+    releaseButtons();
+    const result = await emulator.saveState("load", { id: stateTarget });
+    timeline = checkpointGeneration = undefined;
+    sessionStarted = true;
+    coverOpen = result.coverOpen;
+    presentFrame(result);
+    render();
+    picker.close();
+  });
+};
+function deleteState(id, question) {
+  if (!confirm(question)) return;
+  void pickerAction(async () => {
+    await emulator.saveState("delete", { id });
+    if (stateTarget === id) stateTarget = "";
+    await refreshStates();
+    return "State deleted.";
+  });
+}
+function exportState(id) {
+  return pickerAction(async () => {
+    downloadState(await emulator.saveState("export", { id }), "saturn.srs");
+  });
+}
+$("state-delete").onclick = () => deleteState(stateTarget, "Delete the selected state permanently?");
+$("state-export").onclick = () => exportState(stateTarget);
+$("state-import").onchange = event => {
+  const file = event.target.files[0];
+  event.target.value = "";
+  if (file) void pickerAction(async () => {
+    stateTarget = (await emulator.saveState("import", { file })).id;
+    await refreshStates();
+    return "Imported as a separate state. Select Load to use it.";
+  });
+};
+for (const [i, device] of saveFiles.entries()) {
+  const button = document.createElement("button");
+  button.textContent = device.name ?? "clock and settings";
+  button.onclick = () => pickerAction(async () => {
+    const recovery = await emulator.saveState("recovery");
+    downloadState(new Blob([recovery[i]]), device.file);
+  });
+  $("recovery-files").append(button);
+}
+
+async function pause({ checkpoint: persist = playing, intent = false } = {}) {
   visibilityPause = null;
   pauseRevision++;
   playing = false;
@@ -381,7 +701,8 @@ async function pause({ checkpoint = playing } = {}) {
   audio.setPaused(true);
   releaseButtons();
   render();
-  if (emulator) await emulator.pause({ checkpoint });
+  if (emulator) await emulator.pause({ checkpoint: persist });
+  if (persist) await checkpoint(intent);
 }
 function deliverAudio({ pcm }) {
   if (!playing || (changingLiveDisc && !coverOpen) || !audio.node || audio.context.state !== "running") return;
@@ -445,6 +766,8 @@ async function startPlaying() {
   screen.focus({ preventScroll: true });
   revealPlayerStage();
   await emulator.play();
+  clearTimeout(checkpointTimer);
+  checkpointTimer = setTimeout(() => { if (playing) void checkpoint(); }, 3000);
 }
 
 function setText(id, text) {
@@ -483,7 +806,7 @@ function render() {
     $("frames").textContent = emulator.state.frames;
   }
   const liveDisc = liveDiscSession();
-  const busy = loadingFile() || loadingBackup() || pendingActions > 0;
+  const busy = restoringSession || loadingFile() || loadingBackup() || pendingActions > 0;
   for (const [id, loading] of [["disc", loadingDisc], ["bios", loadingBios]]) {
     const liveSlot = id === "disc" && liveDisc;
     const clearing = id === "disc" && discClear?.generation === discGeneration;
@@ -533,6 +856,9 @@ function render() {
     if (button.disabled !== touchDisabled) button.disabled = touchDisabled;
   }
   $("restart").disabled = busy || Boolean(selectionError()) || (!savedReady && !inputReady);
+  $("states").disabled = busy || resetting;
+  $("state-current").hidden = !playerReady;
+  $("state-no-game").hidden = playerReady;
   $("frame").disabled = !playerReady || playing;
   $("cartridge").disabled = busy;
   setText("cartridge-empty", cartridge === 0 ? "No cartridge inserted" : "None");
@@ -714,13 +1040,13 @@ playerLayout.observe(shell);
 
 async function act(operation, { current = () => true, clearError = true } = {}) {
   pendingActions++;
-  if (current() && clearError) $("error").textContent = selectionError();
+  if (current() && clearError) setText("error", selectionError());
   render();
   try { await operation(); }
   catch (error) {
     if (current()) {
       await pause().catch(() => {});
-      if (current()) $("error").textContent = selectionError() || String(error);
+      if (current()) setText("error", selectionError() || String(error));
     }
   } finally { pendingActions--; render(); }
 }
@@ -734,6 +1060,7 @@ function clearDisplay() {
 function saveReplaced(generation) {
   if (generation !== bootGeneration || !bootValid) return;
   bootValid = false;
+  void forgetSession();
   saveResetRequired = true;
   clearDisplay();
 }
@@ -752,6 +1079,61 @@ function cancelBackupReadForBoot() {
   backupReadStatus.textContent = "Import cancelled by boot change; current console data was preserved.";
   backupGeneration++;
   backupReadStatus = null;
+}
+
+// Cold changes must retire the observed session before publishing a new
+// selection, clearing the screen or touching the mounted media. Startup
+// itself opens the retained media to validate that very session.
+async function retireMedia(action) {
+  if (restoringSession) return true;
+  if (resetPending) return false;
+  // Independent BIOS and disc reads can finish together. Both wait for the
+  // same discard, then each checks its own selection generation.
+  if (!retiringMedia) {
+    let retired = false;
+    retiringMedia = act(async () => {
+      // Allow an initial boot when storage never opened and there is no
+      // active session. An observed checkpoint always needs a discard.
+      const initial = saveStorage.state === "restore-error" && !bootValid && !checkpointGeneration;
+      retired = await forgetSession({ action: initial ? undefined : action });
+    }, { clearError: false }).then(() => retired).finally(() => { retiringMedia = null; });
+  }
+  return retiringMedia;
+}
+
+// Both Reset controls must secure the previous checkpoint before clearing
+// the running machine or mounting a deferred disc.
+async function resetFromControl(restart) {
+  if (restoringSession || resetPending || retiringMedia) return;
+  if (restart && options.open) options.close();
+  if (restart && sessionStarted) enableAudio();
+  const revision = pauseRevision;
+  const previous = bootGeneration;
+  resetPending = true;
+  try {
+    await act(async () => {
+      if (!await forgetSession({ action: "Reset" }) || previous !== bootGeneration) return;
+      if (deferredDisc && !loadingDisc && !loadingBios && !selectionError()) {
+        cancelBackupReadForBoot();
+        await selectDisc({ entry: deferredDisc, sessionForgotten: true });
+        return;
+      }
+      if (!restart) {
+        biosGeneration++;
+        if (loadingBios) selectionErrors.bios = "BIOS read cancelled by Reset. Replace or clear the BIOS selection.";
+        if (loadingDisc) {
+          discGeneration++;
+          selectionErrors.disc = "Disc read cancelled by Reset. Replace or clear the disc selection.";
+        }
+        loadingBios = loadingDisc = false;
+      }
+      await reset();
+      if (restart && pauseRevision === revision && previous + 1 === bootGeneration && !document.hidden && !$("help").open &&
+          sessionStarted && bootValid && !selectionError() && playerInputReady() && canExecute() && !$("settings").open && view === "play") {
+        await startPlaying();
+      }
+    }, { clearError: false });
+  } finally { resetPending = false; }
 }
 
 async function reset({ clearMedia = false } = {}) {
@@ -819,6 +1201,7 @@ async function reset({ clearMedia = false } = {}) {
     screen.width = emulator.state.width;
     screen.height = emulator.state.height;
     setDisplayRatio();
+    render();
   }
 }
 
@@ -838,7 +1221,22 @@ async function selectBios({ file, id, name = "", restore = false }) {
   const generation = ++biosGeneration;
   const current = () => generation === biosGeneration;
   const previousBoot = bootGeneration;
-  if (playing && !biosBytes) void act(pause, { clearError: false });
+  const previous = { name: selectionNames.bios, error: selectionErrors.bios, notice: biosNotice, debugFixture };
+  const retire = async () => {
+    const retired = await retireMedia("BIOS change");
+    if (!current()) return false;
+    if (!retired) {
+      loadingBios = false;
+      selectionNames.bios = previous.name;
+      selectionErrors.bios = previous.error;
+      biosNotice = previous.notice;
+      debugFixture = previous.debugFixture;
+      $("error").textContent = selectionError();
+      render();
+    }
+    return retired;
+  };
+  if (playing && !biosBytes) void act(() => pause({ checkpoint: false }), { clearError: false });
   loadingBios = true;
   debugFixture = false;
   biosNotice = selectionErrors.bios = "";
@@ -847,7 +1245,13 @@ async function selectBios({ file, id, name = "", restore = false }) {
   render();
 
   if (file && file.size !== BIOS_SIZE) {
-    await rejectBios(`Select a raw 512 KiB BIOS (524288 bytes); received ${file.size} bytes.`, null);
+    // Publish the synchronous validation failure and cancel pending imports
+    // immediately, even while storage is deciding whether boot can change.
+    const message = `Select a raw 512 KiB BIOS (524288 bytes); received ${file.size} bytes.`;
+    cancelBackupReadForBoot();
+    selectionErrors.bios = $("error").textContent = message;
+    render();
+    if (await retire()) await rejectBios(message, null);
     return;
   }
   if (file) requestPersistence();
@@ -856,13 +1260,15 @@ async function selectBios({ file, id, name = "", restore = false }) {
     entry = file ? { name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) } : await readBios(id);
     if (!validBios(entry.bytes)) throw new Error("BIOS read did not contain 524288 bytes");
   } catch (error) {
-    if (current()) await rejectBios(file
+    if (current() && await retire()) await rejectBios(file
       ? `Could not read BIOS locally: ${error}. Select the file again.`
       : savedBiosError, id ?? null);
     return;
   }
   if (!current()) return;
 
+  const sameBios = bootValid && biosBytes && entry.bytes.every((byte, offset) => byte === biosBytes[offset]);
+  if ((!sameBios || previousBoot !== bootGeneration) && !await retire()) return;
   let notice = "";
   if (!restore) {
     try {
@@ -879,13 +1285,12 @@ async function selectBios({ file, id, name = "", restore = false }) {
   }
   if (!current()) return;
 
-  const unchanged = bootValid && biosBytes && entry.bytes.every((byte, offset) => byte === biosBytes[offset]);
   biosBytes = entry.bytes;
   biosId = entry.id ?? null;
   selectionNames.bios = entry.name;
   biosNotice = notice;
   loadingBios = false;
-  if (unchanged && previousBoot === bootGeneration) render();
+  if (sameBios && previousBoot === bootGeneration) render();
   else {
     sessionStarted = false;
     await reset();
@@ -906,6 +1311,7 @@ async function restoreBios() {
 async function clearBios({ removed = false } = {}) {
   const generation = ++biosGeneration;
   const current = () => generation === biosGeneration;
+  if (!removed && (!await retireMedia("BIOS change") || !current())) return;
   biosBytes = biosId = null;
   loadingBios = debugFixture = sessionStarted = false;
   selectionNames.bios = selectionErrors.bios = "";
@@ -963,6 +1369,7 @@ async function refreshBiosPicker(message = "") {
     remove.addEventListener("click", async () => {
       $("bios-picker-actions").disabled = true;
       try {
+        if (entry.id === biosId && !await retireMedia("BIOS change")) return;
         await removeBios(entry.id, entry.id === biosId);
         const removedSelection = entry.id === biosId;
         if (removedSelection) await clearBios({ removed: true });
@@ -1052,18 +1459,31 @@ async function changeLiveDisc(operation, failure) {
     audio.setPaused(true);
   }
   liveDiscError = "";
-  try { await operation(); }
-  catch (error) {
+  const previousDisc = discId;
+  let retired = false;
+  try {
+    // Retire the old drive state before the Worker can change it. A storage
+    // failure must not mark a retained disc as unreadable.
+    retired = await forgetSession({ keepTarget: true, action: "Disc change" });
+    if (!retired) {
+      liveDiscError = "Disc unchanged. Retry when local storage is available.";
+      return;
+    }
+    await operation();
+    if (previousDisc !== discId) stateTarget = "";
+  } catch (error) {
     liveDiscError = failure ? failure(error.message) :
       `Could not change the disc: ${error.message}. Try again with a complete local image.`;
   } finally {
     changingLiveDisc = false;
     render();
+    // A rejected image leaves the original disc mounted. Save that state too.
+    if (retired) void checkpoint();
   }
 }
 
-async function selectDisc({ files, entry }) {
-  if ($("controls").disabled || (!entry && !files.length)) return false;
+async function selectDisc({ files, entry, sessionForgotten = false }) {
+  if (!entry && ($("controls").disabled || !files.length)) return false;
   const live = liveDiscSession();
   if (live && (!coverOpen || loadingDisc || changingLiveDisc)) {
     if (!coverOpen) {
@@ -1080,10 +1500,8 @@ async function selectDisc({ files, entry }) {
   const current = () => selectionCurrent() && (!live || boot === bootGeneration);
   const name = entry?.name ?? files.map(file => file.name).join("\n");
   if (!live) {
-    debugFixture = sessionStarted = false;
     discCandidate = name;
-    pendingDisc = null;
-    if (playing) void act(pause);
+    if (playing) void act(() => pause({ checkpoint: false }));
   }
   const reject = message => {
     loadingDisc = false;
@@ -1131,6 +1549,16 @@ async function selectDisc({ files, entry }) {
       media.files = files;
     }
     if (!current()) return false;
+    if (!live && !sessionForgotten) {
+      const retired = await retireMedia("Disc change");
+      if (!current()) return false;
+      if (!retired) {
+        loadingDisc = false;
+        discCandidate = "";
+        render();
+        return false;
+      }
+    }
     loadingDisc = false;
     if (live) {
       await act(() => changeLiveDisc(async () => {
@@ -1139,6 +1567,7 @@ async function selectDisc({ files, entry }) {
         await acceptDisc(media, referenced, selectionCurrent);
       }, entry ? detail => rejectDiscCopy(entry, detail) : undefined));
     } else {
+      debugFixture = sessionStarted = false;
       pendingDisc = media;
       await reset();
     }
@@ -1148,13 +1577,14 @@ async function selectDisc({ files, entry }) {
   return current() && bootValid && !deferredDisc && !selectionError() && !liveDiscError;
 }
 
-function chooseDiscCopy(entry) {
+async function chooseDiscCopy(entry) {
   if (liveDiscSession()) {
     void selectDisc({ entry });
     return;
   }
-  discGeneration++;
-  if (playing) void act(pause, { clearError: false });
+  const generation = ++discGeneration;
+  if (!await retireMedia("Disc change") || generation !== discGeneration) return;
+  if (playing) void act(() => pause({ checkpoint: false }), { clearError: false });
   else visibilityPause = null;
   loadingDisc = debugFixture = sessionStarted = false;
   pendingDisc = discMount = null;
@@ -1194,6 +1624,7 @@ async function removeDisc({ deleted = false } = {}) {
           await clearSelection();
         });
       } else {
+        if (!deleted && (!await retireMedia("Disc change") || !current())) return;
         debugFixture = sessionStarted = false;
         const preference = clearSelection();
         await reset({ clearMedia: true }).finally(() => preference);
@@ -1246,7 +1677,7 @@ async function refreshDiscPicker(message = "") {
     select.disabled = Boolean(removalPending);
     select.addEventListener("click", () => {
       discPicker.close();
-      chooseDiscCopy({ id, name });
+      void chooseDiscCopy({ id, name });
     });
     const remove = document.createElement("button");
     remove.type = "button";
@@ -1255,6 +1686,7 @@ async function refreshDiscPicker(message = "") {
     remove.addEventListener("click", () => void act(async () => {
       $("disc-picker-actions").disabled = true;
       try {
+        if (id === discId && !liveDiscSession() && !await retireMedia("Disc change")) return;
         const removed = await removeDiscCopy(id);
         unreadableDiscCopies.delete(id);
         if (id === discId) await removeDisc({ deleted: true });
@@ -1330,6 +1762,7 @@ try {
     const slot = Number(select.value);
     if (slot === cartridge) return;
     const restoreFocus = document.activeElement === select;
+    if (!await retireMedia("Cartridge change")) return;
     pendingCartridge = slot;
     await reset();
     if (restoreFocus && document.activeElement === document.body && !select.disabled) select.focus();
@@ -1439,22 +1872,8 @@ try {
     }, { clearError: false });
     if (restoreFocus && document.activeElement === document.body && !button.disabled) button.focus();
   });
-  $("reset").addEventListener("click", () => {
-    if (deferredDisc && !loadingDisc && !loadingBios && !selectionError()) {
-      cancelBackupReadForBoot();
-      void act(() => selectDisc({ entry: deferredDisc }));
-      return;
-    }
-    biosGeneration++;
-    if (loadingBios) selectionErrors.bios = "BIOS read cancelled by Reset. Replace or clear the BIOS selection.";
-    if (loadingDisc) {
-      discGeneration++;
-      selectionErrors.disc = "Disc read cancelled by Reset. Replace or clear the disc selection.";
-    }
-    loadingBios = false;
-    loadingDisc = false;
-    reset();
-  });
+  $("reset").addEventListener("click", () => void resetFromControl(false));
+  $("restart").addEventListener("click", () => void resetFromControl(true));
   $("play").addEventListener("click", async event => {
     const play = event.currentTarget;
     if (play.disabled || document.hidden) return;
@@ -1474,7 +1893,8 @@ try {
     sessionStarted = true;
     void act(startPlaying);
   });
-  $("fixture").addEventListener("click", () => {
+  $("fixture").addEventListener("click", async () => {
+    if (!await retireMedia("Media change")) return;
     sessionStarted = false;
     biosGeneration++;
     discGeneration++;
@@ -1492,23 +1912,6 @@ try {
     void rememberDiscSelection(null, () => generation === discGeneration);
     void reset({ clearMedia: true });
   });
-  $("restart").addEventListener("click", async () => {
-    if ($("restart").disabled) return;
-    if (options.open) options.close();
-    if (deferredDisc) {
-      await act(() => selectDisc({ entry: deferredDisc }));
-      return;
-    }
-    if (sessionStarted) enableAudio();
-    const revision = pauseRevision;
-    const boot = reset();
-    const generation = bootGeneration;
-    await boot;
-    if (pauseRevision === revision && generation === bootGeneration && !document.hidden && !$("help").open &&
-        sessionStarted && bootValid && !selectionError() && playerInputReady() && canExecute() && !$("settings").open && view === "play") {
-      await act(startPlaying);
-    }
-  });
   $("step").addEventListener("click", () => act(() => emulator.step()));
   $("run").addEventListener("click", () => act(() => {
     const count = Number($("count").value);
@@ -1518,6 +1921,7 @@ try {
     return emulator.run_steps(count);
   }));
   $("bios").addEventListener("change", () => {
+    if (restoringSession) return;
     const file = $("bios").files[0];
     if (!file) return;
     if (biosPicker.open) biosPicker.close();
@@ -1613,12 +2017,12 @@ try {
   }
   $("screen").addEventListener("blur", releaseButtons);
   window.addEventListener("blur", releaseButtons);
-  window.addEventListener("pagehide", () => { void pause({ checkpoint: true }).catch(() => {}); });
+  window.addEventListener("pagehide", () => { if (!visibilityPause) void pause({ checkpoint: true, intent: playing || pickerPlaying }).catch(() => {}); });
   document.addEventListener("visibilitychange", async () => {
     if (document.hidden) {
       if (visibilityPause) return;
       const wasPlaying = playing;
-      const paused = act(() => pause({ checkpoint: true }), { clearError: false });
+      const paused = act(() => pause({ checkpoint: true, intent: wasPlaying || pickerPlaying }), { clearError: false });
       if (wasPlaying) visibilityPause = paused;
       return;
     }
@@ -1635,7 +2039,9 @@ try {
   await restoreDiscSelection();
   await restoreBios();
   requestAnimationFrame(animate);
+  await resumeSession();
   $("controls").disabled = false;
+  setInterval(() => { if (playing && !checkpointWrite) void checkpoint(); }, 30000);
   $("debug-controls").disabled = false;
   $("fixture").disabled = false;
   $("backup-controls").disabled = false;

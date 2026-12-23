@@ -115,11 +115,13 @@
               </div>
             </div>
           </div>
+          <p id="state-status" class="display-status" role="status"></p>
           <dialog id="player-options" aria-labelledby="options-title">
             <form method="dialog" class="dialog-header">
               <h2 id="options-title">Player settings</h2>
               <button>Close</button>
             </form>
+            <button id="states" type="button" aria-haspopup="dialog" disabled>Save state</button>
             <button id="toggle-pads" type="button" aria-controls="touch-controls">Hide touch pads</button>
             <label for="direction">Direction control</label>
             <select id="direction">
@@ -306,6 +308,39 @@
       <p id="bios-library-status" role="status"></p>
       <p class="media-library-note">Copies stay in this browser for this site. Removing a copy leaves your original file and console saves intact. Browser storage can be cleared or unavailable, so keep your original files.</p>
     </dialog>
+    <dialog id="state-picker" aria-labelledby="state-heading">
+      <div class="dialog-header">
+        <h2 id="state-heading">Save state</h2>
+        <form method="dialog"><button id="state-close" autofocus>Close</button></form>
+      </div>
+      <fieldset>
+        <div id="state-current">
+          <div id="state-list"></div>
+          <div class="backup-actions">
+            <button id="state-save" class="primary" disabled>Save</button>
+            <fieldset id="state-existing" class="backup-actions" disabled>
+              <button id="state-load">Load</button>
+              <button id="state-export">Export</button>
+              <button id="state-delete">Delete</button>
+            </fieldset>
+          </div>
+          <p><label>Import state <input type="file" id="state-import" accept=".srs"></label></p>
+        </div>
+        <p id="state-no-game" hidden>Open a game to save, load or import states.</p>
+        <button id="state-retry" hidden>Retry list</button>
+        <details id="state-other" hidden>
+          <summary>Other games and configurations (<span id="state-other-count"></span>)</summary>
+          <p>All games share 16 slots. You can export or delete these states without opening the matching media.</p>
+          <div id="state-other-list"></div>
+        </details>
+        <details id="state-recovery" hidden>
+          <summary>Recovery from last load</summary>
+          <p>Download these files and import them in Advanced → Save management to recover shared console data.</p>
+          <div id="recovery-files" class="backup-actions"></div>
+        </details>
+      </fieldset>
+      <p id="state-message" role="status"></p>
+    </dialog>
     <dialog id="help" aria-labelledby="help-heading">
       <div class="dialog-header">
         <h2 id="help-heading">Help</h2>
@@ -318,6 +353,9 @@
       <p>Choose D-pad, Fixed joystick (centered) or Floating joystick (starts under your thumb). Drag in any of eight directions. Both sticks send digital presses. Hide touch pads to make room for the picture and use Show touch pads to bring them back. Connecting a controller leaves the layout unchanged.</p>
       <p>This browser remembers volume, mute, filter, direction control and pad visibility when local preferences are available.</p>
       <p>The first two gamepads fill free ports. Standard buttons 0–5 map to A/B/C/X/Y/Z, 7/6 to L/R, 9 to Start and 12–15 to the D-pad. On touch screens, slide across the D-pad to press diagonals and hold several buttons at once.</p>
+      <h3>Save state and resume</h3>
+      <p>On touch and smaller screens, choose More → Save state. On wide desktops, choose Save state on the toolbar. Choose New state or a preview and press Save. Only Load restores a state. Loading replaces shared saves and clock settings. Download the previous data from Recovery before loading again. Export your states before clearing browser storage.</p>
+      <p>One separate checkpoint remembers Play or Pause and the selected target. Reopening needs the same local media, timing, cartridge and unchanged console saves. Reset discards that checkpoint. A sudden exit may lose the last 30 seconds or more. Select Enable audio after automatic playback starts.</p>
       <h3>Install and play offline</h3>
       <p>On Android, open the browser menu and choose Install app or Add to Home screen. In Safari on iPhone or iPad, choose Share → Add to Home Screen. On desktop, look for Install in the address bar or browser menu.</p>
       <p>Open the player online first and wait for “Ready for offline use” here. Only the player is cached. Bring your own authorized media. Installed apps may have separate storage, so check your libraries and saves in the app before going offline.</p>

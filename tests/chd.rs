@@ -191,6 +191,28 @@ fn hle_guest_fifo_scu_dma_irq_and_cdda_are_identical_without_sidecars() {
     }
 }
 #[test]
+fn restore_requires_the_identical_chd_container() {
+    let mut machine = Machine::new();
+    machine
+        .reset_media(Media::chd(&fixture("mixed-cdlz")).unwrap())
+        .unwrap();
+    machine.run_steps(10000).unwrap();
+    let state = machine.save_state().unwrap();
+    let mut resumed = machine.prepare_state(&state).unwrap();
+    for _ in 0..30 {
+        machine.run_steps(10000).unwrap();
+        resumed.run_steps(10000).unwrap();
+    }
+    assert_eq!(resumed.bus().read32(0x06010020), Ok(0x600D));
+    assert!(machine.save_state().unwrap() == resumed.save_state().unwrap());
+    // Same decoded sectors and layout, different container bytes.
+    machine
+        .reset_media(Media::chd(&fixture("mixed-cdzl")).unwrap())
+        .unwrap();
+    assert!(machine.prepare_state(&state).is_err());
+}
+
+#[test]
 fn retained_chd_reset_reuses_the_same_boot_and_media_contract() {
     let mut m = Machine::new();
     m.reset_media(Media::chd(&fixture("mixed-cdlz")).unwrap())

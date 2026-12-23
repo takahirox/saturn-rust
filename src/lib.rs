@@ -28,6 +28,7 @@ mod reset_tests;
 pub mod scu;
 pub mod smpc;
 pub mod sound;
+mod state;
 pub mod timing;
 pub mod vdp1;
 pub mod vdp2;
@@ -51,7 +52,7 @@ pub const FIXTURE: [u16; 9] = [
     0xE005, 0x70FF, 0x6103, 0xA001, 0x7103, 0xE163, 0x0009, 0xAFFE, 0x0009,
 ];
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum BootMode {
     HlePrototype,
     ExternalBios,
@@ -714,7 +715,7 @@ impl From<CpuError> for MachineError {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct CpuBoundary {
     dma: bool,
     nmi: bool,
@@ -724,15 +725,16 @@ struct CpuBoundary {
 
 // Keep continuations inline because these paths run at instruction frequency.
 #[allow(clippy::large_enum_variant)]
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum CachedIssue {
     Branch(CachedBranch),
     Load(CachedLoad),
     Store(CachedStore),
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub struct Machine {
+    #[serde(skip)]
     private_poll: bus::private_poll::Context,
     #[cfg(any(test, feature = "kernel-experiment"))]
     one_tick_worker_wait: bool,
@@ -767,6 +769,7 @@ pub struct Machine {
     cached_issue: [Option<CachedIssue>; 2],
     slave_poll_retry: u64,
     cpu_reset_vectors: [Option<onchip::ResetRequest>; 2],
+    #[serde(skip)]
     fault: Option<MachineError>,
     fast: fast::Fast,
 }

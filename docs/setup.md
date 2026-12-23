@@ -266,8 +266,16 @@ The disc library stores original files in the Origin Private File System
 site storage when the browser supplies one. Copies use the site's local
 quota. Clearing site data can remove them, so keep the originals. If saving
 fails, the accepted disc stays available for that session and the player
-shows a warning. Other ROMs, traces, expansion RAM and save states stay in
-session memory. The player fetches public static runtime assets and has no
+shows a warning. Other ROMs and traces stay in session memory.
+
+The player stores up to 16 manual [save states](save-states.md) across games
+and one automatic checkpoint in IndexedDB for this browser and origin.
+Snapshots include expansion RAM when installed, shared console saves and
+clock settings. They require the matching media and do not contain whole
+disc images or BIOS files. Clearing site data or browser eviction can remove
+them. Export manual states you want to keep and treat exports as private.
+
+The player fetches public static runtime assets and has no
 upload, network sync, analytics, CDN or automatic BIOS/game downloads. Local
 media work offline after the runtime loads. Licensed sample discs in the
 static tree are available for explicit use and fixture reproduction.

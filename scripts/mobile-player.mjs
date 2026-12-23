@@ -185,6 +185,10 @@ export async function mobilePlayer(browser, url) {
       await page.locator("#disc-choose").tap();
       const [picker] = await Promise.all([page.waitForEvent("filechooser"), page.locator("#disc-open-local").tap()]);
       await picker.setFiles("web/prism-courier.iso");
+      await page.waitForFunction(() => !document.getElementById("play").disabled);
+      // Storage notices can push Play entirely offscreen. Reproduce a
+      // partially scrolled player without relying on Playwright auto-scroll.
+      await page.evaluate(() => scrollTo(0, 100));
       await page.locator("#play").tap();
       await page.waitForFunction(() => document.getElementById("empty-state").hidden);
       assert.equal(await page.evaluate(() => scrollY), 0, "Play returns from Media to the full-height stage");
@@ -317,9 +321,27 @@ export async function mobilePlayer(browser, url) {
     await settleLayout();
     assert(await picture.evaluate(node => node.getBoundingClientRect().bottom <= 0),
       "Resizing after scrolling down to media leaves the player offscreen");
+    // Let the user select the validation error before session retirement triggers reset.
+    await page.evaluate(async () => {
+      const { emulator } = await import("./app.js");
+      const saveState = emulator.saveState;
+      emulator.saveState = async function (action, ...args) {
+        if (action === "forget") {
+          emulator.saveState = saveState;
+          await new Promise(resolve => { window.releaseForget = resolve; });
+        }
+        return saveState.call(this, action, ...args);
+      };
+    });
     await page.locator("#bios").setInputFiles({ name: "bad.bin", mimeType: "application/octet-stream", buffer: Buffer.alloc(1) });
+    await page.waitForFunction(() => Boolean(window.releaseForget));
     await page.locator("#error").waitFor();
-    assert.match(await selectText("#error"), /raw/);
+    const selectedError = await selectText("#error");
+    assert.match(selectedError, /raw/);
+    await page.evaluate(() => window.releaseForget());
+    await page.waitForFunction(() => document.getElementById("player-status").textContent === "Stopped");
+    assert.equal(await page.evaluate(() => getSelection().toString()), selectedError,
+      "Reset preserves the selected BIOS error text");
     await more.click();
     await page.locator("#open-help").press("Enter");
     const selectedHelp = await selectText("#help p");

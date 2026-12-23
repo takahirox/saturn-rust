@@ -46,6 +46,7 @@ mod sound_tests;
 #[cfg(test)]
 #[path = "store_tests.rs"]
 mod store_tests;
+mod validation;
 #[cfg(test)]
 #[path = "vdp1_tests.rs"]
 mod vdp1_tests;
@@ -60,7 +61,7 @@ mod write_buffer_tests;
 #[path = "vdp2_tests.rs"]
 mod vdp2_tests;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Operation {
     ClearNmi,
     InterruptVector(u8, u8), // accepted level, architectural vector
@@ -77,7 +78,7 @@ enum Operation {
     DiscardPrefetch,
     WriteContext(u32, Option<u8>),
 }
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Transfer {
     pub(super) address: u32,
     pub(super) width: usize,
@@ -94,13 +95,21 @@ pub(super) struct Transfer {
 }
 /// A buffered SH-2 store is at most one longword, hence at most four
 /// physical byte beats. Keep its payload inline through acceptance/drain.
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct WriteBeats {
     transfers: [Transfer; 4],
     head: usize,
     end: usize,
 }
 impl WriteBeats {
+    fn state_valid(&self) -> bool {
+        self.head < self.end
+            && self.end <= self.transfers.len()
+            && self
+                .iter()
+                .all(|t| t.write.is_some() && matches!(t.width, 1 | 2 | 4))
+    }
+
     fn len(&self) -> usize {
         self.end - self.head
     }
@@ -130,7 +139,7 @@ impl FromIterator<Transfer> for WriteBeats {
         beats
     }
 }
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct ClockJournal {
     // An instruction cannot change the board clock between two adjacent
     // operations except by suspending in the journal. Keep a run start only
@@ -140,6 +149,19 @@ struct ClockJournal {
     phase: usize,
 }
 impl ClockJournal {
+    fn state_valid(&self, cursor: usize) -> bool {
+        let Some(last) = self.observed_through else {
+            return self.phases.is_empty() && self.phase == 0;
+        };
+        last <= cursor
+            && self.phases.len().checked_sub(1) == Some(self.phase)
+            && self.phases[self.phase].0 <= last
+            && self
+                .phases
+                .windows(2)
+                .all(|pair| pair[0].0 < pair[1].0 && pair[0].1 < pair[1].1)
+    }
+
     fn same_shifted(&self, prior: &Self, elapsed: u64) -> bool {
         let Self {
             phases,
@@ -191,7 +213,7 @@ fn clocks_until(completes: u64, main: u64) -> u32 {
     completes.wrapping_sub(main).try_into().unwrap_or(0)
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct PipelineWait {
     requested: u32,
     completes: u64,
@@ -214,7 +236,7 @@ impl PipelineWait {
     }
 }
 
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) struct Journal {
     irq: Option<InterruptRequest>,
     nmi_cleared: bool,
@@ -234,8 +256,50 @@ pub(super) struct Journal {
     write_accepted: bool,
     write_context: (u32, Option<u8>),
     current_operation: Option<Operation>,
+    #[serde(skip)]
+    replay: Replay,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+enum Replay {
+    #[default]
+    Live,
+    Checking,
+    Mismatch,
 }
 impl Journal {
+    fn state_valid(&self) -> bool {
+        let valid_result = |r: &Result<u32, u32>| {
+            r.as_ref()
+                .err()
+                .is_none_or(|&i| (i as usize) < self.errors.len())
+        };
+        self.cursor <= self.operations.len()
+            && !self.synchronous_stack
+            && !self.errors.contains(&BusError::Pending)
+            && self.clocks.state_valid(self.cursor)
+            && self.operations.iter().all(|(op, r)| match op {
+                Operation::Read(..)
+                | Operation::DmaRead(..)
+                | Operation::Write(..)
+                | Operation::StackWrite(..) => valid_result(r),
+                Operation::BreakPending
+                | Operation::InstructionBreak(..)
+                | Operation::MemoryAccess(..) => matches!(r, Ok(0..=1)),
+                Operation::InterruptVector(..) => matches!(r, Ok(0..=255)),
+                _ => *r == Ok(0),
+            })
+            && self
+                .beats
+                .iter()
+                .all(|(t, r)| matches!(t.width, 1 | 2 | 4) && valid_result(r))
+            && self.waiting.is_none_or(|t| matches!(t.width, 1 | 2 | 4))
+            && self
+                .pending_write
+                .as_ref()
+                .is_none_or(WriteBeats::state_valid)
+    }
+
     fn clone_into_storage(&self, mut storage: Self) -> Self {
         let Self {
             irq,
@@ -256,6 +320,7 @@ impl Journal {
             write_accepted,
             write_context,
             current_operation,
+            replay,
         } = self;
         let ClockJournal {
             phases,
@@ -289,15 +354,31 @@ impl Journal {
             write_accepted: *write_accepted,
             write_context: *write_context,
             current_operation: *current_operation,
+            replay: *replay,
         }
     }
 
     #[inline]
     fn replay_operation(&mut self, op: Operation) -> Option<Result<u32, BusError>> {
         if let Some(&(recorded, result)) = self.operations.get(self.cursor) {
-            assert_eq!(op, recorded, "instruction replay changed its bus sequence");
+            if op != recorded {
+                assert!(
+                    self.replay != Replay::Live,
+                    "instruction replay changed its bus sequence"
+                );
+                self.replay = Replay::Mismatch;
+                return Some(Ok(0));
+            }
             self.cursor += 1;
             return Some(self.resolve_result(result));
+        }
+        if self.replay != Replay::Live
+            && (self.replay == Replay::Mismatch || self.current_operation != Some(op))
+        {
+            // Some local operations are infallible. Return a neutral result
+            // and keep the mismatch sticky until the probe exits.
+            self.replay = Replay::Mismatch;
+            return Some(Ok(0));
         }
         self.beat_cursor = 0;
         self.current_operation = Some(op);
@@ -334,7 +415,9 @@ impl Journal {
             write_accepted,
             write_context,
             current_operation,
+            replay,
         } = self;
+        debug_assert!(*replay == Replay::Live);
         let shifted = |op| match op {
             Operation::MemoryAccess(address, write, at) => {
                 Operation::MemoryAccess(address, write, at + elapsed)
@@ -387,10 +470,14 @@ impl Journal {
 
     fn schedule_beat(&mut self, transfer: Transfer) -> Result<u32, BusError> {
         if let Some(&(recorded, result)) = self.beats.get(self.beat_cursor) {
-            assert_eq!(
-                transfer, recorded,
-                "instruction replay changed its physical bus sequence"
-            );
+            if transfer != recorded {
+                assert!(
+                    self.replay != Replay::Live,
+                    "instruction replay changed its physical bus sequence"
+                );
+                self.replay = Replay::Mismatch;
+                return Err(BusError::Pending);
+            }
             self.beat_cursor += 1;
             return self.resolve_result(result);
         }
@@ -411,7 +498,7 @@ impl Journal {
         result.map_err(|index| self.errors[index as usize])
     }
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 enum Owner {
     Vector(Processor, u8),
     Cpu(Processor),
@@ -424,12 +511,13 @@ enum Owner {
 }
 #[derive(Clone)]
 #[cfg_attr(test, derive(PartialEq))]
+#[derive(serde::Serialize, serde::Deserialize)]
 struct BufferedWrite {
     dmac: bool,
     beats: WriteBeats,
     context: (u32, Option<u8>),
 }
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct Active {
     owner: Owner,
     transfer: Transfer,
@@ -440,26 +528,27 @@ impl Active {
         clocks_until(self.completes, clock)
     }
 }
+#[derive(serde::Serialize, serde::Deserialize)]
 struct ScuUnit {
     cycle: crate::scu::DmaCycle,
     width: usize,
     offset: usize,
     sampled: u32,
 }
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct DmacWriteWait {
     unit: crate::onchip::PendingWriteKey,
     operation: Operation,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct DmacReadWait {
     unit: crate::onchip::PendingWriteKey,
     operation: Operation,
     transfer: Transfer,
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Transactions {
     journals: [RefCell<Journal>; 4],
     #[cfg(test)]
@@ -505,7 +594,100 @@ pub(super) struct Transactions {
     scu_read_ahead: [u32; 3],
 }
 
-#[derive(Default)]
+impl ScuUnit {
+    fn physical_cycle(&self) -> crate::scu::DmaCycle {
+        crate::scu::DmaCycle {
+            channel: self.cycle.channel,
+            address: self.cycle.address + self.offset as u32,
+            width: self.width,
+            value: self.cycle.value.map(|v| {
+                let shift = (self.cycle.width - self.offset - self.width) * 8;
+                (v >> shift)
+                    & if self.width == 4 {
+                        u32::MAX
+                    } else {
+                        (1 << (self.width * 8)) - 1
+                    }
+            }),
+        }
+    }
+}
+
+impl Transactions {
+    pub(super) fn state_valid(&self, scu: &Scu) -> bool {
+        if !self.journals.iter().all(|j| j.borrow().state_valid())
+            || !self.writes.iter().flatten().all(|w| w.beats.state_valid())
+            || !self
+                .reset_drains
+                .iter()
+                .flatten()
+                .all(|t| matches!(t.width, 1 | 2 | 4))
+        {
+            return false;
+        }
+        for (channel, unit) in self.scu_units.iter().enumerate() {
+            let Some(unit) = unit else { continue };
+            if unit.cycle.channel != channel
+                || !scu.cycle_valid(unit.cycle)
+                || !matches!(unit.width, 1 | 2 | 4)
+                || unit.width > unit.cycle.width
+                || unit.offset >= unit.cycle.width
+                || !unit.offset.is_multiple_of(unit.width)
+            {
+                return false;
+            }
+        }
+        let valid_grant = |a: &Active| {
+            let t = a.transfer;
+            match a.owner {
+                Owner::Scu => self.scu.is_some_and(|cycle| {
+                    t.width == cycle.width
+                        && t.address == cycle.address
+                        && t.write == cycle.value
+                        && if cycle.width == 0 {
+                            scu.cycle_valid(cycle)
+                        } else {
+                            self.scu_units
+                                .get(cycle.channel)
+                                .and_then(Option::as_ref)
+                                .is_some_and(|unit| unit.physical_cycle() == cycle)
+                        }
+                }),
+                Owner::Refresh => t.width == 0,
+                Owner::Vector(p, level) => {
+                    t.width == 0
+                        && self.journals[p as usize]
+                            .borrow()
+                            .vector_waiting
+                            .is_some_and(|(accepted, _)| level == accepted)
+                }
+                Owner::WriteBuffer(p, _) => self.writes[p as usize]
+                    .as_ref()
+                    .is_some_and(|w| w.beats.front() == Some(&t)),
+                Owner::Cpu(p) | Owner::Dmac(p) => {
+                    let index = p as usize
+                        + if matches!(a.owner, Owner::Dmac(_)) {
+                            2
+                        } else {
+                            0
+                        };
+                    self.journals[index].borrow().waiting == Some(t)
+                }
+                Owner::WriteAccept(..) | Owner::ResetDrain(_) => matches!(t.width, 1 | 2 | 4),
+            }
+        };
+        self.scu.is_some() == self.active.as_ref().is_some_and(|a| a.owner == Owner::Scu)
+            && self.active.as_ref().is_none_or(valid_grant)
+            && self.internal.iter().flatten().all(|a| {
+                matches!(
+                    a.owner,
+                    Owner::Cpu(_) | Owner::Dmac(_) | Owner::WriteAccept(..)
+                ) && valid_grant(a)
+            })
+    }
+}
+
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(crate) struct InlineProgress {
     pub reference: u64,
     pub ready: Option<u64>,
@@ -529,6 +711,9 @@ impl ScheduledMemory<'_> {
         if let Some(result) = journal.replay_operation(op) {
             #[cfg(any(test, feature = "kernel-experiment"))]
             {
+                if journal.replay != Replay::Live {
+                    return result.unwrap();
+                }
                 let count = &transactions.local_journal_counts[1];
                 count.set(count.get() + 1);
             }
@@ -741,6 +926,16 @@ impl Memory for ReplayMemory<'_> {
         let memory = self.0.borrow();
         let mut journal = memory.0.bus.transactions.journals[memory.0.journal_index()].borrow_mut();
         let cursor = journal.cursor;
+        if journal.replay != Replay::Live
+            && journal
+                .clocks
+                .phases
+                .first()
+                .is_none_or(|&(first, _)| first > cursor)
+        {
+            journal.replay = Replay::Mismatch;
+            return Some(memory.0.bus.main_clocks);
+        }
         Some(journal.clocks.observe(cursor, memory.0.bus.main_clocks))
     }
     fn sh2_fetch_slots(&self) -> bool {
@@ -1924,6 +2119,21 @@ impl Bus {
                 .completed,
         )
     }
+    // A private branch can only be suspended on its bounded IF wait.
+    pub(super) fn cached_branch_window(&self, index: usize) -> Option<(u64, u64)> {
+        let journal = self.transactions.journals[index].borrow();
+        let (wait, end) = if let Some(wait) = journal.pipeline_wait {
+            (wait.requested, wait.completes)
+        } else if let [(Operation::PipelineWait(wait), Ok(0))] = journal.operations.as_slice() {
+            (*wait, self.main_clocks)
+        } else {
+            return None;
+        };
+        let start = end.checked_sub(u64::from(wait))?;
+        ((1..=8).contains(&wait) && (start..=end).contains(&self.main_clocks))
+            .then_some((start, end))
+    }
+
     pub(super) fn queue_cached_pipeline_wait(&mut self, processor: Processor, clocks: u32) {
         let journal = self.transactions.journals[processor as usize].get_mut();
         debug_assert!(journal.pipeline_wait.is_none() && !journal.completed && clocks != 0);
@@ -2900,20 +3110,7 @@ impl Bus {
                 });
                 first = unit.offset == 0;
                 last = unit.offset + unit.width == unit.cycle.width;
-                crate::scu::DmaCycle {
-                    channel: cycle.channel,
-                    address: unit.cycle.address + unit.offset as u32,
-                    width: unit.width,
-                    value: unit.cycle.value.map(|v| {
-                        let shift = (unit.cycle.width - unit.offset - unit.width) * 8;
-                        (v >> shift)
-                            & if unit.width == 4 {
-                                u32::MAX
-                            } else {
-                                (1 << (unit.width * 8)) - 1
-                            }
-                    }),
-                }
+                unit.physical_cycle()
             };
             let mut remaining = 2;
             if cycle.width != 0 {

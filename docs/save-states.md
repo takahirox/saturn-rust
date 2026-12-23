@@ -1,0 +1,182 @@
+# Saturn state files and resume
+
+A save state belongs to one console configuration and its mounted media.
+The browser retains up to 16 manual entries across all games, one automatic
+checkpoint and one set of pre-load recovery files per origin. To free a slot
+without the original media, open **Save state → Other games and configurations**.
+Use the preview and date to choose a state, export it and confirm deletion.
+Only entries matching the active game and configuration can be loaded or
+overwritten. The picker pauses playback and restores the prior Play
+or Pause intent on close. Selecting a preview only chooses the destination.
+Save overwrites that destination or creates an entry for **New state**.
+Import always creates another entry after checking both owners and rendering
+the preview. Delete requires confirmation. Export before clearing site data.
+
+## Playback boundary
+
+The playback Worker serializes commands. It finishes an in-flight field,
+takes canonical Sound back (including recorded writes and pending sample
+work), and waits for the bounded presentation and PCM receipts. In relaxed
+playback the active Sound owner returns its state at the final field clock
+after the preceding writes and PCM replies. Main checks the reply count
+before accepting the delta. A failed return or missing audio falls back to
+local replay of the outstanding interval, which can still stall playback.
+A Sound acknowledgment fences earlier replies before encoding. A renderer
+request follows the last flushed video chunk on the same ordered channel.
+The renderer checks the field count and captures its own raster, scanout,
+sprites and memory. The board keeps its producer-side journal state.
+Neither side advances to the next field during capture. The Worker can
+restart playback while hashing and saving the owned bytes.
+
+The board includes both SH-2s, caches and pipeline state, readiness clocks,
+pending bus transactions, interrupt sampling, DMA, SCU, RAM, cartridge,
+CD block and audio, VDPs, 68000 and SCSP, SMPC and RTC. The machine retains
+emulated PCM still in the device. Host input levels, AudioWorklet buffers,
+browser pacing, generated code, lookup templates and retained rendering
+optimizations are excluded. Controller protocol work already sampled by
+the guest remains part of the device. The CPU compiler starts with an
+empty map and fresh profiling data. If compilation failed before capture,
+resident workloads stay on lean timing after restore. Fresh video row
+caches rebuild on scanout. The SH-2 cache keeps its resident instructions,
+but its process-local code revision is written as zero and ignored on load.
+Rebuilt polling templates must check the actual instruction bytes again.
+
+Loading prepares a separate board against the already mounted immutable
+media and stages a separate renderer. The player validates both records,
+their shared raster position, clock, TV mode, rendering configuration and
+the output image before installation. Sound transport resets at the
+settled boundary. The renderer holds the old instance for rollback while
+the console transaction runs. Presentation sequence numbers
+remain monotonic, a new epoch rejects old input and output, and the page
+clears held input and queued audio before showing the restored pixels.
+Automatic playback waits for user activation to enable audio.
+
+## Version 1
+
+The portable browser envelope is at most 32 MiB plus 44 bytes. It contains
+eight ASCII bytes `SRPLAY01`, a big-endian u32 board length, the board,
+the renderer, then a SHA-256 digest of all preceding bytes. Each inner
+record has a 16 MiB limit, an eight-byte tag (`SRMACH04` or `SRVIDE01`),
+32 identity bytes (zero for the renderer), fixed-width little-endian
+bincode 1 data and a little-endian CRC-32/ISO-HDLC of the preceding record
+bytes. Reject trailing bytes, incompatible tags and failed integrity or
+device shape checks. Checksums detect corruption and do not authenticate
+a sender. Only import trusted files.
+
+Compatibility follows the serialized Rust field order, enum variants and
+execution semantics. Bump the tags for incompatible changes. There is no
+migration from unknown versions. Board revision 04 preserves the Wasm
+compiler fallback decision that determines lean playback timing. Earlier
+revisions lack this decision and are rejected. The board also records when
+Sound last restarted so its local time can be checked against the board
+clock even after SYSRES or a PLL change.
+The board retains each controller protocol and any sampled handshake
+packet. Live buttons, axes and triggers return to neutral.
+
+The identity binds boot mode, cartridge,
+fast and lean switches, video transport, TV standard, region, target and
+build features to the SHA-256 digests of the BIOS and mounted medium when
+present. For lean playback the identity also distinguishes the tail-call
+and compatible Wasm builds. A missing tail-call instruction can force a
+resident loop back to lean timing on a later field. Each build rejects
+lean states from the other build and older lean states that omit the
+variant. Timed playback remains compatible across these builds.
+
+A resolved track layout includes timing, indices, modes, flags,
+offsets and strides. Hash each referenced file, the CHD container or ISO,
+and any SRW1 data. Cache the digest with the immutable medium. File names
+alone cannot establish a match. Reattachment preserves cover, recognition,
+pickup and FIFO state. No whole images or firmware are bundled, although
+RAM and buffered sectors can contain parts of them.
+
+## Storage and recovery
+
+Schema 2 adds a states store beside the unchanged version 1 battery records
+in IndexedDB. Manual Blobs and the small index of 160×120 RGBA previews
+commit together with strict durability. The automatic record contains its
+own Blob, generation, media selection IDs, cartridge, timing, playback
+intent, target ID and console revision. Checkpoint writes are serialized
+and coalesce pending transitions. They run shortly after Play, every 30
+seconds during play, on Pause, on live media changes and on visibility
+loss or departure when possible. Reset and media changes invalidate the
+old checkpoint in IndexedDB. While that write is pending, a temporary
+localStorage marker identifies the discarded timeline in case navigation
+interrupts the write. A killed process can interrupt the last save. The
+service worker caches only public runtime assets.
+
+A manual restore always asks before replacing shared progress. It checks
+the console revision and session generation inside the write transaction,
+stores the previous internal memory, Power Memory and clock recovery file,
+installs the replacement devices and retires the previous resume point.
+Use the three **Recovery** downloads with the ordinary raw import controls
+before loading again. Session-only mode cannot commit a restore.
+
+Automatic restore requires the retained library selections, timing and
+cartridge, a matching console revision, both backup images and the saved
+clock image before offline advancement. Successful restore continues
+emulated time at capture. Normal boot keeps the existing offline clock
+policy. A timestamp-only reanchor of unchanged data updates the matching
+checkpoint token atomically. Another writer, missing media, changed
+configuration, storage denial or a damaged state leaves the normal boot
+and selection controls available. Export current console data before
+reloading after a conflict. For quota errors export and delete unneeded
+states, then retry. Clearing site data removes all local copies.
+
+## Reproducing the checks
+
+Run `cargo test --locked --all-features --lib -- private_poll remote_sound_tests`
+for the fresh-process polling regression and Sound owner checks. Run
+`cargo test --locked --all-features --test save_states --test cdda --test chd --test scsp_dma`.
+These original guests exercise the two processors, ordered video and Sound,
+mid-transfer DMA and 68000 output, mixed data and audio, mid-sector
+de-emphasis, open cover and ejection, and media and format rejection.
+After the [web build](setup.md), run `node --test scripts/sh2-regions.test.mjs`
+to compare uninterrupted and restored ROM and writable loops on the
+compatible Wasm build without tail calls and check rejection of a resident
+lean state from the tail-call build. Run `npm run test:browser -- --group=pwa`
+for the state picker, interrupted transactions, cross-tab conflicts,
+configuration and media mismatches, and offline Play and Pause.
+The full browser suite also checks raw save management, local libraries,
+live disc exchange and playback.
+
+Run `BROWSER_CHANNEL=chrome node scripts/benchmark-player.mjs --scsp-checkpoints`
+to exercise the original scsp-clock guest through startup, two scheduled
+saves 30 seconds apart and Pause. The regression checks that Sound returns
+from the worker without local replay over the full interval. Timing is
+reported separately so a busy host does not set the performance target.
+
+## Local measurements
+
+On an Apple Silicon desktop host, the all-feature native Hardware Lab
+round trips used 5,353,953 to 5,364,232 bytes including Power Memory.
+One run took 14–15 ms to capture and about 12 ms to prepare. Concurrent
+test load increased individual observations to 29 ms.
+
+Browser capture time includes stopping at a field boundary, settling Sound,
+draining presentation, flushing console saves and capturing both records.
+The full request includes hashing and the IndexedDB commit. The longest
+presentation gap overlapping each request includes the next frame after
+the receipt. Playback can restart before the commit.
+
+In Chrome 159, scsp-clock advanced 1,794 fields in 30.002 seconds between
+scheduled saves. Sound returned once over that interval with zero local
+replays. The second scheduled save used 6,443,186 bytes, took 25.5 ms to
+capture and 35.6 ms through commit, and had a 31.4 ms presentation gap.
+The startup save had a 71.7 ms gap. Neither 31-second window added audio
+underflows or dropped frames. The earlier synchronous replay had produced
+a 1,907 ms gap and 75,264 additional underflow frames in review.
+
+The original runtime-loop workload in Chrome 159 with
+`node scripts/benchmark-player.mjs --states --warmup=30 --seconds=4 --runs=2`
+produced a 6,440,242-byte running checkpoint. Capture took 51.2 ms and
+the full request took 61.2 ms. The paused checkpoint took 12 and 19.4 ms
+respectively. Restore took 77.3 ms. Wasm linear memory high-water marks
+were 21,102,592 bytes for playback, 13,041,664 for video and 4,259,840 for
+Sound. These exclude JS, browser storage buffers and graphics allocations.
+The two windows averaged 59.5 fields/s with no observed audio drops or
+underflows. Maximum presentation gaps were 61.5 ms during the window with
+capture and 19 ms during the next window. The 30-second interval limits
+these hitches and write volume while leaving room for lifecycle saves.
+The player hashes large media on mount, which can increase load time.
+Pixel 7-class performance and installed mobile PWA storage behavior still
+need physical measurements.

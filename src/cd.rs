@@ -16,6 +16,9 @@ fn data_port(address: u32) -> bool {
 const HZ: u64 = 26_874_100;
 // Three stopped report intervals allow the guest to observe BUSY and WAIT.
 const RECOGNITION_CLOCKS: u32 = (HZ / 20) as u32;
+const COMMAND_CLOCKS: u32 = 1075;
+const SEEK_CLOCKS: u32 = 26_875;
+const AUTH_CLOCKS: u32 = (HZ * 2 / 75) as u32;
 const CMOK: u16 = 1;
 const DRDY: u16 = 2;
 const CSCT: u16 = 4;
@@ -34,7 +37,7 @@ const SELECTORS: usize = 24;
 // copy-clock count; retain this explicit deterministic timing policy.
 const COPY_CLOCKS: u32 = RAW_SECTOR as u32;
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Filter {
     start: u32,
     count: u32,
@@ -72,10 +75,11 @@ impl Filter {
         range && (subheader ^ (self.mode & 0x10 != 0))
     }
 }
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Sector {
     id: u64,
     fad: u32,
+    #[serde(with = "serde_big_array::BigArray")]
     raw: [u8; RAW_SECTOR],
 }
 impl Sector {
@@ -84,7 +88,7 @@ impl Sector {
     }
 }
 
-#[derive(Default)]
+#[derive(Default, serde::Serialize, serde::Deserialize)]
 struct SectorSearch {
     words: [u16; 3],
     matched_sector: Option<(usize, u64)>,
@@ -97,6 +101,7 @@ impl SectorSearch {
     };
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 enum TransferKind {
     Drive,
     DiscSectors,
@@ -110,7 +115,9 @@ impl TransferKind {
     }
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct Transfer {
+    #[serde(with = "serde_bytes")]
     bytes: Vec<u8>,
     position: usize,
     put: Option<(usize, usize, usize)>, // filter, count, retained sector length
@@ -119,6 +126,7 @@ struct Transfer {
     rw: Option<u64>,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 struct SelectorTransfer {
     source: usize,
     sectors: std::collections::VecDeque<u64>,
@@ -128,13 +136,15 @@ struct SelectorTransfer {
     clocks: u32,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
 struct QuietClocks {
     next_event: u32,
     elapsed: u32,
 }
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct CdBlock {
+    #[serde(skip)]
     media: Option<Media>,
     audio_track_at: Cell<Option<(u32, bool)>>,
     request: [u16; 4],
@@ -212,6 +222,7 @@ pub struct CdBlock {
 }
 // One reserved pool sector is reused at each drive deadline. Only the bounded
 // 256-entry public table and a parsed primary record survive a sector read.
+#[derive(serde::Serialize, serde::Deserialize)]
 struct DirectoryRead {
     selector: usize,
     extent: Option<File>,
@@ -222,12 +233,13 @@ struct DirectoryRead {
     fid: u32,
     files: Vec<File>,
 }
+#[derive(serde::Serialize, serde::Deserialize)]
 struct FileRead {
     file: File,
     logical_sector: u32,
     selector: u8,
 }
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct File {
     fad: u32,
     size: u32,
@@ -395,6 +407,160 @@ impl Default for CdBlock {
 }
 
 impl CdBlock {
+    fn drive_work_valid(&self) -> bool {
+        // Drive commands may wait behind an open cover even with no disc.
+        // Closing an empty drive discards them instead of starting recognition.
+        if let Some(packet) = self.deferred_drive
+            && (!(self.cover_open || self.recognition.is_some())
+                || !matches!(packet[0] >> 8, 0x04 | 0x10..=0x12))
+        {
+            return false;
+        }
+        let pickup_active = self.playing
+            || self.seeking != 0
+            || self.scan.is_some()
+            || self.authentication.is_some()
+            || self.directory_read.is_some()
+            || self.file_read.is_some();
+        if let Some(left) = self.recognition {
+            return (1..=RECOGNITION_CLOCKS).contains(&left)
+                && self.media.is_some()
+                && !self.tray_open()
+                && !pickup_active;
+        }
+        !pickup_active || (self.media.is_some() && !self.tray_open())
+    }
+
+    fn copy_valid(&self, job: &SelectorTransfer) -> bool {
+        if job.source >= SELECTORS
+            || usize::from(job.destination) >= SELECTORS
+            || !(1..=COPY_CLOCKS).contains(&job.clocks)
+            || !(1..=POOL).contains(&job.sectors.len())
+        {
+            return false;
+        }
+        // A concurrent delete or selector clear can remove queued sectors.
+        // Those IDs produce COPY_NG at their deadline. Surviving sectors
+        // must still occur in source order, with no repeated or future IDs.
+        let mut source = self.partitions[job.source].iter();
+        let mut seen = std::collections::HashSet::new();
+        job.sectors.iter().all(|&id| {
+            if id >= self.next_sector_id || !seen.insert(id) {
+                return false;
+            }
+            if !self.partitions.iter().flatten().any(|s| s.id == id) {
+                return true;
+            }
+            source
+                .find(|s| s.id == id)
+                .is_some_and(|s| job.uses_disc_sectors || !s.is_disc_derived())
+        })
+    }
+
+    fn transfer_valid(&self, t: &Transfer) -> bool {
+        let bytes = t.bytes.len();
+        if bytes == 0
+            || bytes > POOL * RAW_SECTOR
+            || t.position > bytes
+            || !t.position.is_multiple_of(2)
+        {
+            return false;
+        }
+        if let Some((filter, count, size)) = t.put {
+            return matches!(t.kind, TransferKind::HostSectors)
+                && t.delete.is_none()
+                && t.rw.is_none()
+                && filter < SELECTORS
+                && (1..=POOL).contains(&count)
+                && matches!(size, 2048 | 2336 | 2340 | 2352)
+                && bytes == count * size;
+        }
+        if matches!(t.kind, TransferKind::Drive) {
+            return t.delete.is_none()
+                && match t.rw {
+                    Some(seq) => bytes == 24 && seq < u64::MAX,
+                    None => bytes == 10 || (bytes <= 256 * 12 && bytes.is_multiple_of(12)),
+                };
+        }
+        if t.rw.is_some() {
+            return false;
+        }
+        // GET latches its bytes even if the sector length changes. In
+        // 2048 mode each Form 2 sector contributes another 276 bytes.
+        let valid_size = |count: usize| {
+            [2336, 2340, 2352].iter().any(|size| bytes == count * size)
+                || ((count * 2048..=count * 2324).contains(&bytes)
+                    && (bytes - count * 2048).is_multiple_of(276))
+        };
+        if let Some((index, ids)) = &t.delete {
+            let mut seen = std::collections::HashSet::new();
+            *index < SELECTORS
+                && (1..=POOL).contains(&ids.len())
+                && ids
+                    .iter()
+                    .all(|&id| id < self.next_sector_id && seen.insert(id))
+                && valid_size(ids.len())
+        } else {
+            (1..=POOL).any(valid_size)
+        }
+    }
+
+    fn timing_valid(&self) -> bool {
+        let standby = u64::from(self.standby_seconds) * HZ;
+        self.phase < HZ
+            && self.report_phase < HZ
+            && standby != 0
+            && self.pause_clocks <= standby
+            && self.seeking <= SEEK_CLOCKS + crate::cd_rw::PREROLL
+            && self
+                .authentication
+                .is_none_or(|(left, _)| (1..=AUTH_CLOCKS).contains(&left))
+            && self
+                .pending
+                .is_none_or(|(_, left)| self.enabled && (1..=COMMAND_CLOCKS).contains(&left))
+            && (!self.pending_cancelled || self.pending.is_some())
+            && self.rw.timing_valid()
+            && self.quiet_clocks.is_none_or(|quiet| {
+                // Deferred clocks must stop strictly before the first real edge.
+                self.enabled
+                    && self.can_defer_clocks()
+                    && quiet.elapsed > 0
+                    && quiet.elapsed < quiet.next_event
+                    && quiet.next_event
+                        == self.phase_deadline(
+                            self.command_deadline(u32::MAX),
+                            75 * u64::from(self.drive_speed()),
+                        )
+            })
+    }
+
+    pub(crate) fn state_valid(&self) -> bool {
+        let length = |n| matches!(n, 2048 | 2336 | 2340 | 2352);
+        let connector = |n| n == 255 || usize::from(n) < SELECTORS;
+        self.drive_work_valid()
+            && self.audio_index < 588
+            && matches!(self.speed, 1 | 2)
+            && self.timing_valid()
+            && length(self.get_length)
+            && length(self.put_length)
+            && self.filters.iter().all(|f| connector(f.yes) && connector(f.no))
+            && self.files.len() <= 256
+            && self
+                .directory_read
+                .as_ref()
+                .is_none_or(|d| d.selector < SELECTORS && d.files.len() <= 256)
+            && self.transfer.borrow().as_ref().is_none_or(|t| self.transfer_valid(t))
+            // Check the bounded PUT count before adding the host and
+            // directory reservations to the occupied partitions.
+            && self.used() <= POOL
+            && self.copying.as_ref().is_none_or(|job| self.copy_valid(job))
+    }
+
+    // Reattach without mounting: mount would reset the pickup and timed work.
+    pub(crate) fn reattach(&mut self, media: Option<&Media>) {
+        self.media = media.cloned();
+    }
+
     pub fn mount(&mut self, media: Media) {
         if self.cover_open {
             self.replace_open_media(Some(media));
@@ -836,7 +1002,7 @@ impl CdBlock {
                     self.hirq.set(self.hirq.get() & !CMOK);
                     // Bounded functional command latency within the documented
                     // command response envelope; no instantaneous host callback.
-                    self.pending = Some((self.request, 1075));
+                    self.pending = Some((self.request, COMMAND_CLOCKS));
                 }
             }
             _ => return Err(Self::error(address, 2)),
@@ -1660,9 +1826,9 @@ impl CdBlock {
                     .and_then(|m| m.track(start))
                     .is_some_and(|t| t.mode == TrackMode::Audio)
             {
-                crate::cd_rw::PREROLL + 26_875
+                crate::cd_rw::PREROLL + SEEK_CLOCKS
             } else {
-                26_875
+                SEEK_CLOCKS
             }
         };
         if self.init_flags & 2 != 0 && self.seeking > crate::cd_rw::PREROLL {
@@ -2199,7 +2365,7 @@ impl CdBlock {
                 self.repeat = 0;
                 self.repeats = 0;
                 self.phase = 0;
-                self.seeking = 26_875;
+                self.seeking = SEEK_CLOCKS;
                 self.playing = true;
                 self.retry_attempts = 0;
                 self.status = 4;
@@ -2329,7 +2495,7 @@ impl CdBlock {
                 self.authenticated = 0;
                 // Two 75 Hz frames are a bounded model latency, not a measured
                 // security-ring seek. Completion is separate from CMOK.
-                self.authentication = Some(((HZ * 2 / 75) as u32, result));
+                self.authentication = Some((AUTH_CLOCKS, result));
                 self.status = 0;
                 self.report(false);
             }
@@ -2485,7 +2651,7 @@ impl CdBlock {
                 }
                 self.at_home = false;
                 self.status = 4;
-                self.seeking = 26_875;
+                self.seeking = SEEK_CLOCKS;
             }
             0x12 => {
                 if self.media.is_none() {
@@ -2582,7 +2748,7 @@ impl CdBlock {
                     self.fad = job.next;
                     // Same deterministic seek policy as CD play/seek. No claim
                     // of measured head movement or console seek timing.
-                    self.seeking = 26_875;
+                    self.seeking = SEEK_CLOCKS;
                     self.status = 4;
                     return Some(false);
                 }
@@ -2639,6 +2805,131 @@ impl CdBlock {
 #[cfg(test)]
 mod quiet_clock_tests {
     use super::*;
+
+    #[test]
+    fn restore_rejects_invalid_copy_progress() {
+        let setup = |bus: &mut crate::bus::Bus| {
+            let cd = &mut bus.cd;
+            assert!(cd.execute([0x6400, 0, 0, 2]));
+            assert!(cd.execute([0x0600, 0, 0, 0]));
+            assert!(cd.execute([0x6501, 0, 0, 2]));
+        };
+        crate::state::assert_rejected_progress(setup, |bus| {
+            bus.cd.copying.as_mut().unwrap().sectors.clear();
+        });
+        crate::state::assert_rejected_progress(setup, |bus| {
+            bus.cd.copying.as_mut().unwrap().sectors[1] = 0;
+        });
+        let mut bus = crate::bus::Bus::default();
+        setup(&mut bus);
+        let cd = &mut bus.cd;
+        let reject = |change: fn(&mut SelectorTransfer)| {
+            let job = cd.copying.as_ref().unwrap();
+            let mut job = SelectorTransfer {
+                sectors: job.sectors.clone(),
+                ..*job
+            };
+            change(&mut job);
+            assert!(!cd.copy_valid(&job));
+        };
+        reject(|job| job.clocks = 0);
+        reject(|job| job.destination = SELECTORS as u8);
+        reject(|job| job.sectors[0] = 2);
+        reject(|job| job.sectors.swap(0, 1));
+        assert!(cd.execute([0x4800, 0, 0, 0]));
+        assert!(cd.state_valid());
+        cd.advance(COPY_CLOCKS);
+        assert_eq!(cd.copy_error, 1);
+    }
+
+    #[test]
+    fn restore_rejects_invalid_host_transfer_reservations() {
+        let setup = |bus: &mut crate::bus::Bus| {
+            assert!(bus.cd.execute([0x6400, 0, 0, 2]));
+            bus.cd.write16(WORD_DATA, 42).unwrap();
+        };
+        crate::state::assert_rejected_progress(setup, |bus| {
+            let t = bus.cd.transfer.get_mut().as_mut().unwrap();
+            t.bytes.truncate(2048);
+        });
+        crate::state::assert_rejected_progress(setup, |bus| {
+            let t = bus.cd.transfer.get_mut().as_mut().unwrap();
+            t.put.as_mut().unwrap().1 = usize::MAX;
+        });
+        let mut bus = crate::bus::Bus::default();
+        setup(&mut bus);
+        let cd = &mut bus.cd;
+        assert!(cd.execute([0x6000, 0x0300, 0, 0]));
+        assert!(cd.state_valid()); // retains the original 2048-byte length
+        cd.transfer.get_mut().as_mut().unwrap().position = 1;
+        assert!(!cd.state_valid());
+        cd.transfer.get_mut().as_mut().unwrap().position = 2;
+        for _ in 0..POOL - 2 {
+            let sector = cd.new_sector(0, [0; RAW_SECTOR]);
+            cd.partitions[0].push(sector);
+        }
+        assert!(cd.state_valid());
+        let sector = cd.new_sector(0, [0; RAW_SECTOR]);
+        cd.partitions[0].push(sector);
+        assert!(!cd.state_valid());
+    }
+
+    #[test]
+    fn restore_checks_mixed_form_get_delete_dimensions() {
+        let mut cd = CdBlock::default();
+        for form in [0, 0x20] {
+            let mut raw = [0; RAW_SECTOR];
+            raw[15] = 2;
+            raw[18] = form;
+            let sector = cd.new_sector(0, raw);
+            cd.partitions[0].push(sector);
+        }
+        assert!(cd.execute([0x6300, 0, 0, 2]));
+        assert!(cd.execute([0x6003, 0, 0, 0]));
+        assert!(cd.state_valid());
+        let t = cd.transfer.get_mut().as_mut().unwrap();
+        assert_eq!(t.bytes.len(), 2048 + 2324);
+        t.delete.as_mut().unwrap().1.pop();
+        assert!(!cd.state_valid());
+    }
+
+    #[test]
+    fn restore_rejects_invalid_cd_deadlines() {
+        let setup = |bus: &mut crate::bus::Bus| {
+            let cd = &mut bus.cd;
+            cd.set_quiet_clock_enabled(true);
+            cd.write16(REGISTERS + 0x24, 0).unwrap();
+            cd.advance(1);
+            assert_eq!(cd.clocks_to_event(), COMMAND_CLOCKS - 1);
+        };
+        for corrupt in [
+            (|cd: &mut CdBlock| cd.phase = HZ + 1) as fn(&mut CdBlock),
+            |cd| cd.report_phase = HZ,
+            |cd| cd.pending.as_mut().unwrap().1 = 0,
+            |cd| cd.pause_clocks = u64::MAX,
+            |cd| cd.quiet_clocks.as_mut().unwrap().elapsed = COMMAND_CLOCKS,
+            |cd| cd.quiet_clocks.as_mut().unwrap().next_event += 1,
+        ] {
+            crate::state::assert_rejected_progress(setup, |bus| corrupt(&mut bus.cd));
+        }
+    }
+
+    #[test]
+    fn restore_rejects_recognition_without_a_closed_drive_and_disc() {
+        crate::state::assert_rejected_progress(
+            |_| {},
+            |bus| bus.cd.recognition = Some(RECOGNITION_CLOCKS),
+        );
+        crate::state::assert_rejected_progress(
+            |bus| {
+                bus.cd.mount(Media::iso(&[0; 2048]).unwrap());
+                bus.cd.set_cover_open(true);
+                bus.cd.set_cover_open(false);
+                assert!(bus.cd.recognition.is_some());
+            },
+            |bus| bus.cd.cover_open = true,
+        );
+    }
 
     #[test]
     fn deferred_data_clocks_keep_the_sector_and_audio_track_boundary() {

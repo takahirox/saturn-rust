@@ -19,7 +19,7 @@ pub(crate) const INTERRUPT_LEVELS: [u8; 32] = [
     1, 1,
 ];
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum ScuError {
     Bus(BusError),
     IllegalDsp { pc: u8, instruction: u32 },
@@ -52,6 +52,7 @@ impl fmt::Display for ScuError {
 }
 impl std::error::Error for ScuError {}
 
+#[derive(serde::Serialize, serde::Deserialize)]
 pub struct Scu {
     channels: [dma::Channel; 3],
     dsp: dsp::Dsp,
@@ -90,6 +91,22 @@ impl Default for Scu {
 }
 
 impl Scu {
+    pub(crate) fn state_valid(&self) -> bool {
+        self.dsp_phase < 2
+            && self.timer0 < 1024
+            && self.timer1_set < 512
+            && self
+                .timer1_remaining
+                .is_none_or(|n| (1..=2048).contains(&n))
+            && self.irq_output == self.select_interrupt()
+            && self.dsp.state_valid()
+            && self
+                .channels
+                .iter()
+                .enumerate()
+                .all(|(i, channel)| channel.state_valid(i))
+    }
+
     /// ST-097 table 2.1. Only the master receives the SCU interrupt output.
     pub fn interrupt(&self) -> Option<(u8, u8)> {
         self.irq_output
