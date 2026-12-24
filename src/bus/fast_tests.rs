@@ -67,6 +67,55 @@ fn relaxed_cpu_stores_are_posted_and_the_next_external_access_waits() {
 }
 
 #[test]
+fn relaxed_sound_area_reads_wait_for_the_scsp_on_both_b_bus_halfwords() {
+    use crate::sound::{SCSP, SOUND_RAM};
+    // The reference SCU's calibration: every CPU read runs both 16-bit
+    // halves of the aligned longword at 24 clocks each (Mednafen/Beetle
+    // Saturn `SCU_FromSH2_BusRW_DB_u8/_u16/_u32`), whatever the cycle's own
+    // waits.
+    let mut bus = relaxed();
+    let mut at = 0;
+    for processor in [Processor::Master, Processor::Slave] {
+        for address in [SOUND_RAM | 0x2000_0000, SCSP | 0x2000_0400] {
+            at += 5_000;
+            bus.set_fast_cpu_time(processor, at);
+            bus.for_cpu(processor).read32(address).unwrap();
+            assert_eq!(bus.cpu_main_delay(processor, 1), 48);
+        }
+        for address in [SOUND_RAM | 0x2000_0002, SCSP | 0x2000_0408] {
+            at += 5_000;
+            bus.set_fast_cpu_time(processor, at);
+            bus.for_cpu(processor).read16(address).unwrap();
+            assert_eq!(bus.cpu_main_delay(processor, 1), 48);
+        }
+        at += 5_000;
+        bus.set_fast_cpu_time(processor, at);
+        bus.for_cpu(processor)
+            .read8(SOUND_RAM | 0x2000_0001)
+            .unwrap();
+        assert_eq!(bus.cpu_main_delay(processor, 1), 48);
+    }
+    // Stores stay posted, and other B-bus reads keep their own cycle.
+    at += 5_000;
+    bus.set_fast_cpu_time(Processor::Master, at);
+    bus.for_cpu(Processor::Master)
+        .write32(SOUND_RAM | 0x2000_0000, 0x1234_5678)
+        .unwrap();
+    assert_eq!(bus.cpu_main_delay(Processor::Master, 1), 2);
+    at += 5_000;
+    bus.set_fast_cpu_time(Processor::Master, at);
+    bus.for_cpu(Processor::Master).read32(TEXTURE).unwrap();
+    assert_eq!(bus.cpu_main_delay(Processor::Master, 1), 8);
+    // The exact scheduler's functional read keeps the serial charge.
+    let mut serial = Bus::default();
+    serial
+        .for_cpu(Processor::Master)
+        .read32(SOUND_RAM | 0x2000_0000)
+        .unwrap();
+    assert_eq!(serial.cpu_main_delay(Processor::Master, 1), 8);
+}
+
+#[test]
 fn exact_scheduler_functional_stores_keep_the_serial_charge() {
     // Relaxed playback may be selected while debugger steps or a fallback
     // field run the exact scheduler; only a relaxed field posts stores.

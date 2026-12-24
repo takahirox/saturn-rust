@@ -90,6 +90,9 @@ rotation line starts and coefficients that VDP2 kept for mosaic pictures:
 rotation pictures step once per raster line in either field. The same
 change plays through a track/index play end and shifts DAC18B output, so a
 restored title would continue differently. Earlier revisions are rejected.
+Within revision 06, the main CPU's wait for the SCSP on a sound-area read
+(#395) changes only the clocks charged to reads issued after a restore:
+boards written before it load unchanged.
 The board retains each controller protocol and any sampled handshake
 packet. Live buttons, axes and triggers return to neutral.
 
