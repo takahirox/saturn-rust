@@ -219,8 +219,9 @@ impl Cadence {
     /// A field is not a whole number of slices: equal periods differ by one.
     const JITTER: u64 = 2 * SLICE;
     /// No longer spacing is a period, which bounds what one record before
-    /// the owner's time can cost and what the owner holds: over two fields.
-    const LONGEST: u64 = 4096 * SLICE;
+    /// the owner's time can cost and what the owner holds: two PAL fields,
+    /// of about 2,105 slices each, and a little more.
+    const LONGEST: u64 = 4608 * SLICE;
 
     /// Two spacings of one period.
     fn same(a: u64, b: u64) -> bool {
@@ -387,8 +388,9 @@ impl RemoteOwner {
                     match record {
                         Record::Frontier(time) => self.reach(time, true)?,
                         Record::Write { time, .. } | Record::Enable { time, .. } => {
-                            self.missed |= self.costly(time);
+                            let costly = self.costly(time);
                             self.reach(time, false)?;
+                            self.missed |= costly;
                             self.quiet = false;
                             self.sound.replay(&record, &mut self.pcm)?;
                         }

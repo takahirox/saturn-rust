@@ -9634,11 +9634,11 @@ Main's side and the records are unchanged.
   from its expected time. With a margin above a quarter of the period it
   only follows. When Main's frontier passes an expected time by the margin
   without a read, the owner goes on to the next.
-- **How far.** No spacing above 4,096 slices, a little over two fields,
-  is a period, and no read after a handoff is kept: Sound's time begins
-  again at a system reset or a clock change, and the reads before it are
-  dropped at the next handoff. The owner is therefore never more than
-  4,096 slices ahead of a handoff, holds at most that much output, and a
+- **How far.** No spacing above 4,608 slices, two PAL fields and a
+  little more, is a period, and no read after a handoff is kept: Sound's
+  time begins again at a system reset or a clock change, and the reads
+  before it are dropped at the next handoff. The owner is therefore never more than
+  4,608 slices ahead of a handoff, holds at most that much output, and a
   record before its time costs at most that much Sound again. A host that
   settles Sound now and then, as the page does for a checkpoint every
   30 s, shows no period.
@@ -9715,9 +9715,12 @@ and return the same state or the same error:
   `reads_of_a_sound_whose_time_began_again_are_forgotten`.
 - `a_fault_met_ahead_is_left_to_the_record_that_reaches_it`: a 68000
   gives a DSP step a reserved input; the owner meets the fault ahead,
-  returns, and fails at the same record as the follower, with the same
-  output released, and both reject what follows alike.
-- `a_read_before_the_handoff_is_rejected_as_before`.
+  returns, and fails at the same record as the follower, twenty slices
+  into its advance, with the same output released; both reject what
+  follows alike and return the same Sound at the fault's time. An owner
+  with little time, which still has its plan at the fault, does the same.
+- `a_read_before_the_handoff_is_rejected_as_before` and
+  `a_write_that_is_rejected_is_not_held_against_the_owner`.
 - `any_course_of_records_and_any_time_to_spare_leave_the_follower_s_sound`:
   24 seeded courses of 60 intervals with periods of 40 to 1,754 slices,
   early, late and displaced reads, writes, enables, intervals Main
@@ -9732,15 +9735,17 @@ ahead beside one that follows: the machine must equal one with local
 Sound every field, for an owner with time to spare and for two slower
 ones, and while Main resolves the reads of every eighth field itself.
 
-Twenty-three deliberate faults each make a test fail: releasing output
+Twenty-eight deliberate faults each make a test fail: releasing output
 that no record confirmed; keeping output the host took, or the RAM, or
 the count of confirmed samples, across a return; planning again at every
 frontier; keeping the plan after a write ahead of the owner or after a
 return; no hold after an Abandon, after a costly read or write, or after
 a write; a limit without the margin, or passed by 64 slices; any spacing
 as a period; keeping the reads of an earlier Sound time; the speculative
-time reported by an idle owner; the old bookkeeping after a fault while
-following; no return after a fault met ahead; a miss held no longer than
+time reported by an idle owner; after a fault while following, the old
+bookkeeping as a whole, the records' time, the output or the plan kept;
+no return after a fault met ahead; a miss held no longer than
 a write; every read before the owner's time counted as a miss; a write
 that shortens a hold; undisturbed intervals counted when the owner did
-not run ahead; and a read before the handoff that underflows.
+not run ahead, or across a miss; a rejected write counted as a miss; and
+a read before the handoff that underflows.

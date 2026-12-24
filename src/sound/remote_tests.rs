@@ -389,7 +389,12 @@ fn the_owner_runs_no_further_ahead_than_the_longest_period() {
     let origin = bench.handoff(64);
     assert!(!bench.ahead.run_ahead(u32::MAX));
     assert!(bench.ahead.sound.time - origin < Cadence::LONGEST);
-    assert!(bench.ahead.marks.len() < 4096 && bench.ahead.pcm.len() < 8192);
+    assert!(bench.ahead.sound.time - origin > Cadence::LONGEST - 80 * SLICE);
+    assert_eq!(
+        bench.ahead.marks.len() as u64,
+        (bench.ahead.sound.time - origin) / SLICE
+    );
+    assert!(bench.ahead.pcm.len() < 2 * bench.ahead.marks.len());
     bench.write(origin + 4000 * SLICE, 0x1002, 1);
     bench.finish(origin + 4010 * SLICE);
     assert_eq!(bench.ahead.stats().rewinds, 1);
@@ -440,20 +445,71 @@ fn a_fault_met_ahead_is_left_to_the_record_that_reaches_it() {
     assert!(!bench.ahead.run_ahead(u32::MAX));
     assert_eq!(bench.ahead.stats().rewinds, 1);
     assert_eq!(bench.ahead.sound.time, bench.time);
-    bench.frontiers(sound * SLICE, 128, u32::MAX);
+    // The records stop twenty slices short of the fault, so the one that
+    // reaches it computes those first.
+    bench.frontiers((sound - 20) * SLICE, 128, u32::MAX);
     assert_eq!(bench.ahead.stats().rewinds, 1);
     // Both owners fail at the same record, with the same output released
     // and the same time, and reject what follows alike.
     let mut records = Vec::new();
     put_frontier(&mut records, (sound + 1) * SLICE);
     assert!(bench.send(&records).is_err());
+    assert_eq!(bench.ahead.time(), sound * SLICE);
     assert!(!bench.ahead.run_ahead(u32::MAX));
+    assert_eq!(bench.ahead.sound.time, sound * SLICE);
     records.clear();
     put_frontier(&mut records, (sound - 10) * SLICE);
     assert!(bench.send(&records).is_err());
     let at = (sound - 10) * SLICE;
     let error = bench.ahead.finish(at).unwrap_err();
     assert_eq!(error, bench.follower.finish(at).unwrap_err());
+    // Sound as the fault left it is returned as a follower returns it.
+    let packet = bench.ahead.finish(sound * SLICE).unwrap();
+    assert!(packet == bench.follower.finish(sound * SLICE).unwrap());
+    bench.agree();
+
+    // An owner with little time has not met the fault and still has its
+    // plan when the record that reaches it fails: the plan ends there.
+    let mut bench = Bench::new(faulting());
+    for read in 1..=4 {
+        bench.interval(read * period * SLICE, 128);
+    }
+    bench.handoff(64);
+    assert!(bench.ahead.run_ahead(100));
+    bench.frontiers((sound - 20) * SLICE, 128, 0);
+    assert!(bench.ahead.expected.is_some());
+    assert_eq!(bench.ahead.stats().rewinds, 0);
+    records.clear();
+    put_frontier(&mut records, (sound + 1) * SLICE);
+    assert!(bench.send(&records).is_err());
+    assert!(!bench.ahead.run_ahead(u32::MAX));
+    assert_eq!(bench.ahead.sound.time, sound * SLICE);
+    let packet = bench.ahead.finish(sound * SLICE).unwrap();
+    assert!(packet == bench.follower.finish(sound * SLICE).unwrap());
+    bench.agree();
+}
+
+#[test]
+fn a_write_that_is_rejected_is_not_held_against_the_owner() {
+    let mut bench = Bench::trained();
+    let origin = bench.handoff(64);
+    assert!(!bench.ahead.run_ahead(u32::MAX));
+    let mut records = Vec::new();
+    put_write(
+        &mut records,
+        origin + 1500 * SLICE + 1,
+        SOUND_RAM + 0x1002,
+        &[1, 2],
+    );
+    assert!(bench.send(&records).is_err());
+    bench.frontiers(bench.read + (FIELD_SLICES - 1) * SLICE, 128, u32::MAX);
+    bench.finish(bench.read + FIELD_SLICES * SLICE);
+    assert_eq!(bench.ahead.stats().rewinds, 0);
+    assert_eq!(
+        (bench.ahead.cadence.hold, bench.ahead.cadence.strikes),
+        (0, 0)
+    );
+    assert!(bench.field());
 }
 
 #[test]
@@ -664,7 +720,16 @@ fn a_write_holds_the_owner_back_for_four_reads_and_misses_for_longer() {
         assert_eq!(cadence.hold, hold);
         at += 2 * FIELD[0];
     }
-    // Thirty-two intervals that ran ahead undisturbed take one back.
+    // Thirty-two intervals that ran ahead undisturbed take one back, and
+    // a miss among them begins the count again.
+    cadence.hold = 0;
+    for _ in 0..Cadence::CALM - 1 {
+        at += FIELD[0];
+        cadence.read(at, Some(at), Course::Steady);
+    }
+    at += FIELD[0];
+    cadence.read(at, None, Course::Missed);
+    assert_eq!((cadence.strikes, cadence.hold), (4, 64));
     cadence.hold = 0;
     for _ in 0..Cadence::CALM {
         assert_eq!(cadence.strikes, 4);
