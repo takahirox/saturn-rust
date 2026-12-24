@@ -1652,8 +1652,16 @@ impl Vdp1 {
     fn draw_command(&mut self, c: &[u16; 16]) -> Result<(), BusError> {
         let mode = c[2];
         let kind = c[0] & 15;
-        if mode & 7 == 5 || mode >> 3 & 7 > 5 || (mode & 0x1000 != 0 && !matches!(kind, 1 | 2)) {
+        if mode & 7 == 5 || mode >> 3 & 7 > 5 {
             return self.invalid();
+        }
+        // §6.3.1: HSS is valid only for scaled and distorted sprites, and
+        // other commands fix it to 0. Retail titles set it on polygons. It
+        // is given no function there, neither the halved source nor the
+        // end-code rule, as the reference emulators draw such commands.
+        let mut command = *c;
+        if !matches!(kind, 1 | 2) {
+            command[2] &= !0x1000;
         }
         let textured = kind <= 2;
         let width = i32::from(c[5] >> 8 & 63) * 8;
@@ -1708,7 +1716,7 @@ impl Vdp1 {
             _ => p[0].distance(p[3]).max(p[1].distance(p[2])),
         };
         self.drawing = Some(Box::new(Drawing {
-            command: *c,
+            command,
             points: p,
             shade: [[0; 3]; 4],
             shade_read: if mode & 4 != 0 { 0 } else { 4 },

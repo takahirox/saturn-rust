@@ -1,5 +1,6 @@
-//! Sprite/polygon row anti-aliasing and RGB character dot decoding, as
-//! calibrated against the reference VDP1 (Mednafen/Beetle Saturn).
+//! Sprite/polygon row anti-aliasing, RGB character dot decoding and draw
+//! mode bits without a function, as calibrated against the reference VDP1
+//! (Mednafen/Beetle Saturn).
 use super::*;
 
 fn command(v: &mut Vdp1, at: usize, values: &[(usize, u16)]) {
@@ -167,4 +168,44 @@ fn expanded_rows_count_each_end_code_dot_once() {
             0, 0, 0, 0
         ]
     );
+}
+
+#[test]
+fn high_speed_shrink_has_no_function_on_polygons_lines_and_normal_sprites() {
+    // Retail titles set HSS on polygons, where §6.3.1 fixes it to 0. The
+    // references use the bit for a textured row that shrinks alone
+    // (Mednafen/Beetle Saturn `VDP1_SetupDrawLine`, Ymir), which a polygon,
+    // a line or a normal sprite never draws.
+    let points = [(1, 1), (6, 2), (5, 7), (0, 5)];
+    for kind in [4, 5, 6] {
+        let (plain, plain_time) = run(&shape(kind, points), &[]);
+        let mut words = shape(kind, points);
+        words[1] = (4, 0x10C0);
+        let (shrink, shrink_time) = run(&words, &[]);
+        assert!(!drawn(&plain).is_empty(), "kind {kind}");
+        assert_eq!(shrink.draw_buffer(), plain.draw_buffer(), "kind {kind}");
+        assert_eq!(shrink_time, plain_time, "kind {kind}");
+        // The command finished and the list ran to its end.
+        assert_eq!(shrink.read16(REGISTERS + 0x10).unwrap() & 2, 2);
+    }
+    // A normal sprite draws dot for dot: its end codes still end the row.
+    let texture = [
+        0x801F, 0x4001, 0x3FFF, 0x83E0, 0x77BE, 0x7FFF, 0x0000, 0xFC00,
+    ];
+    let sprite = |mode: u16| {
+        vec![
+            (0, 0),
+            (4, mode | 0x28),
+            (8, 0x200),
+            (10, 0x0101),
+            (12, 0),
+            (14, 0),
+        ]
+    };
+    let row = |v: &Vdp1| (0..8).map(|x| pixel(v, x, 0)).collect::<Vec<_>>();
+    let (plain, plain_time) = run(&sprite(0), &texture);
+    let (shrink, shrink_time) = run(&sprite(0x1000), &texture);
+    assert_eq!(row(&plain), [0x801F, 0, 0, 0x83E0, 0, 0, 0, 0]);
+    assert_eq!(row(&shrink), row(&plain));
+    assert_eq!(shrink_time, plain_time);
 }
