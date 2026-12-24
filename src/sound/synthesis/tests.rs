@@ -30,6 +30,31 @@ fn binary_total_level_attenuation_and_fractional_gain_match_mathematical_vectors
 }
 
 #[test]
+fn every_gain_is_the_rounded_product_of_the_roots_its_fraction_selects() {
+    // The definition, one rounded product for each set bit, highest first.
+    let by_roots = |exponent: i32| {
+        let mut gain = 1i64 << 30;
+        for (bit, root) in ROOTS.into_iter().enumerate() {
+            if exponent.rem_euclid(65536) & (0x8000 >> bit) != 0 {
+                gain = (gain * root) >> 30;
+            }
+        }
+        let integer = exponent.div_euclid(65536);
+        if integer < 0 {
+            gain >> -integer
+        } else {
+            gain << integer
+        }
+    };
+    // Every fraction, over more than the octaves the callers use.
+    for exponent in -24 * 65536..3 * 65536 {
+        assert_eq!(exp2(exponent), by_roots(exponent), "{exponent}");
+    }
+    assert_eq!(exp2(0), 1 << 30);
+    assert_eq!(exp2(-32768), ROOTS[0] >> 1);
+}
+
+#[test]
 fn lfo_shapes_have_authored_quarter_cycle_values_and_independent_sensitivities() {
     let mut lfo = Lfo::new(0);
     for (phase, am, pm) in [
