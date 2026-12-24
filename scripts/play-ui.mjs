@@ -1286,14 +1286,12 @@ async function playerAudio(browser, url, failure = "resume") {
   const context = await browser.newContext(touch ? { viewport: { width: 320, height: 568 }, isMobile: true, hasTouch: true } : {});
   try {
     const page = await context.newPage();
+    if (failure === "worklet") {
+      // Ask the smoke server to fail the first real worklet fetch for this page.
+      await context.addCookies([{ url, name: "failWorklet", value: "once" }]);
+    }
     await page.addInitScript(failure => {
-      if (failure === "worklet") {
-        const addModule = AudioWorklet.prototype.addModule;
-        AudioWorklet.prototype.addModule = function () {
-          AudioWorklet.prototype.addModule = addModule;
-          return Promise.reject(new Error("Worklet module load failed for recovery test"));
-        };
-      }
+      if (failure === "worklet") localStorage.setItem("saturn-rust-player", JSON.stringify({ volume: 50 }));
       const resume = AudioContext.prototype.resume;
       window.audioGestures = [];
       window.rejectResume = failure === "resume";
@@ -1359,6 +1357,7 @@ async function playerAudio(browser, url, failure = "resume") {
       await live("#audio-warning", warning);
     }
     if (failure === "worklet") {
+      assert.deepEqual(await context.cookies(url), [], "The worklet request consumed the one-shot 503");
       await waitForGuest(page, async () => {
         const { audio } = await import("./app.js");
         return typeof window.releaseAudioResume === "function" && !audio.initializing && !audio.node;
@@ -1377,6 +1376,11 @@ async function playerAudio(browser, url, failure = "resume") {
     }
     if (touch) await enterFullscreen(page);
     assert.equal(await page.locator("#play").textContent(), "Pause");
+    if (touch) {
+      await page.getByRole("button", { name: "Pause", exact: true }).tap();
+      await waitForActions(page);
+      assert.equal(await page.locator("#play").textContent(), "Resume");
+    }
     const fullscreen = await playerGeometry(page);
     assert(await recovery.evaluate(button => {
       const { x, y, width, height } = button.getBoundingClientRect();
@@ -1384,8 +1388,6 @@ async function playerAudio(browser, url, failure = "resume") {
         document.elementFromPoint(x + width / 2, y + height / 2) === button;
     }), "The speaker is onscreen and hit-testable in fullscreen");
     if (touch) {
-      await page.getByRole("button", { name: "Pause", exact: true }).tap();
-      await waitForActions(page);
       await recovery.tap();
     } else {
       await page.evaluate(() => {
@@ -1439,6 +1441,7 @@ async function playerAudio(browser, url, failure = "resume") {
     });
     if (failure === "worklet") {
       await page.waitForFunction(() => window.gainReading().output > .01);
+      assert.equal(await page.evaluate(() => window.gainReading().gain), .5);
       return;
     }
     const slider = page.getByRole("slider", { name: "Volume" });
