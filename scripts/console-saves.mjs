@@ -835,7 +835,7 @@ async function compactSaveWarning(browser, url) {
     const cdp = await context.newCDPSession(page);
     await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 14, left: 44, right: 44, bottom: 20 } });
     await page.goto(url);
-    await denyStorageOnStartup(page, url);
+    const worker = await denyStorageOnStartup(page, url);
     assert(await page.locator("#dpad").isVisible());
     assert.equal((await page.locator(".player-stage").boundingBox()).width, 392);
     assert.match(await text(page, "save-warning"), /Could not restore local saves/);
@@ -864,7 +864,66 @@ async function compactSaveWarning(browser, url) {
     await standby(page);
     assert.match(await text(page, "clock-status"), /Clock unchanged.*Reload/);
     assert.equal((await clockSettings(page))[2], 0);
+
+    // Recovery without any media or new checkpoint must retire the startup warning.
+    await page.locator("#retry-saves").click();
+    assert.match(await text(page, "resume-details"), /Resume unavailable.*Test storage denied/);
+    await worker.evaluate(() => { self.testStorageDenied = false; });
+    await page.locator("#retry-saves").tap();
+    await status(page, "Local storage is available.");
+    await standby(page);
+    assert.equal(await text(page, "state-status"), "");
+    assert.equal(await text(page, "resume-details"), "");
+
+    await page.unroute(url + "playback-worker.js");
+    await page.reload();
+    await ready(page);
+    await compactCheckpointWarning(page, url);
   } finally { await context.close(); }
+}
+
+async function compactCheckpointWarning(page, url) {
+  await page.locator("#disc").setInputFiles("web/star-collector.iso");
+  await waitForLoadedDisc(page);
+  await page.locator("#play").click();
+  await waitForGuest(page, async () => {
+    const { emulator } = await import("./app.js");
+    return (await emulator.saveState("session"))?.playing;
+  });
+  await page.reload();
+  await ready(page);
+  await page.locator("#audio-enable").waitFor();
+  assert.equal(await text(page, "play"), "Pause");
+  const geometry = () => page.evaluate(() => ({
+    boxes: [...document.querySelectorAll("#screen, #crt-screen, .player-toolbar button, #dpad, #touch-controls button")]
+      .map(node => node.getBoundingClientRect().toJSON()),
+    scroll: [document.documentElement.scrollWidth, document.documentElement.scrollHeight],
+  }));
+  const before = await geometry();
+  const worker = page.workers().find(worker => worker.url() === url + "playback-worker.js");
+  await worker.evaluate(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (value, key) {
+      if (key === "head") throw new DOMException("Checkpoint quota exceeded", "QuotaExceededError");
+      return put.call(this, value, key);
+    };
+  });
+  await page.waitForFunction(() => document.getElementById("state-status").textContent.includes("quota exceeded"),
+    null, { timeout: 8000 });
+  assert.match(await text(page, "problem-toast"), /unsaved.*Save management/);
+  assert.deepEqual(await geometry(), before);
+  for (const id of ["audio-enable", "hide-audio", "state-status", "problem-toast"]) {
+    assert(await page.locator("#" + id).evaluate(node => {
+      const box = node.getBoundingClientRect();
+      const overlay = node.closest(".messages").getBoundingClientRect();
+      const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+      return box.top >= overlay.top && box.bottom <= overlay.bottom &&
+        node.scrollHeight <= node.clientHeight && node.scrollWidth <= node.clientWidth &&
+        (node.matches("button") ? hit === node : hit && !hit.closest(".messages"));
+    }), `${id} fits the overlay with only audio buttons accepting input`);
+  }
+  await page.waitForFunction(() => !document.querySelector(".messages p:not(:empty)"), null, { timeout: 6500 });
+  assert.deepEqual(await geometry(), before);
 }
 
 async function retryAfterGuestRead(browser, url) {
