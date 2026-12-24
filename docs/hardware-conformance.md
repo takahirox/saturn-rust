@@ -4742,10 +4742,12 @@ set was taken as a prohibited command.
 
 | Behavior | Previous model | Implementation | Evidence |
 | --- | --- | --- | --- |
-| HSS (`CMDPMOD` bit 12) on a polygon, polyline, line or normal sprite | The command failed the machine | `Vdp1::draw_command` ([vdp1.rs](../src/vdp1.rs)) clears the bit for those commands: it halves the source of a sprite row drawn shorter than its character, which only a scaled or distorted sprite can draw. Mednafen (`VDP1_SetupDrawLine`) and Ymir apply it to a textured row that shrinks and to nothing else | `high_speed_shrink_has_no_function_on_polygons_lines_and_normal_sprites` ([anti_alias_tests.rs](../src/vdp1/anti_alias_tests.rs)): the same dots, time and draw end with and without the bit; a normal sprite's end codes still end its row |
+| HSS (`CMDPMOD` bit 12) on a polygon, polyline, line or normal sprite | The command failed the machine | `Vdp1::draw_command` ([vdp1.rs](../src/vdp1.rs)) clears the bit for those commands. [§6.3.1](https://www.infochunk.com/saturn/segahtml_en/hard/vdp1/hon/p06_31.htm) makes it valid for scaled and distorted sprites only and fixes it to 0 elsewhere, so the rule that HSS ignores end codes at every magnification ([sampling](vdp1-sampling.md)) stays with those two commands. Mednafen (`VDP1_SetupDrawLine`) and Ymir apply the bit to a textured row that shrinks and to nothing else, which a normal sprite never draws | `high_speed_shrink_has_no_function_on_polygons_lines_and_normal_sprites` ([anti_alias_tests.rs](../src/vdp1/anti_alias_tests.rs)): the same dots, time and draw end with and without the bit; a normal sprite's end codes still end its row |
 
 Locally the title then runs 14,000 fields with each of twelve character
-selections. The other prohibited draw modes (color calculation 5, color modes
+selections. Retail evidence exists for the polygon alone; what the hardware
+does with the bit on a normal sprite is not established, and the references'
+behaviour is used. The other prohibited draw modes (color calculation 5, color modes
 6 and 7, undefined zoom points) and undefined command codes still fail the
 machine; what the hardware draws for them is not established here. The
 remaining Issue #17 criteria are unchanged.

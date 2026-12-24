@@ -1655,10 +1655,10 @@ impl Vdp1 {
         if mode & 7 == 5 || mode >> 3 & 7 > 5 {
             return self.invalid();
         }
-        // HSS halves the source of a sprite row drawn shorter than the
-        // character. A normal sprite's rows never are, and a polygon or line
-        // has no source: the bit has no function there, and retail titles
-        // set it on polygons.
+        // §6.3.1: HSS is valid only for scaled and distorted sprites, and
+        // other commands fix it to 0. Retail titles set it on polygons. It
+        // is given no function there, neither the halved source nor the
+        // end-code rule, as the reference emulators draw such commands.
         let mut command = *c;
         if !matches!(kind, 1 | 2) {
             command[2] &= !0x1000;

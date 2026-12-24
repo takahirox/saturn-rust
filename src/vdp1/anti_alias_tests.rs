@@ -1,5 +1,6 @@
-//! Sprite/polygon row anti-aliasing and RGB character dot decoding, as
-//! calibrated against the reference VDP1 (Mednafen/Beetle Saturn).
+//! Sprite/polygon row anti-aliasing, RGB character dot decoding and draw
+//! mode bits without a function, as calibrated against the reference VDP1
+//! (Mednafen/Beetle Saturn).
 use super::*;
 
 fn command(v: &mut Vdp1, at: usize, values: &[(usize, u16)]) {
@@ -171,9 +172,10 @@ fn expanded_rows_count_each_end_code_dot_once() {
 
 #[test]
 fn high_speed_shrink_has_no_function_on_polygons_lines_and_normal_sprites() {
-    // Retail titles set HSS on polygons. Only a scaled or distorted sprite
-    // can draw a row shorter than its character (Mednafen/Beetle Saturn
-    // `VDP1_SetupDrawLine` and Ymir use the bit for such rows alone).
+    // Retail titles set HSS on polygons, where §6.3.1 fixes it to 0. The
+    // references use the bit for a textured row that shrinks alone
+    // (Mednafen/Beetle Saturn `VDP1_SetupDrawLine`, Ymir), which a polygon,
+    // a line or a normal sprite never draws.
     let points = [(1, 1), (6, 2), (5, 7), (0, 5)];
     for kind in [4, 5, 6] {
         let (plain, plain_time) = run(&shape(kind, points), &[]);
