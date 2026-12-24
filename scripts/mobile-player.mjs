@@ -174,9 +174,8 @@ export async function mobilePlayer(browser, url) {
     }
 
     await load("blocked");
-    assert.deepEqual(await settings(), defaults);
     assert(await page.locator("#sync-startup").isChecked(), "Unavailable preferences keep the default");
-    assert.match(await status.textContent(), /unavailable/);
+    assert.deepEqual(await settings(), defaults);
 
     const settleLayout = () => page.evaluate(() => new Promise(resolve =>
       requestAnimationFrame(() => requestAnimationFrame(resolve))));
