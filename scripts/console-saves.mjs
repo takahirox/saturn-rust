@@ -35,8 +35,9 @@ export function backupIncrementGuest() {
 async function openRecovery(page, warning) {
   const advanced = page.locator("#settings");
   assert.equal(await advanced.evaluate(details => details.open), false);
-  assert(await page.locator("#save-warning").isVisible());
-  assert.match(await text(page, "save-warning"), warning);
+  await page.locator("#more").press("Enter");
+  assert(await page.locator("#save-details").isVisible());
+  assert.match(await text(page, "save-details"), warning);
   // The recovery shortcut opens Advanced before its queued toggle starts the pause.
   await advanced.evaluate(details => {
     window.recoveryAdvancedOpened = false;
@@ -476,8 +477,14 @@ async function localClock(browser, url) {
     assert.equal(await text(page, "state-status"), "Session restored.");
     assert.deepEqual(await battery(), advanced, "Resume kept the later RTC without adding offline time");
     // A second paused checkpoint must retain that progress on another reopen.
+    const generation = () => page.evaluate(async () => {
+      const { emulator } = await import("./app.js");
+      return (await emulator.saveState("session")).generation;
+    });
+    const previous = await generation();
     await setHidden(true);
-    assert.equal(await text(page, "state-status"), "Session saved locally.");
+    assert.notEqual(await generation(), previous);
+    assert.doesNotMatch(await text(page, "state-status"), /saved locally/);
     await reload();
     assert.equal(await text(page, "state-status"), "Session restored.");
     assert.deepEqual(await battery(), advanced);
@@ -837,12 +844,15 @@ async function compactSaveWarning(browser, url) {
       return [top + 2, (top + bottom) / 2, bottom - 2].every(y =>
         document.elementFromPoint(x + width / 2, y) === node);
     };
-    for (const id of ["insert-disc", "insert-bios", "save-warning"]) {
+    assert.match(await text(page, "problem-toast"), /Could not restore local saves/);
+    for (const id of ["insert-disc", "insert-bios"]) {
       assert(await page.locator("#" + id).evaluate(unobstructed), `${id} is unobstructed on startup`);
     }
+    await page.locator("#more").tap();
+    assert.match(await text(page, "save-details"), /Could not restore local saves/);
     const recovery = page.locator("#open-save-management");
     await recovery.scrollIntoViewIfNeeded();
-    assert(await recovery.evaluate(unobstructed), "The entire recovery button is reachable below the media actions");
+    assert(await recovery.evaluate(unobstructed), "The entire recovery button is reachable in More");
     await recovery.tap();
     await page.waitForFunction(() => document.activeElement.id === "backup-controls");
     await page.evaluate(() => {
@@ -978,7 +988,7 @@ async function sessionRecovery(page, url, storedImages) {
   await page.locator("#restart").click();
   await standby(page);
   assert.equal(await page.locator("#play").isEnabled(), true);
-  assert.match(await text(page, "state-status"), /Automatic resume is disabled/);
+  assert.match(await text(page, "resume-details"), /Automatic resume is disabled/);
   assert.deepEqual(await digests(page), recovered.map(checksum));
   assert.deepEqual(await storedRevision(), revision);
   // Restore access in the same Worker. Explicit Retry and reset must still
@@ -989,7 +999,7 @@ async function sessionRecovery(page, url, storedImages) {
   await waitForGuest(page, async () => (await import("./app.js")).emulator.state.frames > 0);
   await page.locator("#play").click();
   await standby(page);
-  assert.match(await text(page, "state-status"), /Automatic resume is disabled/);
+  assert.match(await text(page, "resume-details"), /Automatic resume is disabled/);
   assert.deepEqual(await storedRevision(), revision);
   await page.locator("#view-debug").click();
   await page.locator("#reset").click();
@@ -1136,7 +1146,7 @@ async function production(browser, url) {
     await worker.evaluate(() => self.removeQuotaFailure());
     await page.locator("#retry-saves").click();
     await status(page, savedStatus);
-    assert.equal(await page.locator("#save-warning").isVisible(), false);
+    assert.equal(await text(page, "save-details"), "");
     assert.equal(await page.locator("#open-save-management").isVisible(), false);
     await settings(page).click();
     assert.deepEqual(await guestWords(page, TRACE, expected.length), expected);

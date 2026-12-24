@@ -18,12 +18,13 @@ async function enterFullscreen(page) {
 async function fullscreenFallbackStatus(page, expected) {
   const status = page.getByRole("status").and(page.locator("#display-filter-status"));
   assert.match(await status.textContent(), expected);
-  assert(await status.evaluate(node => {
+  const toast = page.locator("#problem-toast");
+  assert.match(await toast.textContent(), expected);
+  assert(await toast.evaluate(node => {
     const { left, top, right, bottom } = node.getBoundingClientRect();
     const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
-    return document.fullscreenElement?.contains(node) && node.contains(hit) && top >= 0 && bottom <= innerHeight &&
-      top >= document.getElementById("screen").getBoundingClientRect().bottom;
-  }), "The CRT fallback live region is visible below the fullscreen image");
+    return document.fullscreenElement?.contains(node) && !node.contains(hit) && top >= 0 && bottom <= innerHeight;
+  }), "The CRT fallback overlay is visible and passes input through in fullscreen");
 }
 
 async function rom(name) {
@@ -229,6 +230,58 @@ async function checkGuest(page) {
   console.log("CRT differential passed: guest input packets, exact clocks/state, 44 raw/Canvas frames and 32 nonzero-capable PCM packets per trace.");
 }
 
+// Exercise the same paused guest through several combinations of feedback.
+// Lifecycle and actual storage/WebAudio failures are checked separately.
+async function notificationLayout(page) {
+  const result = await page.evaluate(async () => {
+    const $ = id => document.getElementById(id);
+    const frame = () => new Promise(resolve => requestAnimationFrame(resolve));
+    const measure = () => {
+      const controls = document.querySelectorAll(".player-toolbar button, .player-toolbar select, #volume, #touch-controls button, #dpad");
+      return {
+        boxes: [$("screen"), $("crt-screen"), ...controls].map(node => node.getBoundingClientRect().toJSON()),
+        scroll: [document.documentElement, $("player-shell"), document.querySelector(".player-stage")]
+          .map(node => [node.scrollWidth, node.scrollHeight, node.clientWidth, node.clientHeight]),
+      };
+    };
+    const passThrough = node => {
+      const { x, y, width, height } = node.getBoundingClientRect();
+      const hit = document.elementFromPoint(x + width / 2, y + height / 2);
+      return width > 0 && height > 0 && hit && !hit.closest(".messages");
+    };
+    const state = $("state-status"), error = $("error");
+    await frame();
+    const before = measure();
+    state.textContent = "Session restored.";
+    const success = measure();
+    const passive = passThrough(state);
+    error.textContent = "Could not save " + "wrapped-error".repeat(200);
+    await frame();
+    const wrapped = measure();
+    const toast = $("problem-toast");
+    const wraps = toast.offsetHeight > 40 && passThrough(toast);
+    // Measure synchronously before the next AudioWorklet stats update.
+    const { audio } = await import("./app.js");
+    const previous = audio.stats.state;
+    audio.status("blocked");
+    const stacked = measure();
+    const button = $("audio-enable").getBoundingClientRect();
+    const actionable = document.elementFromPoint(button.x + button.width / 2, button.y + button.height / 2) === $("audio-enable");
+    state.textContent = error.textContent = "";
+    audio.status(previous);
+    await frame();
+    const after = measure();
+    return { before, success, wrapped, stacked, after, passive, wraps, actionable };
+  });
+  const [screen, crt] = result.before.boxes;
+  assert(screen.width > 0);
+  assert.deepEqual(crt, screen, "The active CRT surface covers the game canvas");
+  for (const phase of ["success", "wrapped", "stacked", "after"]) {
+    assert.deepEqual(result[phase], result.before, phase);
+  }
+  assert(result.passive && result.wraps && result.actionable, "Only the audio controls accept input");
+}
+
 async function checkPlayer(page) {
   assert.equal(await filter(page).inputValue(), "s-video");
   assert.deepEqual(await filter(page).locator("option").allTextContents(), ["Clean", "CRT Composite", "CRT S-Video", "CRT RGB"]);
@@ -279,7 +332,32 @@ async function checkPlayer(page) {
       rect.x === overlay.x && rect.y === overlay.y && rect.width === overlay.width && rect.height === overlay.height &&
       Math.abs(crt.width - rect.width * devicePixelRatio) < 1 && Math.abs(crt.height - rect.height * devicePixelRatio) < 1;
   });
-  await matchSurface();
+  // This group runs with WebGL enabled, so both canvases are measurable.
+  for (const [width, height] of [[1280, 720], [390, 844], [844, 390]]) {
+    await page.setViewportSize({ width, height });
+    await page.evaluate(() => scrollTo(0, 0));
+    await matchSurface();
+    await notificationLayout(page);
+    for (const fallback of [false, true]) {
+      if (fallback) {
+        await page.evaluate(() => Object.defineProperty(document, "fullscreenEnabled", { configurable: true, value: false }));
+        await page.locator("#fullscreen").click();
+        await page.locator("#player-shell.full-window").waitFor();
+        await page.evaluate(() => delete document.fullscreenEnabled);
+      } else await enterFullscreen(page);
+      await matchSurface();
+      await notificationLayout(page);
+      for (const shown of [true, false]) {
+        await page.locator("#more").click();
+        await page.locator("#toggle-pads").click();
+        assert.equal(await page.locator("#dpad").isVisible(), shown);
+        await matchSurface();
+        if (shown) await notificationLayout(page);
+      }
+      await page.locator("#exit-fullscreen").click();
+      await page.waitForFunction(() => !document.fullscreenElement && document.activeElement.id === "fullscreen");
+    }
+  }
   await page.setViewportSize({ width: 820, height: 750 });
   await matchSurface();
   const cdp = await page.context().newCDPSession(page);

@@ -65,7 +65,7 @@ export async function playUi(browser, url) {
     assert.equal(await page.locator(".setup-steps").count(), 0);
     assert.equal(await page.locator("#audio-status").textContent(), "Audio: disabled");
     const live = await liveRegions(page);
-    for (const selector of ["#player-status", "#disc-state", "#bios-state", "#fullscreen-status", "#display-filter-status", "#audio-warning"]) {
+    for (const selector of ["#player-status", "#state-status", "#disc-state", "#bios-state", "#fullscreen-status", "#display-filter-status", "#audio-warning"]) {
       await live(selector);
     }
     await live("#error", "", "alert");
@@ -1067,16 +1067,14 @@ async function playerLayouts(browser, desktop, url) {
     await reset.tap();
     await waitForActions(mobile);
     assert(await play.isDisabled());
-    assert.equal(await mobile.locator("#empty-title").textContent(), "Check the error below");
+    assert.equal(await mobile.locator("#empty-title").textContent(), "Check More for details");
     const alert = mobile.getByRole("alert");
     assert.equal(await alert.textContent(), "Error: Disc boot failed during Reset test");
-    assert(await alert.evaluate(region => {
+    assert.match(await mobile.locator("#problem-toast").textContent(), /Disc boot failed/);
+    assert(await mobile.locator("#problem-toast").evaluate(region => {
       const bounds = region.getBoundingClientRect();
-      const picture = document.getElementById("screen").getBoundingClientRect();
-      return document.fullscreenElement?.contains(region) && bounds.top >= picture.bottom &&
-        bounds.bottom <= innerHeight && region.contains(document.elementFromPoint(
-          bounds.left + bounds.width / 2, bounds.top + bounds.height / 2));
-    }), "The fullscreen alert is onscreen below the image");
+      return document.fullscreenElement?.contains(region) && bounds.top >= 0 && bounds.bottom <= innerHeight;
+    }), "The fullscreen alert overlays the picture");
     await (await liveRegions(mobile))("#error", "Error: Disc boot failed during Reset test", "alert");
     await check(mobile, 844, 390, true, true);
     assert.match(await mobile.locator("#recovery").textContent(), /Try Reset again/);
@@ -1170,11 +1168,17 @@ async function playerAudio(browser, url, failure = "resume") {
     if (touch) {
       await page.getByRole("button", { name: "Pause", exact: true }).tap();
       await waitForActions(page);
+      await page.locator("#hide-audio").tap();
+      assert(await recovery.isHidden());
+      await page.locator("#more").tap();
+      await recovery.tap();
+    } else {
+      await recovery.focus();
+      await page.keyboard.press("Enter");
     }
-    await recovery.focus();
-    await page.keyboard.press("Enter");
     await page.waitForFunction(() => document.getElementById("audio-enable").hidden);
-    assert.equal(await page.evaluate(() => document.activeElement.id), touch ? "mute" : "screen");
+    if (touch) await page.keyboard.press("Escape");
+    assert.equal(await page.evaluate(() => document.activeElement.id), touch ? "more" : "screen");
     await live("#audio-warning");
     const gestures = await page.evaluate(() => window.audioGestures);
     assert.equal(gestures.length, touch ? 2 : 3);

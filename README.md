@@ -106,7 +106,11 @@ that recovery copy.
 The player keeps one separate automatic checkpoint. With the same local
 media, configuration and unchanged shared saves and settings, reopening
 restores Play or Pause, even offline. Normal clock progression is retained.
-Use **Enable audio** if playback resumed silently.
+Automatic saves are silent. Restore and manual save confirmations disappear
+after a few seconds. If resume fails, open **More** to see the reason after
+the message fades. Storage warnings include **Open Save management** there.
+Use **Enable audio** if playback resumed silently. Dismissing the audio
+prompt moves the button to **More**.
 Reset discards the previous timeline. An abrupt exit can lose progress since
 the last successful checkpoint. See [save states](docs/save-states.md) for
 compatibility, storage limits and troubleshooting.
