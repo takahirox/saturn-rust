@@ -3,22 +3,47 @@
 //! The public manual specifies white noise, but not its polynomial or seed;
 //! use a reproducible maximal 16-bit LFSR, without claiming its exact chip sequence.
 
-/// 2^x in Q30, with a signed Q16 exponent. Constants are rounded mathematical
-/// 2^(2^-n), n=1..16, not a sampled/canned audio waveform. All runtime arithmetic
-/// is integer, including on Wasm. The synthesis callers use -20 <= x <= 1.
+/// Rounded mathematical 2^(2^-n) in Q30, n=1..16.
+const ROOTS: [i64; 16] = [
+    1518500250, 1276901417, 1170923762, 1121280436, 1097253708, 1085434106, 1079572136, 1076653033,
+    1075196443, 1074468888, 1074105294, 1073923544, 1073832680, 1073787251, 1073764537, 1073753181,
+];
+
+/// 2^x in Q30, with a signed Q16 exponent: the product of the roots that
+/// the fraction's bits select, highest first, each product rounded down.
+/// The constants are not a sampled/canned audio waveform. All runtime
+/// arithmetic is integer, including on Wasm. The synthesis callers use
+/// -20 <= x <= 1.
+///
+/// A slot's TL and its EG level leave the low fraction bits zero unless an
+/// LFO or an EG fraction sets them, so the products of the high eight bits
+/// are tabled and most gains are one lookup.
 fn exp2(exponent: i32) -> i64 {
-    const ROOTS: [i64; 16] = [
-        1518500250, 1276901417, 1170923762, 1121280436, 1097253708, 1085434106, 1079572136,
-        1076653033, 1075196443, 1074468888, 1074105294, 1073923544, 1073832680, 1073787251,
-        1073764537, 1073753181,
-    ];
-    let integer = exponent.div_euclid(65536);
-    let fraction = exponent.rem_euclid(65536);
-    let mut gain = 1i64 << 30;
-    for (bit, root) in ROOTS.into_iter().enumerate() {
-        if fraction & (0x8000 >> bit) != 0 {
-            gain = (gain * root) >> 30;
+    const HIGH: [i64; 256] = {
+        let mut table = [0; 256];
+        let mut high = 0;
+        while high < 256 {
+            let mut gain = 1i64 << 30;
+            let mut bit = 0;
+            while bit < 8 {
+                if high & (0x80 >> bit) != 0 {
+                    gain = (gain * ROOTS[bit]) >> 30;
+                }
+                bit += 1;
+            }
+            table[high] = gain;
+            high += 1;
         }
+        table
+    };
+    let integer = exponent >> 16;
+    let fraction = exponent & 0xFFFF;
+    let mut gain = HIGH[(fraction >> 8) as usize];
+    let mut low = fraction & 0xFF;
+    while low != 0 {
+        let bit = low.leading_zeros() as usize - 16;
+        gain = (gain * ROOTS[bit]) >> 30;
+        low &= !(0x8000 >> bit);
     }
     if integer < 0 {
         gain >> -integer
