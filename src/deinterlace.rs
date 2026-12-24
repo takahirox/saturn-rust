@@ -8,28 +8,38 @@
 //! has a comb of horizontal lines that no television shows.
 //!
 //! [`Deinterlacer::present`] keeps both fields where the picture is still, so
-//! a still picture keeps every line, and where the fresh rows changed since
-//! the frame before it replaces the older rows by the mean of the fresh rows
-//! above and below. It changes only the presented copy, never the renderer.
+//! a still picture keeps every line. Where the fresh rows changed since the
+//! field before last, an older dot is brought into the range of the fresh
+//! dots above and below it: a dot of the earlier position between two rows
+//! of the new one takes their value, and a dot that already agrees with
+//! either row stays. It changes only the presented copy, never the renderer.
 
 /// Largest channel change of the fresh rows that is still taken as a still
-/// picture, and the further change over which the older row fades out.
-const STILL: u32 = 4;
-const FADE: u32 = 20;
+/// picture, and the further change over which the older row gives way.
+const STILL: u16 = 4;
+const FADE: u16 = 20;
 
 #[derive(Default)]
 pub struct Deinterlacer {
     previous: Vec<u8>,
     spare: Vec<u8>,
     size: (usize, usize),
+    field: u64,
 }
 
 impl Deinterlacer {
-    /// `frame` is the renderer's RGBA frame of `size` dots and lines, and
-    /// `fresh` the parity of the rows its last field wrote, if the picture is
-    /// double-density interlace. The frame before it is the reference for
-    /// what moved; without one of the same size the frame is left as it is.
-    pub fn present(&mut self, frame: &mut [u8], size: (usize, usize), fresh: Option<usize>) {
+    /// `frame` is the renderer's RGBA frame of `size` dots and lines after
+    /// `field` fields, and `fresh` the parity of the rows its last field
+    /// wrote, if the picture is double-density interlace. The frame of the
+    /// field before is the reference for what moved; without one of the
+    /// same size the frame is left as it is.
+    pub fn present(
+        &mut self,
+        frame: &mut [u8],
+        size: (usize, usize),
+        fresh: Option<usize>,
+        field: u64,
+    ) {
         let (width, height) = size;
         let stride = width * 4;
         let Some(fresh) = fresh.filter(|_| height >= 2 && frame.len() == stride * height) else {
@@ -37,7 +47,9 @@ impl Deinterlacer {
             self.size = (0, 0);
             return;
         };
-        let reference = self.size == size && self.previous.len() == frame.len();
+        let reference = self.size == size
+            && self.previous.len() == frame.len()
+            && self.field.checked_add(1) == Some(field);
         self.spare.clear();
         self.spare.extend_from_slice(frame);
         if reference {
@@ -67,13 +79,13 @@ impl Deinterlacer {
                             .max(a[c].abs_diff(a_before[c]))
                             .max(b[c].abs_diff(b_before[c]));
                     }
-                    let weight = u32::from(moved).saturating_sub(STILL).min(FADE);
-                    if weight == 0 {
-                        continue;
-                    }
+                    // A weight of 0 leaves the dot as it is.
+                    let weight = u16::from(moved).saturating_sub(STILL).min(FADE);
                     for c in 0..3 {
-                        let mean = (u32::from(a[c]) + u32::from(b[c])).div_ceil(2);
-                        old[c] = ((u32::from(old[c]) * (FADE - weight) + mean * weight + FADE / 2)
+                        let within = old[c].max(a[c].min(b[c])).min(a[c].max(b[c]));
+                        old[c] = ((u16::from(old[c]) * (FADE - weight)
+                            + u16::from(within) * weight
+                            + FADE / 2)
                             / FADE) as u8;
                     }
                 }
@@ -81,6 +93,7 @@ impl Deinterlacer {
         }
         std::mem::swap(&mut self.previous, &mut self.spare);
         self.size = size;
+        self.field = field;
     }
 }
 
@@ -101,30 +114,38 @@ mod tests {
             .map(|row| row.chunks(4).map(|p| p[0]).collect())
             .collect()
     }
+    /// Presents `rows` as the frame after `field` fields.
+    fn show(
+        deinterlacer: &mut Deinterlacer,
+        rows: [[u8; 8]; 6],
+        fresh: usize,
+        field: u64,
+    ) -> Vec<u8> {
+        let mut shown = frame(rows);
+        deinterlacer.present(&mut shown, SIZE, Some(fresh), field);
+        shown
+    }
 
     #[test]
     fn a_still_picture_keeps_both_fields_and_the_first_frame_is_untouched() {
         // Alternate rows differ, as fine detail or a 448-line picture does.
-        let still = frame([[10; 8], [200; 8], [30; 8], [180; 8], [50; 8], [160; 8]]);
+        let still = [[10; 8], [200; 8], [30; 8], [180; 8], [50; 8], [160; 8]];
         let mut deinterlacer = Deinterlacer::default();
-        for fresh in [0, 1, 0, 1] {
-            let mut shown = still.clone();
-            deinterlacer.present(&mut shown, SIZE, Some(fresh));
-            assert_eq!(shown, still);
+        for (field, fresh) in [0, 1, 0, 1].into_iter().enumerate() {
+            let shown = show(&mut deinterlacer, still, fresh, field as u64);
+            assert_eq!(shown, frame(still));
         }
     }
 
     #[test]
-    fn older_rows_take_the_mean_of_the_fresh_rows_only_where_those_moved() {
+    fn an_older_dot_between_two_moved_rows_takes_their_range_in_every_channel() {
         let mut deinterlacer = Deinterlacer::default();
-        let mut first = frame([[0; 8]; 6]);
-        deinterlacer.present(&mut first, SIZE, Some(1));
+        show(&mut deinterlacer, [[0; 8]; 6], 1, 7);
         // The even field then draws a bright block in columns 2..5; the odd
         // rows still hold the dark field before it.
         let block = [0, 0, 200, 200, 200, 0, 0, 0];
-        let woven = frame([block, [0; 8], block, [0; 8], block, [0; 8]]);
-        let mut shown = woven.clone();
-        deinterlacer.present(&mut shown, SIZE, Some(0));
+        let woven = [block, [0; 8], block, [0; 8], block, [0; 8]];
+        let shown = show(&mut deinterlacer, woven, 0, 8);
         let rows = levels(&shown);
         for y in [0, 2, 4] {
             assert_eq!(rows[y], block, "fresh row {y} is never changed");
@@ -134,50 +155,92 @@ mod tests {
         }
         // The last line has one fresh neighbour.
         assert_eq!(rows[5], block);
-        // Every channel is interpolated and alpha is kept.
+        // Every channel is brought into range and alpha is kept.
         assert_eq!(&shown[(8 + 2) * 4..(8 + 3) * 4], &[200, 100, 55, 255]);
-        assert_eq!(&shown[8 * 4..(8 + 1) * 4], &woven[8 * 4..(8 + 1) * 4]);
-
-        // The odd field draws the block too. The even rows moved a field ago
-        // and are still now, so nothing is interpolated: the frame is whole.
-        let whole = frame([block; 6]);
-        let mut shown = whole.clone();
-        deinterlacer.present(&mut shown, SIZE, Some(1));
-        assert_eq!(shown, whole);
+        assert_eq!(
+            &shown[8 * 4..(8 + 1) * 4],
+            &frame(woven)[8 * 4..(8 + 1) * 4]
+        );
     }
 
     #[test]
-    fn a_small_change_fades_between_the_older_row_and_the_mean() {
+    fn the_rows_of_the_other_parity_are_the_older_ones_and_the_reference_is_the_raw_frame() {
         let mut deinterlacer = Deinterlacer::default();
-        let mut first = frame([[100; 8], [40; 8], [100; 8], [40; 8], [100; 8], [40; 8]]);
-        deinterlacer.present(&mut first, SIZE, Some(1));
+        show(&mut deinterlacer, [[0; 8]; 6], 1, 0);
+        let block = [0, 0, 200, 200, 200, 0, 0, 0];
+        let woven = [block, [0; 8], block, [0; 8], block, [0; 8]];
+        assert_eq!(levels(&show(&mut deinterlacer, woven, 0, 1))[1], block);
+        // The odd field now draws a dimmer block one column on. The odd rows
+        // were dark in the frame before, whatever was shown in their place,
+        // so they moved in columns 3..6 alone.
+        let next = [0, 0, 0, 90, 90, 90, 0, 0];
+        let woven = [block, next, block, next, block, next];
+        let rows = levels(&show(&mut deinterlacer, woven, 1, 2));
+        for y in [1, 3, 5] {
+            assert_eq!(rows[y], next, "fresh row {y} is never changed");
+        }
+        // Even rows are the older ones now, the first line with one fresh
+        // neighbour. Column 2 keeps the earlier block: a reference of
+        // presented rows would have called it moved.
+        for y in [0, 2, 4] {
+            assert_eq!(rows[y], [0, 0, 200, 90, 90, 90, 0, 0], "row {y}");
+        }
+    }
+
+    #[test]
+    fn an_older_dot_that_agrees_with_a_row_beside_it_stays() {
+        // The last row of a picture whose other field changes colour, over a
+        // border that does not: it already fits the new picture, and the
+        // mean of the rows beside it would dim it.
+        let mut deinterlacer = Deinterlacer::default();
+        let before = [[90; 8], [200; 8], [90; 8], [0; 8], [0; 8], [0; 8]];
+        show(&mut deinterlacer, before, 0, 3);
+        let mut woven = before;
+        woven[1] = [90; 8];
+        let shown = show(&mut deinterlacer, woven, 1, 4);
+        assert_eq!(shown, frame(woven));
+    }
+
+    #[test]
+    fn a_small_change_fades_between_the_older_dot_and_the_range() {
+        let mut deinterlacer = Deinterlacer::default();
+        let before = [[100; 8], [40; 8], [100; 8], [40; 8], [100; 8], [40; 8]];
+        show(&mut deinterlacer, before, 1, 0);
         // Fresh rows change by 4 (still), 14 (half way) and 24 (moved).
         let fresh = [104, 104, 114, 114, 124, 124, 100, 100];
-        let mut shown = frame([fresh, [40; 8], fresh, [40; 8], fresh, [40; 8]]);
-        deinterlacer.present(&mut shown, SIZE, Some(0));
+        let woven = [fresh, [40; 8], fresh, [40; 8], fresh, [40; 8]];
+        let shown = show(&mut deinterlacer, woven, 0, 1);
         assert_eq!(levels(&shown)[1], [40, 40, 77, 77, 124, 124, 40, 40]);
     }
 
     #[test]
-    fn another_size_or_a_progressive_picture_starts_again_without_a_reference() {
+    fn a_frame_without_the_field_before_starts_again_without_a_reference() {
+        let dark = [[0; 8]; 6];
+        let bright = [[250; 8], [0; 8], [250; 8], [0; 8], [250; 8], [0; 8]];
+        // A field was not presented: a paused machine stepped on, or reset.
+        for field in [0, 1, 3, 9] {
+            let mut deinterlacer = Deinterlacer::default();
+            show(&mut deinterlacer, dark, 1, 1);
+            assert_eq!(show(&mut deinterlacer, bright, 0, field), frame(bright));
+            // That frame is the reference for the next field.
+            let moved = [[250; 8], [90; 8], [250; 8], [90; 8], [250; 8], [90; 8]];
+            let rows = levels(&show(&mut deinterlacer, moved, 1, field + 1));
+            assert!(rows.iter().all(|row| row == &[90; 8]));
+        }
         let mut deinterlacer = Deinterlacer::default();
-        let dark = frame([[0; 8]; 6]);
-        let bright = frame([[250; 8], [0; 8], [250; 8], [0; 8], [250; 8], [0; 8]]);
-        deinterlacer.present(&mut dark.clone(), SIZE, Some(1));
+        show(&mut deinterlacer, dark, 1, 1);
         // A progressive frame is left alone and drops the reference.
-        let mut shown = bright.clone();
-        deinterlacer.present(&mut shown, SIZE, None);
-        assert_eq!(shown, bright);
-        let mut shown = bright.clone();
-        deinterlacer.present(&mut shown, SIZE, Some(0));
-        assert_eq!(shown, bright);
+        let mut shown = frame(bright);
+        deinterlacer.present(&mut shown, SIZE, None, 2);
+        assert_eq!(shown, frame(bright));
+        assert_eq!(show(&mut deinterlacer, bright, 0, 3), frame(bright));
         // So does a frame of another size.
-        let mut small = bright[..8 * 4 * 4].to_vec();
-        deinterlacer.present(&mut small, (8, 4), Some(0));
-        assert_eq!(small, &bright[..8 * 4 * 4]);
+        let mut small = frame(bright)[..8 * 4 * 4].to_vec();
+        deinterlacer.present(&mut small, (8, 4), Some(0), 4);
+        assert_eq!(small, &frame(bright)[..8 * 4 * 4]);
         // A frame whose length does not match its size is left alone.
-        let mut short = bright[..40].to_vec();
-        deinterlacer.present(&mut short, SIZE, Some(0));
-        assert_eq!(short, &bright[..40]);
+        let mut short = frame(bright)[..40].to_vec();
+        deinterlacer.present(&mut short, SIZE, Some(0), 5);
+        assert_eq!(short, &frame(bright)[..40]);
     }
 }

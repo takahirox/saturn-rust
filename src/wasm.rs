@@ -551,12 +551,17 @@ impl VideoRenderer {
     }
     /// The frame for the screen in playback: `framebuffer`, with the rows
     /// of the earlier field of a double-density interlaced picture replaced
-    /// where the picture moved (see `deinterlace`). Call it once for each
-    /// field shown; `framebuffer` stays the renderer's own pixels.
+    /// where the picture moved (see `deinterlace`). A field that follows one
+    /// not shown is returned as it is; `framebuffer` stays the renderer's
+    /// own pixels.
     pub fn presentation(&mut self) -> Result<Vec<u8>, JsValue> {
         let mut frame = self.framebuffer()?;
-        self.deinterlacer
-            .present(&mut frame, self.inner.dimensions(), self.inner.field_rows());
+        self.deinterlacer.present(
+            &mut frame,
+            self.inner.dimensions(),
+            self.inner.field_rows(),
+            self.inner.frames(),
+        );
         Ok(frame)
     }
 }
