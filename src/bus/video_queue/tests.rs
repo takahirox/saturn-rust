@@ -1012,3 +1012,70 @@ fn retained_rows_recheck_latches_registers_and_both_video_memories() {
     r.apply(Command::Clock(true)).unwrap();
     scan(&mut r, false);
 }
+
+#[test]
+fn presentation_follows_the_interlace_guest_from_boot_and_a_reset_starts_again() {
+    let image = original_image(include_str!("../../../tests/fixtures/sprite-interlace.hex"));
+    let mut producer = crate::Machine::new();
+    let mut consumer = Renderer::default();
+    assert!(producer.enable_video_transport(true));
+    fn field(producer: &mut crate::Machine, consumer: &mut Renderer) {
+        producer.advance_video_field().unwrap();
+        for bytes in producer.take_video_chunks() {
+            consumer.replay_bytes(&bytes).unwrap();
+        }
+    }
+    // The dots of the presented field that differ from the renderer's.
+    fn presented(consumer: &mut Renderer) -> Vec<(usize, usize)> {
+        let raw = consumer.framebuffer().unwrap();
+        let fresh = consumer.field_rows().unwrap();
+        let shown = consumer.presentation().unwrap();
+        assert_eq!(consumer.dimensions(), (320, 448));
+        let dots: Vec<_> = (0..320 * 448)
+            .filter(|i| raw[i * 4..][..4] != shown[i * 4..][..4])
+            .map(|i| (i % 320, i / 320))
+            .collect();
+        assert!(dots.iter().all(|&(_, y)| y & 1 != fresh));
+        dots
+    }
+    let sprite = |rows: &[usize]| -> Vec<_> {
+        rows.iter()
+            .flat_map(|&y| (10..18).map(move |x| (x, y)))
+            .collect()
+    };
+    for _ in 0..2 {
+        producer.reset(crate::Boot::ExternalBios(&image)).unwrap();
+        let mut changed = Vec::new();
+        for _ in 0..4 {
+            field(&mut producer, &mut consumer);
+            changed.push(presented(&mut consumer));
+        }
+        assert_eq!(consumer.frames(), 4);
+        // The even field draws the sprite's first rows: the rows between
+        // them, of the field before, follow. The odd field then draws its
+        // own rows, and the even rows that it encloses follow those.
+        assert_eq!(changed[..2], [vec![], vec![]]);
+        assert_eq!(changed[2], sprite(&[431, 433, 435]));
+        assert_eq!(changed[3], sprite(&[430, 432, 434, 436]));
+    }
+    // A reset drops the frame before it: field 4 of the next run is not
+    // compared with field 3 of this one, though the counts follow.
+    producer.reset(crate::Boot::ExternalBios(&image)).unwrap();
+    for _ in 0..3 {
+        field(&mut producer, &mut consumer);
+        assert_eq!(
+            presented(&mut consumer).len(),
+            [0, 0, 24][consumer.frames() as usize - 1]
+        );
+    }
+    producer.reset(crate::Boot::ExternalBios(&image)).unwrap();
+    for _ in 0..4 {
+        field(&mut producer, &mut consumer);
+    }
+    assert_eq!(consumer.frames(), 4);
+    assert_eq!(presented(&mut consumer), []);
+    // So does a field that was not presented.
+    field(&mut producer, &mut consumer);
+    field(&mut producer, &mut consumer);
+    assert_eq!(presented(&mut consumer), []);
+}

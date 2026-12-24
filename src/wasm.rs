@@ -546,6 +546,11 @@ impl VideoRenderer {
     pub fn framebuffer(&self) -> Result<Vec<u8>, JsValue> {
         self.inner.framebuffer().map_err(|e| JsValue::from_str(&e))
     }
+    /// The frame for the screen in playback; `framebuffer` stays the
+    /// renderer's own pixels. See `Renderer::presentation`.
+    pub fn presentation(&mut self) -> Result<Vec<u8>, JsValue> {
+        self.inner.presentation().map_err(|e| JsValue::from_str(&e))
+    }
 }
 #[cfg(feature = "video-worker")]
 impl Default for VideoRenderer {

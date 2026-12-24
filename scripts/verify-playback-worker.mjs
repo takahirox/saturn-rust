@@ -129,7 +129,9 @@ try {
             nonzero += received.filter(value => value !== 0).length;
             if (name === "scsp-pcm" && received.some(value => ![0, 0x2000, 0x4000, 0x6000].includes(value))) throw new Error("Original PCM waveform changed");
             if (packet.width !== reference.video_width() || packet.height !== reference.video_height()) throw new Error("Geometry changed");
-            same(packet.pixels, reference.framebuffer(), "Image changed");
+            // A double-density picture is presented with its older rows
+            // brought to the newer ones where it moved (src/deinterlace.rs).
+            if (packet.height < 448) same(packet.pixels, reference.framebuffer(), "Image changed");
             fields++; lastFrame = packet.fields;
           },
         });

@@ -7,6 +7,7 @@ pub mod cd;
 mod cd_audio;
 mod cd_rw;
 pub mod cpu;
+pub mod deinterlace;
 pub mod devices;
 pub mod disc;
 mod fast;
