@@ -260,15 +260,14 @@ async function notificationLayout(page) {
     const wrapped = measure();
     const toast = $("problem-toast");
     const wraps = toast.offsetHeight > 40 && passThrough(toast);
-    // Measure synchronously before the next AudioWorklet stats update.
     const { audio } = await import("./app.js");
-    const previous = audio.stats.state;
-    audio.status("blocked");
+    await audio.context.suspend();
+    audio.status(audio.statusForControls());
     const stacked = measure();
-    const button = $("audio-enable").getBoundingClientRect();
-    const actionable = document.elementFromPoint(button.x + button.width / 2, button.y + button.height / 2) === $("audio-enable");
+    const actionable = $("mute").getAttribute("aria-label") === "Start sound" && passThrough($("mute"));
     state.textContent = error.textContent = "";
-    audio.status(previous);
+    await audio.context.resume();
+    audio.status(audio.statusForControls());
     await frame();
     const after = measure();
     return { before, success, wrapped, stacked, after, passive, wraps, actionable };
@@ -279,7 +278,7 @@ async function notificationLayout(page) {
   for (const phase of ["success", "wrapped", "stacked", "after"]) {
     assert.deepEqual(result[phase], result.before, phase);
   }
-  assert(result.passive && result.wraps && result.actionable, "Only the audio controls accept input");
+  assert(result.passive && result.wraps && result.actionable, "Feedback passes through and the speaker offers recovery");
 }
 
 async function checkPlayer(page) {

@@ -925,7 +925,7 @@ async function compactCheckpointWarning(page, url) {
   assert.equal(await text(page, "save-recovery"), "");
   await page.reload();
   await ready(page);
-  await page.locator("#audio-enable").waitFor();
+  await page.getByRole("button", { name: "Start sound" }).waitFor();
   assert.equal(await text(page, "play"), "Pause");
   const geometry = () => page.evaluate(() => ({
     boxes: [...document.querySelectorAll("#screen, #crt-screen, .player-toolbar button, #dpad, #touch-controls button")]
@@ -945,15 +945,15 @@ async function compactCheckpointWarning(page, url) {
     null, { timeout: 8000 });
   assert.match(await text(page, "problem-toast"), /unsaved.*Save management/);
   assert.deepEqual(await geometry(), before);
-  for (const id of ["audio-enable", "hide-audio", "state-status", "problem-toast"]) {
+  for (const id of ["state-status", "problem-toast"]) {
     assert(await page.locator("#" + id).evaluate(node => {
       const box = node.getBoundingClientRect();
       const overlay = node.closest(".messages").getBoundingClientRect();
       const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
       return box.top >= overlay.top && box.bottom <= overlay.bottom &&
         node.scrollHeight <= node.clientHeight && node.scrollWidth <= node.clientWidth &&
-        (node.matches("button") ? hit === node : hit && !hit.closest(".messages"));
-    }), `${id} fits the overlay with only audio buttons accepting input`);
+        hit && !hit.closest(".messages");
+    }), `${id} fits the overlay and passes input through`);
   }
   await page.waitForFunction(() => !document.querySelector(".messages p:not(:empty)"), null, { timeout: 6500 });
   assert.deepEqual(await geometry(), before);

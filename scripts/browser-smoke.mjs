@@ -118,9 +118,9 @@ with BrowserServer(("127.0.0.1", 0), SimpleHTTPRequestHandler) as server:
     ...(process.env.BROWSER_CHANNEL ? { channel: process.env.BROWSER_CHANNEL } : {}),
     // Enable WebGL in the headless CRT checks. Hosted Linux runners can use
     // SwiftShader for these local test pages and original fixtures.
-    ...(selected.groups.includes("crtDisplay")
-      ? { args: ["--enable-gpu", ...(process.platform === "linux" ? ["--enable-unsafe-swiftshader"] : [])] }
-      : {}),
+    args: ["--autoplay-policy=document-user-activation-required",
+      ...(selected.groups.includes("crtDisplay")
+        ? ["--enable-gpu", ...(process.platform === "linux" ? ["--enable-unsafe-swiftshader"] : [])] : [])],
   });
   instrumentBrowser(browser, timings);
   setup("page-init-and-assets");
