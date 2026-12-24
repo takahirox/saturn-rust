@@ -55,8 +55,8 @@ fn solo(enabled: bool) -> Machine {
 
 /// The master reads the 68000 counter after two busy waits of `wait`
 /// iterations, as a guest that polls its sound driver once a field. Between
-/// the waits, every eighth pass writes the sample word and another reads
-/// the counter a second time.
+/// the waits, one pass of thirty-two writes the sample word and another
+/// reads the counter a second time.
 fn poll(enabled: bool, wait: u32) -> Machine {
     duet_with(enabled, Guest::Poll(wait))
 }
@@ -118,7 +118,7 @@ fn duet_with(enabled: bool, guest: Guest) -> Machine {
         0x8BFD,            // BF first
         0x7201,            // ADD #1,R2
         0x6023,            // MOV R2,R0
-        0xC907,            // AND #7,R0
+        0xC91F,            // AND #31,R0
         0x8803,            // CMP/EQ #3,R0
         0x8B00,            // BF +1
         0x2A21,            // MOV.W R2,@R10
@@ -404,7 +404,7 @@ fn field_ahead(
 
 #[test]
 fn an_owner_running_ahead_returns_the_sound_and_output_of_one_that_follows() {
-    // Three polls a field, a write in one pass of eight and a second read
+    // A poll a field, a write in one pass of thirty-two and a second read
     // in another. An owner with time to spare has every interval computed
     // when its read arrives; a slower one has part of it.
     let schedules: [&[u32]; 3] = [&[u32::MAX], &[0, 1, 7, 300], &[2]];
@@ -423,11 +423,11 @@ fn an_owner_running_ahead_returns_the_sound_and_output_of_one_that_follows() {
             audible |= compare(&mut remote, &mut local, field);
         }
         assert!(audible);
-        // Each write and each second read arrives behind the owner once;
-        // the passes after it only follow.
+        // Each write arrives behind the owner, which then follows for
+        // longer each time; over half of the slices are computed ahead.
         let stats = owners[0].stats();
-        assert!(stats.confirmed > 90_000 && stats.ahead >= stats.confirmed);
-        assert!(stats.rewinds > 10, "{stats:?}");
+        assert!(stats.confirmed > 150_000 && stats.ahead >= stats.confirmed);
+        assert!((4..=6).contains(&stats.rewinds), "{stats:?}");
         assert_eq!(owners[1].stats(), Default::default());
     }
 }

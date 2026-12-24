@@ -9619,12 +9619,12 @@ Main's side and the records are unchanged.
 - **What is kept.** At a handoff the owner keeps Sound's state without
   its RAM; the delta's mirror already holds the RAM of the handoff. A
   write, an enable or a read whose time is before the owner's returns to
-  that state and advances to the record's time instead. An interval runs
-  ahead only before its first write, so no record is applied twice.
+  that state and advances to the record's time instead. A write or an
+  enable ends the interval's run, so no record is applied twice.
 - **Output.** The owner notes the length of its output at every slice it
   runs ahead and releases only what a record confirms. After a return the
   output is computed again and the part the host already took is dropped.
-- **The expected read** (`Forecast`). The owner keeps the times of the
+- **The expected read** (`Cadence`). The owner keeps the times of the
   last six reads. The period is the shortest spacing at which three of
   them lie, where two spacings are the same within two slices or one
   sixty-fourth. A read is expected one period after each read of the last
@@ -9634,23 +9634,40 @@ Main's side and the records are unchanged.
   from its expected time. With a margin above a quarter of the period it
   only follows. When Main's frontier passes an expected time by the margin
   without a read, the owner goes on to the next.
+- **How far.** No spacing above 4,096 slices, a little over two fields,
+  is a period, and no read after a handoff is kept: Sound's time begins
+  again at a system reset or a clock change, and the reads before it are
+  dropped at the next handoff. The owner is therefore never more than
+  4,096 slices ahead of a handoff, holds at most that much output, and a
+  record before its time costs at most that much Sound again. A host that
+  settles Sound now and then, as the page does for a checkpoint every
+  30 s, shows no period.
+- **What a return costs.** The owner computes the interval again from the
+  handoff to the record, inside the call that receives it, and releases no
+  output until then. An owner that only follows had computed that part
+  already and was a batch behind at most; one that ran ahead is up to the
+  planned run behind, a field of Sound for a guest that reads once a
+  field. A record in the first half of the run counts as cheap.
 - **When it only follows.** For four reads after an interval with a write
-  or an enable, after an interval Main recomputed itself, and after a
-  read that arrived before the owner's time and cost most of the planned
-  run again. A read that arrives early in the interval costs little and
-  does not hold the owner back.
+  or an enable, and after one that Main recomputed itself. A record that
+  arrives before the owner's time in the second half of the run is a
+  miss: the owner follows for four reads after the first, and for twice
+  as many after each further one, up to sixty-four. Thirty-two
+  undisturbed intervals that ran ahead take one doubling back. A guest
+  that writes every few fields is therefore followed almost always, and
+  one that reads at no steady time is followed after a few misses.
 
 The browser's sound Worker runs ahead in tasks of 128 slices, posted to
 itself through a message channel, so a record or a read waits for one
-task at most (`web/sound-worker.js`).
+task at most before the owner starts on it (`web/sound-worker.js`).
 
 Results are the same as with an owner that only follows. On the Machi
 story route, 9,100 fields, the per-field digest of both CPUs, the
 picture and the audio and the instruction counts are equal for an owner
 that runs ahead by at most 1, 37 or any number of slices after each
 batch, for one that only follows, and for Sound inside the board. With no
-bound, the owner ran 12,400,300 of about 15.97 million slices ahead,
-11,712,885 of them were confirmed, and it returned to a handoff 522
+bound, the owner ran 12,125,326 of about 15.97 million slices ahead,
+11,443,312 of them were confirmed, and it returned to a handoff 518
 times. Most returns come from a second read that the menus make in one
 field of eleven, typically a fifth to a quarter of a field after the
 first: it costs that part of the field again, about what the wait was
@@ -9663,25 +9680,67 @@ the same conditions; the first 0.4 s of a block are left out:
 
 | Fields | Following: board, of it waiting | Running ahead: board, of it waiting |
 | --- | --- | --- |
-| 5,000–5,900, menus | 13.48 ms, 3.24 ms | 11.38 ms, 1.07 ms |
-| 6,200–7,000, menus | 13.77 ms, 2.94 ms | 11.54 ms, 1.17 ms |
-| 7,300–8,700, story | 13.35 ms, 2.09 ms | 12.63 ms, 1.03 ms |
-| 3,000–4,200, intro | 15.64 ms, 0.77 ms | 16.26 ms, 0.28 ms |
+| 5,000–5,900, menus | 13.28 ms, 2.82 ms | 11.81 ms, 1.32 ms |
+| 6,200–7,000, menus | 13.56 ms, 3.07 ms | 11.73 ms, 1.12 ms |
+| 7,300–8,700, story | 13.72 ms, 1.88 ms | 12.67 ms, 1.28 ms |
+| 3,000–4,200, intro | 18.29 ms, 0.90 ms | 16.30 ms, 0.45 ms |
 
-The blocks of the story and the intro hold different scenes, so their
-board times compare less well than the waits. Separate whole runs gave
-3.1, 3.5, 3.0 and 3.3 ms of waiting a field in the first menu window
-without the change and 1.2, 1.3, 1.2 and 1.4 ms with it. What remains is
-the return of the state (0.5 ms), its restore, and the second reads. A
-phone measurement is still to be made.
+The blocks of the story and the intro hold different scenes, so only
+their waits compare: a run of the change's first revision gave 15.64 ms
+and 16.26 ms of board time in the intro, in the other order. Whole runs
+of that revision gave 3.1, 3.5, 3.0 and 3.3 ms of waiting a field in the
+first menu window without it and 1.2, 1.3, 1.2 and 1.4 ms with it. What
+remains is the return of the state (0.5 ms), its restore, and the second
+reads. A phone measurement is still to be made.
 
-Tests: `an_owner_running_ahead_returns_the_sound_and_output_of_one_that_follows`
-runs a guest that polls a 68000 counter, writes a sample in one pass of
-eight and reads a second time in another, beside an owner that only
-follows the same records; after every batch and every read the two must
-release the same output and return the same state, for an owner with
-time to spare and for two slower ones, and the machine must equal one
-with local Sound every field. `an_interval_main_recomputes_ends_the_owners_run_ahead`
-does the same while Main resolves the reads of every eighth field
-itself. Four tests of `Forecast` cover one and two reads a field, a
-second read in some fields, the margin, and the hold after a write.
+Tests (`src/sound/remote_tests.rs`) drive the owner beside one that only
+follows, as it was before, with the same records; after every batch and
+every read the two must report the same time, release the same output
+and return the same state or the same error:
+
+- `a_steady_reader_finds_the_owner_a_margin_short_of_every_read`: a
+  reader whose seventh read comes a slice early finds the owner two to
+  eight slices short of every read, with everything it ran confirmed and
+  no return.
+- `two_reads_a_field_are_both_met_without_a_return`, with a frontier
+  every slice, some within the margin of an expected read.
+- `a_write_ends_the_run_and_is_applied_once`: a write behind the owner
+  and one ahead of it both end the run, and a second write finds the
+  first applied; only a write late in the run counts as a miss.
+- `the_owner_follows_for_four_reads_after_an_interval_with_a_write` and
+  `…_after_an_interval_main_recomputed`.
+- `a_read_that_costs_most_of_a_run_holds_the_owner_back_longer_each_time`:
+  4, 8, 16, 32, 64 and 64 reads, and a read early in the run does not.
+- `the_owner_runs_no_further_ahead_than_the_longest_period` and
+  `reads_of_a_sound_whose_time_began_again_are_forgotten`.
+- `a_fault_met_ahead_is_left_to_the_record_that_reaches_it`: a 68000
+  gives a DSP step a reserved input; the owner meets the fault ahead,
+  returns, and fails at the same record as the follower, with the same
+  output released, and both reject what follows alike.
+- `a_read_before_the_handoff_is_rejected_as_before`.
+- `any_course_of_records_and_any_time_to_spare_leave_the_follower_s_sound`:
+  24 seeded courses of 60 intervals with periods of 40 to 1,754 slices,
+  early, late and displaced reads, writes, enables, intervals Main
+  recomputes and budgets from none to unbounded.
+- Five tests of `Cadence`: one and two reads a field, a second read in
+  some fields, the margin, the holds and the longest period.
+
+Two machine tests (`src/fast/remote_sound_tests.rs`) run a guest that
+polls a 68000 counter once a field, writes a sample in one pass of
+thirty-two and reads a second time in another, with an owner that runs
+ahead beside one that follows: the machine must equal one with local
+Sound every field, for an owner with time to spare and for two slower
+ones, and while Main resolves the reads of every eighth field itself.
+
+Twenty-three deliberate faults each make a test fail: releasing output
+that no record confirmed; keeping output the host took, or the RAM, or
+the count of confirmed samples, across a return; planning again at every
+frontier; keeping the plan after a write ahead of the owner or after a
+return; no hold after an Abandon, after a costly read or write, or after
+a write; a limit without the margin, or passed by 64 slices; any spacing
+as a period; keeping the reads of an earlier Sound time; the speculative
+time reported by an idle owner; the old bookkeeping after a fault while
+following; no return after a fault met ahead; a miss held no longer than
+a write; every read before the owner's time counted as a miss; a write
+that shortens a hold; undisturbed intervals counted when the owner did
+not run ahead; and a read before the handoff that underflows.
