@@ -133,10 +133,10 @@ Reset and cartridge changes retain internal memory, backup cartridge saves and
 console settings.
 
 **Advanced → Date & Time** uses your device’s local time offline, including
-with your own BIOS. **Sync clock on startup** is on for a fresh console and
-defaults to off if the clock was already set before upgrading. Your choice
-applies on the next cold boot or Reset. Turn it off to keep a date set in the
-BIOS or imported from a clock backup, with the usual offline advancement.
+with your own BIOS. **Sync clock on startup** defaults to on, even if the
+Saturn clock was set before upgrading. The player remembers your choice
+and applies it on the next cold boot or Reset. Turn it off to keep a date
+set in the BIOS or imported from a clock backup, with the usual offline advancement.
 An unset clock stays unset with sync off.
 
 After startup the Saturn clock advances with emulation. Automatic resume
