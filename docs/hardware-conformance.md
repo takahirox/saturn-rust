@@ -4733,3 +4733,19 @@ starts 87–106 voices in timed, lean and lean with remote Sound, spread over
 the whole fight (Ymir: 101; the number follows the course of the fight). Four
 other titles run 4,000 fields with the same mode changes and voice starts as
 before and overall sound levels within one percent. The remaining Issue #17 criteria are unchanged.
+
+## Retail playback: high-speed shrink on commands that cannot shrink (2026-12-24)
+
+Related to #398 and #17. A retail title stopped the machine a few fields into
+a round with one of its characters: a VDP1 polygon whose draw mode had HSS
+set was taken as a prohibited command.
+
+| Behavior | Previous model | Implementation | Evidence |
+| --- | --- | --- | --- |
+| HSS (`CMDPMOD` bit 12) on a polygon, polyline, line or normal sprite | The command failed the machine | `Vdp1::draw_command` ([vdp1.rs](../src/vdp1.rs)) clears the bit for those commands: it halves the source of a sprite row drawn shorter than its character, which only a scaled or distorted sprite can draw. Mednafen (`VDP1_SetupDrawLine`) and Ymir apply it to a textured row that shrinks and to nothing else | `high_speed_shrink_has_no_function_on_polygons_lines_and_normal_sprites` ([anti_alias_tests.rs](../src/vdp1/anti_alias_tests.rs)): the same dots, time and draw end with and without the bit; a normal sprite's end codes still end its row |
+
+Locally the title then runs 14,000 fields with each of twelve character
+selections. The other prohibited draw modes (color calculation 5, color modes
+6 and 7, undefined zoom points) and undefined command codes still fail the
+machine; what the hardware draws for them is not established here. The
+remaining Issue #17 criteria are unchanged.
