@@ -67,33 +67,43 @@ fn relaxed_cpu_stores_are_posted_and_the_next_external_access_waits() {
 }
 
 #[test]
-fn relaxed_sound_area_reads_wait_for_the_scsp_on_each_b_bus_halfword() {
+fn relaxed_sound_area_reads_wait_for_the_scsp_on_both_b_bus_halfwords() {
     use crate::sound::{SCSP, SOUND_RAM};
-    // The reference SCU's calibration: 24 clocks for each 16-bit half
-    // (Mednafen/Beetle Saturn `BBusRW_DB`), whatever the cycle's own waits.
+    // The reference SCU's calibration: every CPU read runs both 16-bit
+    // halves of the aligned longword at 24 clocks each (Mednafen/Beetle
+    // Saturn `SCU_FromSH2_BusRW_DB_u8/_u16/_u32`), whatever the cycle's own
+    // waits.
     let mut bus = relaxed();
-    bus.set_fast_cpu_time(Processor::Master, 1_000);
-    bus.for_cpu(Processor::Master)
-        .read32(SOUND_RAM | 0x2000_0000)
-        .unwrap();
-    assert_eq!(bus.cpu_main_delay(Processor::Master, 1), 48);
-    for address in [SOUND_RAM | 0x2000_0002, SCSP | 0x2000_0408] {
-        bus.set_fast_cpu_time(Processor::Master, 5_000);
-        bus.for_cpu(Processor::Master).read16(address).unwrap();
-        assert_eq!(bus.cpu_main_delay(Processor::Master, 1), 24);
+    let mut at = 0;
+    for processor in [Processor::Master, Processor::Slave] {
+        for address in [SOUND_RAM | 0x2000_0000, SCSP | 0x2000_0400] {
+            at += 5_000;
+            bus.set_fast_cpu_time(processor, at);
+            bus.for_cpu(processor).read32(address).unwrap();
+            assert_eq!(bus.cpu_main_delay(processor, 1), 48);
+        }
+        for address in [SOUND_RAM | 0x2000_0002, SCSP | 0x2000_0408] {
+            at += 5_000;
+            bus.set_fast_cpu_time(processor, at);
+            bus.for_cpu(processor).read16(address).unwrap();
+            assert_eq!(bus.cpu_main_delay(processor, 1), 48);
+        }
+        at += 5_000;
+        bus.set_fast_cpu_time(processor, at);
+        bus.for_cpu(processor)
+            .read8(SOUND_RAM | 0x2000_0001)
+            .unwrap();
+        assert_eq!(bus.cpu_main_delay(processor, 1), 48);
     }
-    bus.set_fast_cpu_time(Processor::Master, 10_000);
-    bus.for_cpu(Processor::Master)
-        .read8(SOUND_RAM | 0x2000_0001)
-        .unwrap();
-    assert_eq!(bus.cpu_main_delay(Processor::Master, 1), 24);
     // Stores stay posted, and other B-bus reads keep their own cycle.
-    bus.set_fast_cpu_time(Processor::Master, 20_000);
+    at += 5_000;
+    bus.set_fast_cpu_time(Processor::Master, at);
     bus.for_cpu(Processor::Master)
         .write32(SOUND_RAM | 0x2000_0000, 0x1234_5678)
         .unwrap();
     assert_eq!(bus.cpu_main_delay(Processor::Master, 1), 2);
-    bus.set_fast_cpu_time(Processor::Master, 30_000);
+    at += 5_000;
+    bus.set_fast_cpu_time(Processor::Master, at);
     bus.for_cpu(Processor::Master).read32(TEXTURE).unwrap();
     assert_eq!(bus.cpu_main_delay(Processor::Master, 1), 8);
     // The exact scheduler's functional read keeps the serial charge.

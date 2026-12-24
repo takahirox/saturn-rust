@@ -443,11 +443,13 @@ fn a_sound_ram_polling_loop_runs_at_the_scsp_answer_time_in_both_tiers() {
         assert_eq!(iterations(0x25C0, long, lean), vdp1);
         assert_eq!(iterations(0x25C0, word, lean), vdp1);
     }
-    // Over sound RAM each 16-bit half takes 24 clocks: 40 more an iteration
-    // for a longword and 16 more for a word.
-    for (lean, longs, words) in [(false, 3, 5), (true, 5, 9)] {
-        assert_eq!(iterations(0x25A0, long, lean), longs, "lean={lean}");
-        assert_eq!(iterations(0x25A0, word, lean), words, "lean={lean}");
+    // Over sound RAM the read waits for both 16-bit halves, 48 clocks for
+    // either operand: an iteration takes 52 clocks in the lean tier and 75
+    // in the modelled one, whose turnaround after the RAM fetch the wait
+    // absorbs. The bus-level test pins the exact clocks.
+    for (lean, sound) in [(false, 3), (true, 5)] {
+        assert_eq!(iterations(0x25A0, long, lean), sound, "lean={lean}");
+        assert_eq!(iterations(0x25A0, word, lean), sound, "lean={lean}");
     }
 }
 
