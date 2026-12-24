@@ -4675,8 +4675,19 @@ differences:
 | DAC18B output | Register selection only | `Scsp::push_output` ([sound.rs](../src/sound.rs)) shifts the 16-bit result two bits higher and keeps the low sixteen, as both references do. See the [MVOL contract](scsp-mvol.md) | `dac18b_shifts_the_output_two_bits_and_stays_a_write_only_selector` |
 
 Each row follows the two reference implementations, not a manual statement
-or a hardware measurement of ours. Start positions keep rejecting a missing
-index. Locally, at a matched still moment of the fight:
+or a hardware measurement of ours. The rotation rule changes the serialized
+VDP2, so the board and renderer state tags move to `SRMACH06` and `SRVIDE02`.
+
+Play Disc keeps differences from the references that this change does not
+address, and the new test's rejected ranges are ours, not theirs. A start
+position still rejects a missing index. An end track outside the TOC is
+rejected, where both references clamp it to the disc's tracks. An end before
+the start is rejected, where the references accept the command and end at
+once. A FAD start with a track/index end, or the reverse, is accepted, where
+the references reject it. For an end index 0 on a named track we follow
+Mednafen (index 1); Ymir takes it as the last.
+
+Locally, at a matched still moment of the fight:
 
 - The frame distance to Ymir falls from 19.8 to 3.1. All of the former
   difference was in the floor. The remaining 1.4 % of differing pixels lie on

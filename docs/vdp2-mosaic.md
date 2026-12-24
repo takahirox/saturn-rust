@@ -26,7 +26,8 @@ windows, sprite coordinates or the source coordinates of an unselected screen.
 | --- | --- | --- | --- | --- |
 | Noninterlace | Unselected normal/rotation | l | x | l |
 | Single density | Unselected normal/rotation | l | x | l |
-| Double density | Unselected normal/rotation | 2*l+p | x | 2*l+p |
+| Double density | Unselected normal | 2*l+p | x | 2*l+p |
+| Double density | Unselected RBG0/RBG1 | 2*l+p | x | l |
 | Noninterlace | Selected NBG0–3 | l | floor(x/h)*h | floor(l/v)*v |
 | Single density | Selected NBG0–3 | l | floor(x/h)*h | floor(l/v)*v |
 | Double density | Selected NBG0–3 | 2*l+p | floor(x/h)*h | floor(l/v)*v |
@@ -47,12 +48,12 @@ in double density; its single-density Y drives both coefficients and transforms.
 Standard high-resolution rotation still divides mosaic-selected X by two as
 specified by §2.1 and the existing rotation acquisition contract.
 
-Rotation start/KAst accumulators must retain both output-density and single-density
-progressions. Both consume the same captured table operands and one-shot RPRCTL
-requests at the same line event; the mosaic picture chooses the latter progression.
-Sprites and unselected rotation pictures continue to use the former. Field start
-initializes both, including parity only in the output-density progression. This
-also prevents snapshot inspection from changing or rearming retained requests.
+Rotation start/KAst accumulators advance once per raster line in either field,
+whether or not mosaic selects the picture (#393; before, unselected rotation
+pictures and rotated sprite readout advanced by the frame line `2*l+p`). The
+one progression consumes the captured table operands and one-shot RPRCTL
+requests at the line event, and field start initializes it without parity.
+Snapshot inspection neither changes nor rearms retained requests.
 
 The manuals specify the upper-left dot and the size/density relationship. They do
 not establish physical mosaic acquisition strobes, half-line phase, active-line
