@@ -9592,3 +9592,96 @@ change load as before and the tag stays (`docs/save-states.md`). A
 restored hold must end at or after the board's main clock and within
 1,024 clocks of it, more than any unit takes, and belong to the master
 or to an enabled slave.
+
+### The Sound owner runs ahead to the next read (#388)
+
+Machi's menus and story read one longword of sound RAM, the sound
+driver's interface table, once a field and write nothing to Sound in
+between. Each read stops the board until the owner returns canonical
+Sound. On a Pixel 7a (main at 8dd1bdb, the story route driven from a
+script, lean tier) the board Worker spent 9.5–11.6 ms a field in Wasm
+there and another 2.7–3.1 ms waiting for the owner, and the Sound Worker
+was busy for 10–11 ms. Of the wait in the menus, 1.3 ms passed before the
+owner started on the last records, 0.6 ms computed them and the rest
+returned the state. The owner followed Main's records and needs about as
+long for a field of Sound as Main for the rest of the board, so it was a
+batch behind whenever Main read. A frontier every 8,192 clocks instead of
+32,768 did not help (2.4–3.2 ms): the owner then spends more of its time
+on messages.
+
+The owner now runs ahead of the records between them
+(`RemoteOwner::run_ahead`, `src/sound/remote.rs`). It advances by the same
+256-clock slices that Main's frontiers would ask for, up to the time it
+expects the next read, and Main's frontiers then confirm slices that are
+already computed. The read finds the owner a few slices short of it.
+Main's side and the records are unchanged.
+
+- **What is kept.** At a handoff the owner keeps Sound's state without
+  its RAM; the delta's mirror already holds the RAM of the handoff. A
+  write, an enable or a read whose time is before the owner's returns to
+  that state and advances to the record's time instead. An interval runs
+  ahead only before its first write, so no record is applied twice.
+- **Output.** The owner notes the length of its output at every slice it
+  runs ahead and releases only what a record confirms. After a return the
+  output is computed again and the part the host already took is dropped.
+- **The expected read** (`Forecast`). The owner keeps the times of the
+  last six reads. The period is the shortest spacing at which three of
+  them lie, where two spacings are the same within two slices or one
+  sixty-fourth. A read is expected one period after each read of the last
+  period, so a guest that reads twice a field is expected twice. The owner
+  stops a margin before the earliest: three slices, a field not being a
+  whole number of them, plus twice the largest recent distance of a read
+  from its expected time. With a margin above a quarter of the period it
+  only follows. When Main's frontier passes an expected time by the margin
+  without a read, the owner goes on to the next.
+- **When it only follows.** For four reads after an interval with a write
+  or an enable, after an interval Main recomputed itself, and after a
+  read that arrived before the owner's time and cost most of the planned
+  run again. A read that arrives early in the interval costs little and
+  does not hold the owner back.
+
+The browser's sound Worker runs ahead in tasks of 128 slices, posted to
+itself through a message channel, so a record or a read waits for one
+task at most (`web/sound-worker.js`).
+
+Results are the same as with an owner that only follows. On the Machi
+story route, 9,100 fields, the per-field digest of both CPUs, the
+picture and the audio and the instruction counts are equal for an owner
+that runs ahead by at most 1, 37 or any number of slices after each
+batch, for one that only follows, and for Sound inside the board. With no
+bound, the owner ran 12,400,300 of about 15.97 million slices ahead,
+11,712,885 of them were confirmed, and it returned to a handoff 522
+times. Most returns come from a second read that the menus make in one
+field of eleven, typically a fifth to a quarter of a field after the
+first: it costs that part of the field again, about what the wait was
+before.
+
+Board Worker time a field in a desktop Chrome whose Workers' Wasm calls
+are slowed seven times (M4 Max, the same route). One run alternates
+4-second blocks with and without running ahead, to compare both under
+the same conditions; the first 0.4 s of a block are left out:
+
+| Fields | Following: board, of it waiting | Running ahead: board, of it waiting |
+| --- | --- | --- |
+| 5,000–5,900, menus | 13.48 ms, 3.24 ms | 11.38 ms, 1.07 ms |
+| 6,200–7,000, menus | 13.77 ms, 2.94 ms | 11.54 ms, 1.17 ms |
+| 7,300–8,700, story | 13.35 ms, 2.09 ms | 12.63 ms, 1.03 ms |
+| 3,000–4,200, intro | 15.64 ms, 0.77 ms | 16.26 ms, 0.28 ms |
+
+The blocks of the story and the intro hold different scenes, so their
+board times compare less well than the waits. Separate whole runs gave
+3.1, 3.5, 3.0 and 3.3 ms of waiting a field in the first menu window
+without the change and 1.2, 1.3, 1.2 and 1.4 ms with it. What remains is
+the return of the state (0.5 ms), its restore, and the second reads. A
+phone measurement is still to be made.
+
+Tests: `an_owner_running_ahead_returns_the_sound_and_output_of_one_that_follows`
+runs a guest that polls a 68000 counter, writes a sample in one pass of
+eight and reads a second time in another, beside an owner that only
+follows the same records; after every batch and every read the two must
+release the same output and return the same state, for an owner with
+time to spare and for two slower ones, and the machine must equal one
+with local Sound every field. `an_interval_main_recomputes_ends_the_owners_run_ahead`
+does the same while Main resolves the reads of every eighth field
+itself. Four tests of `Forecast` cover one and two reads a field, a
+second read in some fields, the margin, and the hold after a write.

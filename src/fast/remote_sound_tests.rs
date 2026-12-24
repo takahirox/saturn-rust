@@ -45,15 +45,30 @@ fn lab(enabled: bool) -> Machine {
 /// The master polls a 68000 counter in sound RAM between busy waits, echoes
 /// it back, rewrites a looping PCM sample and keys the slot on again.
 fn duet(enabled: bool) -> Machine {
-    duet_with(enabled, false)
+    duet_with(enabled, Guest::Duet)
 }
 
 /// The master sleeps with interrupts masked; Sound keeps playing.
 fn solo(enabled: bool) -> Machine {
-    duet_with(enabled, true)
+    duet_with(enabled, Guest::Solo)
 }
 
-fn duet_with(enabled: bool, sleep: bool) -> Machine {
+/// The master reads the 68000 counter after two busy waits of `wait`
+/// iterations, as a guest that polls its sound driver once a field. Between
+/// the waits, every eighth pass writes the sample word and another reads
+/// the counter a second time.
+fn poll(enabled: bool, wait: u32) -> Machine {
+    duet_with(enabled, Guest::Poll(wait))
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Guest {
+    Duet,
+    Solo,
+    Poll(u32),
+}
+
+fn duet_with(enabled: bool, guest: Guest) -> Machine {
     use crate::{
         bus::{BIOS_SIZE, HIGH_WRAM, Processor},
         sound::{SCSP, SOUND_RAM},
@@ -90,20 +105,56 @@ fn duet_with(enabled: bool, sleep: bool) -> Machine {
         0xAFFD, // BRA $-2
         0x0009, // NOP
     ];
-    let code: &[u16] = if sleep { &asleep } else { &master };
+    // Pool entries 0, 1, 3 and 5 as `pool` below, placed after the code.
+    let load = |at: u32, register: u16, entry: u32| {
+        0xD000 | register << 8 | ((0x40 + 4 * entry - ((at & !3) + 4)) / 4) as u16
+    };
+    let polling = [
+        load(0x00, 11, 1), // MOV.L @(pool),R11: 68000 counter
+        load(0x02, 12, 3), // MOV.L @(pool),R12: result in work RAM
+        load(0x04, 10, 0), // MOV.L @(pool),R10: sample word
+        load(0x06, 1, 5),  // loop: MOV.L @(pool),R1: busy wait
+        0x4110,            // first: DT R1
+        0x8BFD,            // BF first
+        0x7201,            // ADD #1,R2
+        0x6023,            // MOV R2,R0
+        0xC907,            // AND #7,R0
+        0x8803,            // CMP/EQ #3,R0
+        0x8B00,            // BF +1
+        0x2A21,            // MOV.W R2,@R10
+        0x8806,            // CMP/EQ #6,R0
+        0x8B00,            // BF +1
+        0x63B1,            // MOV.W @R11,R3
+        load(0x1E, 1, 5),  // MOV.L @(pool),R1: busy wait
+        0x4110,            // second: DT R1
+        0x8BFD,            // BF second
+        0x63B1,            // MOV.W @R11,R3
+        0x2C31,            // MOV.W R3,@R12
+        0xAFED,            // BRA loop
+        0x0009,            // NOP
+    ];
+    let code: &[u16] = match guest {
+        Guest::Duet => &master,
+        Guest::Solo => &asleep,
+        Guest::Poll(_) => &polling,
+    };
     for (i, word) in code.iter().enumerate() {
         m.bus.write16(start + 2 * i as u32, *word).unwrap();
     }
+    let (pool_at, wait) = match guest {
+        Guest::Poll(wait) => (start + 0x40, wait),
+        _ => (start + 0x24, 3000),
+    };
     let pool = [
         0x25A0_0100,
         0x25A0_1000,
         0x25B0_0000,
         HIGH_WRAM + 0x2000,
         0x1820,
-        3000,
+        wait,
     ];
     for (i, word) in pool.into_iter().enumerate() {
-        m.bus.write32(start + 0x24 + 4 * i as u32, word).unwrap();
+        m.bus.write32(pool_at + 4 * i as u32, word).unwrap();
     }
     // The 68000 counts and copies the master's echo.
     let sound: [(u32, u16); 11] = [
@@ -142,7 +193,7 @@ fn duet_with(enabled: bool, sleep: bool) -> Machine {
         m.bus.write16(SCSP + offset, word).unwrap();
     }
     m.bus.write16(SCSP + 0x400, 0x20F).unwrap();
-    if sleep {
+    if guest != Guest::Duet {
         m.bus.write16(SCSP, 0x1820).unwrap();
     }
     m.bus.set_sound_enabled(true).unwrap();
@@ -317,4 +368,93 @@ fn a_long_interval_recomputed_locally_keeps_all_of_its_output() {
     assert!(expected.iter().any(|&sample| sample != 0));
     assert!(actual == expected);
     assert!(remote.cpu == local.cpu);
+}
+
+/// One field with an owner that runs ahead by `budget()` slices after each
+/// batch, beside one that only follows the same records: both must release
+/// the same output and return the same Sound.
+fn field_ahead(
+    m: &mut Machine,
+    [ahead, follower]: &mut [RemoteOwner; 2],
+    budget: &mut impl FnMut() -> u32,
+) {
+    loop {
+        let progress = m.advance_remote_sound_field().unwrap();
+        let records = m.take_remote_sound_messages();
+        ahead.receive(&records).unwrap();
+        follower.receive(&records).unwrap();
+        let pcm = ahead.take_pcm();
+        assert!(pcm == follower.take_pcm(), "output");
+        assert_eq!(ahead.time(), follower.time());
+        m.push_remote_sound_pcm(ahead.interval(), &pcm);
+        if progress == FieldProgress::Hold {
+            let at = m.remote_sound_time().unwrap();
+            let packet = ahead.finish(at).unwrap();
+            assert!(packet == follower.finish(at).unwrap(), "Sound");
+            let pcm = ahead.take_pcm();
+            assert!(pcm == follower.take_pcm(), "last output");
+            m.restore_remote_sound(&pcm, &packet).unwrap();
+        }
+        ahead.run_ahead(budget());
+        if progress == FieldProgress::Done {
+            return;
+        }
+    }
+}
+
+#[test]
+fn an_owner_running_ahead_returns_the_sound_and_output_of_one_that_follows() {
+    // Three polls a field, a write in one pass of eight and a second read
+    // in another. An owner with time to spare has every interval computed
+    // when its read arrives; a slower one has part of it.
+    let schedules: [&[u32]; 3] = [&[u32::MAX], &[0, 1, 7, 300], &[2]];
+    for schedule in schedules {
+        let (mut remote, mut local) = (poll(true, 20_000), poll(false, 20_000));
+        let mut owners = [RemoteOwner::default(), RemoteOwner::default()];
+        let mut step = 0;
+        let mut budget = || {
+            step += 1;
+            schedule[step % schedule.len()]
+        };
+        let mut audible = false;
+        for field in 0..180 {
+            field_ahead(&mut remote, &mut owners, &mut budget);
+            local.advance_frame().unwrap();
+            audible |= compare(&mut remote, &mut local, field);
+        }
+        assert!(audible);
+        // Each write and each second read arrives behind the owner once;
+        // the passes after it only follow.
+        let stats = owners[0].stats();
+        assert!(stats.confirmed > 90_000 && stats.ahead >= stats.confirmed);
+        assert!(stats.rewinds > 10, "{stats:?}");
+        assert_eq!(owners[1].stats(), Default::default());
+    }
+}
+
+#[test]
+fn an_interval_main_recomputes_ends_the_owners_run_ahead() {
+    // `advance_frame` resolves each hold from Main's retained copy and
+    // tells the owner to discard the interval, also one it ran ahead in.
+    let (mut remote, mut local) = (poll(true, 20_000), poll(false, 20_000));
+    let mut owners = [RemoteOwner::default(), RemoteOwner::default()];
+    for field in 0..180 {
+        if field % 8 == 7 {
+            remote.advance_frame().unwrap();
+            let records = remote.take_remote_sound_messages();
+            for owner in &mut owners {
+                owner.receive(&records).unwrap();
+            }
+            let pcm = owners[0].take_pcm();
+            assert!(pcm == owners[1].take_pcm());
+            remote.push_remote_sound_pcm(owners[0].interval(), &pcm);
+            owners[0].run_ahead(u32::MAX);
+        } else {
+            field_ahead(&mut remote, &mut owners, &mut || u32::MAX);
+        }
+        local.advance_frame().unwrap();
+        compare(&mut remote, &mut local, field);
+    }
+    assert!(owners[0].stats().confirmed > 50_000);
+    assert!(remote.remote_sound_stats().replays > 10);
 }
