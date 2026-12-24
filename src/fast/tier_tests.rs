@@ -413,6 +413,45 @@ fn the_slave_answers_each_of_two_master_strobes_within_one_slice() {
 }
 
 #[test]
+fn a_sound_ram_polling_loop_runs_at_the_scsp_answer_time_in_both_tiers() {
+    // A title polls a sound RAM mailbox a fixed number of times for the
+    // sound CPU's answer. Count the iterations of such a loop in 300 clocks.
+    let iterations = |area: u16, read: u16, lean: bool| {
+        let code = [
+            0xD102, // MOV.L @(literal,PC),R1
+            0xE300, // MOV #0,R3
+            read,   // MOV.L or MOV.W @R1,R5
+            0x7301, // ADD #1,R3
+            0xAFFC, // BRA to the read
+            0x0009, // NOP
+            area, 0x0000,
+        ];
+        let m = run_program(&code, false, false, |m, _| {
+            m.fast.no_idle_repeat = true;
+            m.set_lean_cpu(lean);
+            m.fast.lean_now = lean;
+            m.bus.set_lean(lean);
+        });
+        assert_eq!(m.cpu_state().r[1], u32::from(area) << 16);
+        m.cpu_state().r[3]
+    };
+    let (long, word) = (0x6512, 0x6511);
+    // Over VDP1 VRAM a read is the cycle's own eight clocks, whatever the
+    // operand: the cache is off, so the modelled tier also fetches each
+    // instruction from RAM.
+    for (lean, vdp1) in [(false, 7), (true, 22)] {
+        assert_eq!(iterations(0x25C0, long, lean), vdp1);
+        assert_eq!(iterations(0x25C0, word, lean), vdp1);
+    }
+    // Over sound RAM each 16-bit half takes 24 clocks: 40 more an iteration
+    // for a longword and 16 more for a word.
+    for (lean, longs, words) in [(false, 3, 5), (true, 5, 9)] {
+        assert_eq!(iterations(0x25A0, long, lean), longs, "lean={lean}");
+        assert_eq!(iterations(0x25A0, word, lean), words, "lean={lean}");
+    }
+}
+
+#[test]
 fn lean_tier_retires_the_same_architectural_results_in_fewer_clocks() {
     // Multiply, a load-use pair, stack stores and loads, then spin.
     let code = [

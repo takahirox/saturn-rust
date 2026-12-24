@@ -41,6 +41,9 @@ pub const BIOS_SIZE: usize = 512 * 1024;
 pub const WRAM_SIZE: usize = 1024 * 1024;
 pub const LOW_WRAM: u32 = 0x0020_0000;
 pub const HIGH_WRAM: u32 = 0x0600_0000;
+/// Clocks each 16-bit half of a main-CPU read of sound RAM or an SCSP register
+/// takes in relaxed and lean playback.
+const SCSP_READ_CLOCKS: u32 = 24;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Processor {
@@ -3599,6 +3602,21 @@ impl CpuBus<'_> {
                         .abus_access(address & 0x1FFF_FFFF, width, write),
                 );
                 let physical = Bus::physical(address);
+                if relaxed_cpu && !write && (SOUND_RAM..SCSP + 0x1000).contains(&physical) {
+                    // The SCSP answers a main-CPU read in its own time: the
+                    // SCU bridges the access as 16-bit B-bus cycles and holds
+                    // the CPU until each halfword is there. 24 clocks a
+                    // halfword is the reference SCU's calibration
+                    // (Mednafen/Beetle Saturn `BBusRW_DB`; Ymir charges 40 an
+                    // access). A title that polls a sound RAM mailbox for a
+                    // fixed number of reads allows the sound CPU that long
+                    // to answer. The exact scheduler keeps its own bridge
+                    // phases and SCSP memory cycles.
+                    let chip = &self.bus.onchip[self.processor as usize];
+                    let own = base + chip.pending_wait_clocks().saturating_sub(waits_before);
+                    let halves = width.div_ceil(2) as u32;
+                    chip.add_external_wait_clocks((SCSP_READ_CLOCKS * halves).saturating_sub(own));
+                }
                 if (VRAM..VRAM + 0x80000).contains(&physical) {
                     let slots = self.bus.vdp2.cpu_access_slots(physical);
                     self.bus.onchip[self.processor as usize].add_external_wait_clocks(

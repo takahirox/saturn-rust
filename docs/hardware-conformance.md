@@ -4649,3 +4649,38 @@ whole 16-byte block remains open. Locally:
   every cycle-steal block gives eighteen.
 
 The remaining Issue #17 criteria are unchanged.
+
+## Retail playback: main-CPU read time of the sound area (2026-12-24)
+
+Related to #395 and #17. A retail title had no hit sounds or voices. Local
+differential runs against Ymir v0.3.3 on the same input route (no private
+media or traces are published) started 9 voices in a fight where Ymir starts
+101.
+
+The title's sound driver takes commands in a sound RAM mailbox. The main CPU
+polls the mailbox until the sound CPU has cleared it, at most 65,536 times,
+and on a timeout stops sending sound-effect commands for good. In relaxed and
+lean playback a main-CPU read of the sound area took the CS2 cycle alone,
+eight clocks at the reset waits whatever the operand, so the polls passed in
+about a field and a half. One early command takes the sound CPU about five
+fields.
+
+| Behavior | Previous model | Implementation | Evidence |
+| --- | --- | --- | --- |
+| Main-CPU read of sound RAM or an SCSP register, relaxed and lean playback | The CPU's CS2 cycle: T1/T2 plus the programmed waits, once for any operand | `CpuBus::reserve_external` ([bus.rs](../src/bus.rs)) holds the CPU 24 clocks for each 16-bit half, counting the cycle's own waits. Mednafen charges 24 clocks a 16-bit B-bus read of the SCSP (VDP2: 20, VDP1: 14); Ymir charges 40 an access | `relaxed_sound_area_reads_wait_for_the_scsp_on_each_b_bus_halfword` ([fast_tests.rs](../src/bus/fast_tests.rs)); `a_sound_ram_polling_loop_runs_at_the_scsp_answer_time_in_both_tiers` ([tier_tests.rs](../src/fast/tier_tests.rs)), original guest loops over sound RAM and, as a control, VDP1 VRAM |
+
+The value is the reference SCU's calibration, not a manual statement or a
+measurement of ours. Writes stay posted, and reads of VDP1, VDP2 and the other
+devices keep their cycles; the references charge those more than we do, too.
+The exact scheduler is unchanged. It bridges such a read as two eight-clock
+phases, each completed no earlier than an SCSP memory cycle
+([contract](sh2-b-bus-reads.md)), which is less than the references charge;
+the title's poll count suggests it would time out there as well. That
+difference remains open.
+
+Locally the slow command now waits 38,267 polls in lean and 37,627 in timed
+playback (Ymir: 44,022), and the fight
+starts 107–108 voices in timed, lean and lean with remote Sound. Four other
+titles run 4,000 fields with the same mode changes and voice starts as
+before, per-second sound levels within the run-to-run shift of a few percent
+and the same host time. The remaining Issue #17 criteria are unchanged.
