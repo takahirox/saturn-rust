@@ -462,7 +462,57 @@ async function rtcResume(browser, base) {
   } finally { await context.close(); }
 }
 
+async function failNextManualSave(worker, message) {
+  await worker.evaluate(message => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (value, key) {
+      if (this.name === "states" && key.startsWith("manual/")) {
+        IDBObjectStore.prototype.put = put;
+        throw new DOMException(message, "QuotaExceededError");
+      }
+      return put.call(this, value, key);
+    };
+  }, message);
+}
+
+async function compactSaveFailure(browser, base) {
+  const context = await browser.newContext({
+    viewport: { width: 480, height: 240 }, isMobile: true, hasTouch: true, serviceWorkers: "block",
+  });
+  try {
+    const page = await context.newPage();
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 14, left: 44, right: 44, bottom: 20 } });
+    await page.goto(base);
+    await page.waitForFunction(() => !document.querySelector("#backup-controls").disabled);
+    await page.locator("#disc").setInputFiles("web/star-collector.iso");
+    await waitForLoadedDisc(page);
+    await page.locator("#more").tap();
+    await page.locator("#states").tap();
+    const worker = page.workers().find(w => w.url().endsWith("/playback-worker.js"));
+    const save = page.locator("#state-save");
+    const picker = page.locator("#state-picker");
+    const message = page.locator("#state-message");
+    const failSave = async () => {
+      await failNextManualSave(worker, "Quota exhausted. " + "Storage is full. ".repeat(40));
+      await save.tap({ timeout: 5000 });
+      await message.filter({ hasText: /Quota exhausted.*Check local storage and retry/ }).waitFor();
+      const error = await message.boundingBox(), dialog = await picker.boundingBox();
+      assert(error.height > dialog.height, "The quota error exceeds the dialog height");
+      assert(error.y >= dialog.y && error.y < dialog.y + dialog.height, "The start of the error is in view");
+    };
+    await failSave();
+    await save.tap({ timeout: 5000 });
+    await message.filter({ hasText: "State saved locally." }).waitFor();
+    assert.equal(await page.locator("#state-list canvas").count(), 1);
+    await failSave();
+    await page.locator("#state-close").tap({ timeout: 5000 });
+    await picker.waitFor({ state: "hidden" });
+  } finally { await context.close(); }
+}
+
 export async function saveStates(browser, base) {
+  await compactSaveFailure(browser, base);
   await rtcResume(browser, base);
   await dirtyResume(browser, base);
   await delayedSound(browser, base, true);
@@ -542,16 +592,7 @@ export async function saveStates(browser, base) {
     assert.equal(await rows.count(), 1);
     assert(await page.locator("#state-list label").last().locator("input").isChecked());
     assert(await page.locator("#state-save").isEnabled());
-    await worker.evaluate(() => {
-      const put = IDBObjectStore.prototype.put;
-      IDBObjectStore.prototype.put = function (value, key) {
-        if (this.name === "states" && key.startsWith("manual/")) {
-          IDBObjectStore.prototype.put = put;
-          throw new DOMException("Quota exhausted", "QuotaExceededError");
-        }
-        return put.call(this, value, key);
-      };
-    });
+    await failNextManualSave(worker, "Quota exhausted");
     await click("state-save");
     assert.match(await page.locator("#state-message").textContent(), /Quota.*Check local storage and retry/);
     await click("state-save");
