@@ -79,6 +79,43 @@ fn cue_indices_are_used_by_track_index_seek_status_and_q_subcode() {
     assert_eq!(response[2], 0x0200);
     assert_eq!(response[3], 152);
 }
+#[test]
+fn a_track_index_end_plays_through_that_index_and_past_the_last_names_the_last() {
+    // ST-162 §8.2.2 track/index addressing. Titles play one track as
+    // "index 1 to index 99" (reference CD blocks: Mednafen/Beetle Saturn
+    // and Ymir end after the end index, clamped to the track's last).
+    let audio = vec![0; saturn_rust::media::RAW_SECTOR * 8];
+    let cue = "FILE \"a.bin\" BINARY\nTRACK 01 AUDIO\nINDEX 01 00:00:00\nINDEX 02 00:00:02\n\
+               TRACK 02 AUDIO\nINDEX 00 00:00:04\nINDEX 01 00:00:05\n";
+    for (start, end, first, stop) in [
+        (0x0101, 0x0163, 150, 154), // through track 1: up to track 2's INDEX 00
+        (0x0101, 0x0101, 150, 152), // through index 1 only
+        (0x0102, 0x0102, 152, 154),
+        (0x0101, 0x0201, 150, 158), // through track 2's index 1: the lead-out
+        (0x0201, 0x0263, 155, 158),
+    ] {
+        let mut cd = CdBlock::default();
+        cd.mount(Media::cue(cue, &[("a.bin", &audio)]).unwrap());
+        assert_ne!(issue(&mut cd, [0x1000, start, 0, end])[0], 0xFF00);
+        cd.advance(26_875);
+        let report = issue(&mut cd, [0, 0, 0, 0]);
+        assert_eq!((report[0] >> 8 & 15, report[3]), (3, first));
+        let mut sectors = 0;
+        while issue(&mut cd, [0, 0, 0, 0])[0] >> 8 & 15 == 3 {
+            for _ in 0..588 {
+                cd.audio_sample();
+            }
+            sectors += 1;
+            assert!(sectors <= 8, "play {start:04x}..{end:04x} did not end");
+        }
+        assert_eq!(first + sectors, stop, "play {start:04x}..{end:04x}");
+    }
+    // An end before the start, or on a missing track, is still rejected.
+    let mut cd = CdBlock::default();
+    cd.mount(Media::cue(cue, &[("a.bin", &audio)]).unwrap());
+    assert_eq!(issue(&mut cd, [0x1000, 0x0201, 0, 0x0101])[0], 0xFF00);
+    assert_eq!(issue(&mut cd, [0x1000, 0x0101, 0, 0x0301])[0], 0xFF00);
+}
 fn sectors(cd: &mut CdBlock, n: u16) {
     assert_ne!(issue(cd, [0x3000, 0, 0, 0])[0] >> 8, 255);
     assert_ne!(issue(cd, [0x1080, 150, 0x0080, n])[0] >> 8, 255);

@@ -591,9 +591,16 @@ impl Scsp {
             32768,
         ];
         let gain = GAIN[(self.common[0] & 15) as usize];
+        // DAC18B sends the 16-bit result two bits higher in an 18-bit word,
+        // and the console's converter takes the low sixteen: the sound is
+        // four times as loud and wraps beyond a quarter of full scale
+        // (reference SCSPs: Mednafen/Beetle Saturn and Ymir shift the
+        // clamped sample left by two into a 16-bit output). Titles that set
+        // the bit mix their sources a quarter as loud.
+        let shift = self.common[0] >> 7 & 2;
         for value in mix {
-            self.output
-                .push_back((value.clamp(-32768, 32767) * gain / 32768) as i16);
+            let value = value.clamp(-32768, 32767) * gain / 32768;
+            self.output.push_back((value << shift) as i16);
         }
         self.generated += 1;
     }

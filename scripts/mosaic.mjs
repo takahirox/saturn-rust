@@ -52,10 +52,12 @@ export async function mosaic(page) {
         const expand = n => ((n & 31) << 3) | ((n & 31) >> 2);
         for (let y = 0; y < height; y++) for (let x = 0; x < 320; x++) {
           let sx = x, sy = y;
+          // A rotation picture shows the same rows in both fields; a normal
+          // picture only where mosaic selects field-line rows.
+          if (tv === 0x80c0 && (mz & bit || mode !== "normal")) sy = Math.floor(y / 2);
           if (mz & bit) {
             const h = (mz >> 8 & 15) + 1, v = (mz >> 12) + 1;
             sx = Math.floor(x / h) * h;
-            if (tv === 0x80c0) sy = Math.floor(y / 2);
             if (mode === "normal") sy = Math.floor(sy / v) * v;
           }
           if (mode !== "rbg1") sy %= 256;

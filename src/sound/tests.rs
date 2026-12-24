@@ -1242,22 +1242,35 @@ fn pcm_activity_summary_follows_keyon_retained_slots_and_sample_end() {
 }
 
 #[test]
-fn dac18b_is_a_write_only_selector_independent_of_memory_size_and_master_volume() {
+fn dac18b_shifts_the_output_two_bits_and_stays_a_write_only_selector() {
     let (mut scsp, mut ram) = mvol_sources(true, false, false, false);
-    scsp.write16(0x400, 0x30D).unwrap();
-    assert_eq!(scsp.common[0], 0x30D);
+    // MVOL 9 leaves an eighth of the 16384 source. The 18-bit selection
+    // makes it four times as loud (reference SCSPs: Mednafen/Beetle Saturn
+    // and Ymir shift the clamped sample two bits into a 16-bit output).
+    scsp.write16(0x400, 0x309).unwrap();
+    assert_eq!(scsp.common[0], 0x309);
     assert_eq!(scsp.read16(0x400).unwrap(), 0);
     scsp.sample(&mut ram).unwrap();
+    scsp.write8(0x401, 11).unwrap();
+    assert_eq!(scsp.common[0], 0x30B);
+    scsp.sample(&mut ram).unwrap();
+    // A quarter of full scale and above wraps in the sixteen bits kept.
+    scsp.write8(0x401, 13).unwrap();
+    scsp.sample(&mut ram).unwrap();
     scsp.write8(0x401, 15).unwrap();
-    assert_eq!(scsp.common[0], 0x30F);
     scsp.sample(&mut ram).unwrap();
     scsp.write8(0x400, 1).unwrap();
     assert_eq!(scsp.common[0], 0x10F);
     assert!(scsp.write16(0x400, 0x400).is_err());
     assert_eq!(scsp.common[0], 0x10F);
+    // The selection is independent of the memory size and master volume.
     scsp.write8(0x400, 2).unwrap();
     assert_eq!(scsp.common[0], 0x20F);
-    assert_eq!(scsp.drain(2), [8192, 8192, 16384, 16384]);
+    scsp.sample(&mut ram).unwrap();
+    assert_eq!(
+        scsp.drain(5),
+        [8192, 8192, 16384, 16384, -32768, -32768, 0, 0, 16384, 16384]
+    );
     scsp.write8(0x400, 3).unwrap();
     scsp.set_reset(true);
     assert_eq!(scsp.common[0] & 0x30F, 0);

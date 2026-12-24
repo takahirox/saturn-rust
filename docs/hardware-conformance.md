@@ -636,7 +636,7 @@ in bus.rs (1/3/8/17/32-clock chunks, reset, source 13 and DMA trigger 6).
 | Rotation backgrounds, [VDP2] §6.1 p.147, §6.3 figs.6.2–6.4, §6.4 fig.6.7 | RBG0 fixed-point A/B matrices, viewpoint/center/Z/translation/scales, 16-plane tile or bitmap, four screen-over modes, 16/32-bit coefficient modes in VRAM or upper CRAM, coefficient line-color data, per-dot/line indexing, transparency and parameter/window switching; RBG1 parameter B/cells/B0 characters/B1 names, NBG0 effects controls | EFFECTS, R1, LINE | EFFECTS + R1 + LINE (matrix/coefficient/color mutations and Canvas) | RSCG below implements A/B start reloads; complete RBG1 boundaries and cycle/bank arbitration remain required | Pending |
 | Line/vertical-cell scroll, [VDP2] §5.3 figs.5.4–5.8 | Packed enabled X/Y/zoom fields, relative offsets and held line intervals, fractional coordinates, independent NBG0/1, interleaved vertical cell tables and mosaic precedence | EFFECTS | EFFECTS (line X) | Raster-time table reads, cycle/bandwidth arbitration and full guest field/interval corpus remain | Pending |
 | Windows/line windows, [VDP2] §§8.1–8.2 figs.8.2–8.4, 8.7 | W0/W1 rectangle or VRAM line tables and SD-bit sprite windows; the enabled area is transparent, uncalculated or parameter B (see [transparency window area](#vdp2-transparency-window-enabled-area-2026-11-30)), inside/outside, inclusive edges, empty/inverted ranges, AND/OR on normal/rotation/sprite/color calculation; rotation-parameter windows | VIDEO, EFFECTS, SPRX | EFFECTS, SPRX (Wasm/Canvas and changed guest controls) | Full raster-window update timing and complete independent guest corpus remain | Pending |
-| Mosaic, [VDP2] §4.11 pp.117–119, fig.4.19; later Sega §§2.2/4.11 | NBG0–3 upper-left grouping before scroll/zoom; selected double-density pictures use field-line source rows; RBG0 A/B and RBG1 retain horizontal-only processing and independent density/parameter progressions; NBG0/1 cell-scroll exclusion | [MOSAIC vectors](../src/vdp2/mosaic_tests.rs), [retention](../src/vdp2/rotation.rs), [original guests](../tests/mosaic.rs) | [MOSAIC](../scripts/mosaic.mjs), literal framebuffer/Canvas across both fields and controls | Half-line, physical acquisition strobes and active-line switching phases remain unspecified by this increment | Implemented functional coordinate contract; timing pending |
+| Mosaic, [VDP2] §4.11 pp.117–119, fig.4.19; later Sega §§2.2/4.11 | NBG0–3 upper-left grouping before scroll/zoom; selected double-density pictures use field-line source rows; RBG0 A/B and RBG1 retain horizontal-only processing and, with or without mosaic, step their starts once per raster line in either field; NBG0/1 cell-scroll exclusion | [MOSAIC vectors](../src/vdp2/mosaic_tests.rs), [retention](../src/vdp2/rotation.rs), [original guests](../tests/mosaic.rs) | [MOSAIC](../scripts/mosaic.mjs), literal framebuffer/Canvas across both fields and controls | Half-line, physical acquisition strobes and active-line switching phases remain unspecified by this increment | Implemented functional coordinate contract; timing pending |
 | Priority/composition, [VDP2] §§9–11 | Four normal backgrounds, RBG0/RBG1 and VDP1; all sixteen palette sprite types (including shared bits) and mixed RGB; priority-0 disable/ties; SFPRMD character/dot priority from names, supplement or bitmap flags and SFCODE/SFSEL | VIDEO, PRISM, SPRX, SPECIAL | PRISM, SPRX, SPECIAL (guest flag/code mutations and Canvas) | Full display/layer/raster restrictions and complete special-priority boundary corpus | Pending |
 | Color calculation/offset/shadow, [VDP2] §§11–14 | Top/second-image ratio selection, gradation horizontal filtering and priority, additive and three/four-image extended blending; SFCCMD character/dot/palette-MSB conditions; signed offsets, normal/MSB/transparent shadows after blend/offset | VIDEO, SPRX, LINE, SPECIAL, GRAD | SPRX, PRISM, LINE, SPECIAL, GRAD | Gradation border/timing conformance, full guest format/extended-composition corpus and raster timing remain | Pending |
 | Back/line color, [VDP2] §§7.1/11.3 | Back-screen single/per-line VRAM table, signed offset; LNCLEN top-only insertion, single/per-line LCTA palette data and coefficient-derived low seven address bits; CCRLB line/back ratios | VIDEO, LINE | PRISM (back), LINE (two line colors, coefficient mutations, extended calculation, Canvas) | Interlace/display-mode line rules, raster-time fetches and complete guest format corpus remain | Pending |
@@ -4649,3 +4649,41 @@ whole 16-byte block remains open. Locally:
   every cycle-steal block gives eighteen.
 
 The remaining Issue #17 criteria are unchanged.
+
+## Retail playback: rotation rows in interlace, play end index and 18-bit output (2026-12-24)
+
+Related to #393 and #17. Local differential runs of one retail title against
+Ymir v0.3.3 on the same input route, with the Mednafen/Beetle Saturn source as
+the second reference (no private media or traces are published), found three
+differences:
+
+- **A rotation floor was drawn wrongly in double-density interlace.** The
+  model stepped Xst, Yst and KAst by the frame line, twice per raster line,
+  and the two fields differed by one row. Mosaic pictures alone used the
+  raster line.
+- **A fight had no CD-DA music.** The title plays "track 2 index 1 to track 2
+  index 99". The model resolved the end like a start position: a missing
+  index rejected the command, and an existing one ended the range where that
+  index begins.
+- **All sound of the title was 12 dB quieter.** The title sets DAC18B and
+  mixes its sources a quarter as loud. The model ignored the bit.
+
+| Behavior | Previous model | Implementation | Evidence |
+| --- | --- | --- | --- |
+| Rotation starts in double-density interlace | Frame-line progression for RBG0/RBG1 and rotated sprite readout; raster-line progression only under mosaic | `Vdp2::rotation_row` ([rotation.rs](../src/vdp2/rotation.rs)): one progression, once per raster line, the same in both fields. Mednafen leaves `XstAccum += DXst` unscaled by the interlace mode; Ymir computes the tables once per line | `both_fields_retain_raster_line_starts_and_coefficients_without_rearming_requests`, `requests_on_first_line_fields_signed_wrap_and_reset`, [MOSAIC vectors](../src/vdp2/mosaic_tests.rs), the original [mosaic guests](../tests/mosaic.rs) and their [browser check](../scripts/mosaic.mjs) with unselected rotation pictures |
+| Track/index play end | The start FAD of the end index; a missing index rejected | `Media::index_end` ([media.rs](../src/media.rs)): the first FAD after that index (next index, next track's INDEX 00 or lead-out); an index past the track's last names the last. Mednafen ends once the position passes the end pair; Ymir clamps the index and takes its last frame | `a_track_index_end_plays_through_that_index_and_past_the_last_names_the_last` in [cd.rs](../tests/cd.rs) |
+| DAC18B output | Register selection only | `Scsp::push_output` ([sound.rs](../src/sound.rs)) shifts the 16-bit result two bits higher and keeps the low sixteen, as both references do. See the [MVOL contract](scsp-mvol.md) | `dac18b_shifts_the_output_two_bits_and_stays_a_write_only_selector` |
+
+Each row follows the two reference implementations, not a manual statement
+or a hardware measurement of ours. Start positions keep rejecting a missing
+index. Locally, at a matched still moment of the fight:
+
+- The frame distance to Ymir falls from 19.8 to 3.1. All of the former
+  difference was in the floor. The remaining 1.4 % of differing pixels lie on
+  character edges.
+- The drive plays track 2 after the play command; before, it stayed paused.
+- The 8-second RMS levels of the fight are 3,075–4,002 (Ymir: 3,072–4,547).
+  Before, with music playing, each window was 0.25 of Ymir's.
+
+The same title's missing hit sounds and voices have another cause and are
+not addressed here. The remaining Issue #17 criteria are unchanged.

@@ -290,7 +290,9 @@ fn rotation_sizes_parameters_fields_and_independent_rbg1_density_have_literal_pi
                                         } else {
                                             x
                                         };
-                                        let sy = if mosaic { line as usize } else { y };
+                                        // Both fields show the picture row of
+                                        // their raster line.
+                                        let sy = line as usize;
                                         v.beam_rendering = true;
                                         let sample = v
                                             .scheduled_rotation_sample(rbg1)
@@ -317,12 +319,7 @@ fn rotation_sizes_parameters_fields_and_independent_rbg1_density_have_literal_pi
                                 }
                                 v.scan_to(&Vdp1::default(), line as usize, 35);
                                 let y = line as usize * 2 + field as usize;
-                                let id = if dual { 0 } else { 4 };
-                                let sy = if selected & (1 << id) != 0 {
-                                    line as usize
-                                } else {
-                                    y
-                                };
+                                let sy = line as usize;
                                 assert_eq!(&v.scanning[(y * 320) * 4..][..3], rgb(sy * 17 + 1));
                             }
                         }
