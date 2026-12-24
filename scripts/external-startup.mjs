@@ -139,7 +139,7 @@ export async function externalStartup(page) {
   assert.deepEqual(await page.evaluate(() => ({
     keys: Object.keys(localStorage), player: JSON.parse(localStorage.getItem("saturn-rust-player")),
     session: sessionStorage.length,
-  })), { keys: ["saturn-rust-player"], player: { syncClock: true }, session: 0 });
+  })), { keys: [], player: null, session: 0 });
   page.off("request",observe);
   console.log("External startup passed: sequential and overlapping local selections in both selection/completion orders, loading controls, reset retention, literal CD/IRQ/DMA/entry records, Canvas, sector/command/no-media/invalid-ROM controls, guest SYSRES and HLE isolation.");
 }
