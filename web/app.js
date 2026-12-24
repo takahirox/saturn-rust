@@ -717,6 +717,9 @@ async function pickerAction(operation, confirmationDuration) {
     setText("state-message", "Could not finish. " + error.message + " Check local storage and retry.");
   } finally {
     picker.querySelector("fieldset").disabled = $("state-close").disabled = false;
+    // Reveal feedback once so even an error taller than the dialog scrolls away with the content.
+    const status = $("state-message");
+    if (status.textContent) status.scrollIntoView({ block: "nearest" });
   }
 }
 
