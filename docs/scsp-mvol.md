@@ -16,9 +16,15 @@ reads for write-only fields. Printed p.ii describes half amplitude as -6 dB.
 The common control word at SCSP offset `0x400` also selects the digital
 output interface. ST-077 §4.2 assigns DAC18B to bit 8. Preserve this bit
 across low-byte writes and return zero on reads, as for MEM4MB and MVOL.
-The player exports signed 16-bit PCM in either setting. This models the
-register selection only. The additional precision and serial timing of an
-18-bit converter remain outside the output model.
+The player exports signed 16-bit PCM in either setting. With DAC18B set the
+16-bit result, after MVOL, is shifted two bits higher and the low sixteen bits
+are kept: the sound is four times as loud and wraps at a quarter of full scale
+and above. This follows the reference SCSPs. Mednafen/Beetle Saturn shifts the
+clamped sample left by two into its 16-bit output and notes that the setting
+does not seem to improve precision; Ymir does the same. A title that sets
+the bit mixes its sources a quarter as loud, so without the shift its sound was
+12 dB quieter than that of other titles. The serial timing of an 18-bit
+converter and any precision below the sixteen bits remain outside the model.
 
 We model those nominal steps using the manual's binary amplitude convention:
 for setting `v=1..15`, `a(v)=2^((v-15)/2)`, and `a(0)=0`. This choice makes
@@ -113,8 +119,8 @@ missing-file checks continue to run. Test media remains outside the public web
 asset boundary.
 
 Artifact hashes, actual commands/results and mutation evidence are recorded in
-[Issue #29 validation](validation-issue-29.md). Envelope rates, 18-bit output,
-other sound timing gaps and all remaining umbrella hardware requirements remain
+[Issue #29 validation](validation-issue-29.md). Envelope rates, 18-bit converter
+precision, other sound timing gaps and all remaining umbrella hardware requirements remain
 mandatory; commercial-game compatibility is unverified.
 
 

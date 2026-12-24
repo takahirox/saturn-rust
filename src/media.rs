@@ -78,6 +78,23 @@ pub struct Media {
     rw: Option<(u32, Arc<Vec<u8>>)>,
     chd: Option<Arc<std::sync::Mutex<chd::Source>>>,
 }
+impl Media {
+    /// The first FAD after index `index` of track `number`: the next index,
+    /// the next track's INDEX 00 or the lead-out. An index past the track's
+    /// last names the last; index 0 names index 1.
+    pub(crate) fn index_end(&self, number: u8, index: u8) -> Option<u32> {
+        let at = self.tracks.iter().position(|t| t.number == number)?;
+        Some(
+            self.tracks[at]
+                .indices
+                .iter()
+                .find(|(n, _)| *n > index.max(1))
+                .map(|(_, fad)| *fad)
+                .or_else(|| self.tracks.get(at + 1).map(|next| next.index0))
+                .unwrap_or(self.leadout),
+        )
+    }
+}
 fn invalid(message: &str) -> DiscError {
     DiscError(message.into())
 }

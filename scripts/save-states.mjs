@@ -20,7 +20,7 @@ function crc32(bytes) {
 function invalidPcmWork(bytes) {
   const copy = Buffer.from(bytes);
   const board = copy.subarray(12, 12 + copy.readUInt32BE(8));
-  assert.equal(board.toString("ascii", 0, 8), "SRMACH05");
+  assert.equal(board.toString("ascii", 0, 8), "SRMACH06");
   const matches = [];
   for (let i = 40; i + 36 < board.length - 4; i++) {
     if (board[i] !== 1 || board[i + 1] >= 32 || board[i + 36] !== 0) continue;
@@ -39,12 +39,12 @@ function invalidPcmWork(bytes) {
   return copy;
 }
 
-// SRVIDE01 begins with line (u16), fields (u64), phase (u32), PLL,
+// SRVIDE02 begins with line (u16), fields (u64), phase (u32), PLL,
 // PAL, TVMD (u16) and line rendering. Leave the field count unchanged.
 function mismatchedVideo(bytes, offset) {
   const copy = Buffer.from(bytes);
   const renderer = copy.subarray(12 + copy.readUInt32BE(8), -32);
-  assert.equal(renderer.toString("ascii", 0, 8), "SRVIDE01");
+  assert.equal(renderer.toString("ascii", 0, 8), "SRVIDE02");
   assert.equal(renderer[40 + 15], 0); // NTSC
   renderer[40 + offset] ^= 1;
   renderer.writeUInt32LE(crc32(renderer.subarray(0, -4)), renderer.length - 4);
@@ -52,12 +52,12 @@ function mismatchedVideo(bytes, offset) {
   return copy;
 }
 
-// Remove the completed RGBA vector from an otherwise valid SRVIDE01 record.
+// Remove the completed RGBA vector from an otherwise valid SRVIDE02 record.
 // Repair both integrity checks so the device validator must reject the shape.
 function emptyFrame(bytes, width, height) {
   const start = 12 + bytes.readUInt32BE(8);
   const renderer = bytes.subarray(start, -32);
-  assert.equal(renderer.toString("ascii", 0, 8), "SRVIDE01");
+  assert.equal(renderer.toString("ascii", 0, 8), "SRVIDE02");
   const sizes = Buffer.alloc(32);
   [width, height, width, height].forEach((n, i) => sizes.writeBigUInt64LE(BigInt(n), 8 * i));
   const offset = renderer.indexOf(sizes);
@@ -236,7 +236,7 @@ async function resumePair(page) {
       ]);
       const { generation, playing, blob } = session;
       const boardSize = new DataView(await blob.slice(8, 12).arrayBuffer()).getUint32(0);
-      const start = 12 + boardSize + 42; // SRVIDE01 field count
+      const start = 12 + boardSize + 42; // SRVIDE02 field count
       const frames = Number(new DataView(await blob.slice(start, start + 8).arrayBuffer()).getBigUint64(0, true));
       return { generation, playing, frames, token: head.token, clock: [...clock], internal: internal?.[0] };
     } finally { db.close(); }

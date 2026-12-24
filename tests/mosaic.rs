@@ -104,12 +104,14 @@ fn check(
             for x in 0..320 {
                 let mut sx = x;
                 let mut sy = y;
+                // A rotation picture shows the same rows in both fields; a
+                // normal picture only where mosaic selects field-line rows.
+                if double && (selected || mode != "normal") {
+                    sy = y / 2;
+                }
                 if selected {
                     sx = x / (usize::from(mosaic >> 8 & 15) + 1)
                         * (usize::from(mosaic >> 8 & 15) + 1);
-                    if double {
-                        sy = y / 2;
-                    }
                     if mode == "normal" {
                         sy = sy / (usize::from(mosaic >> 12) + 1) * (usize::from(mosaic >> 12) + 1);
                     }
