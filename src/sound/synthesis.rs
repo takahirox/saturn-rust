@@ -15,9 +15,10 @@ const ROOTS: [i64; 16] = [
 /// arithmetic is integer, including on Wasm. The synthesis callers use
 /// -20 <= x <= 1.
 ///
-/// A slot's TL and its EG level leave the low fraction bits zero unless an
-/// LFO or an EG fraction sets them, so the products of the high eight bits
-/// are tabled and most gains are one lookup.
+/// A slot's TL and its EG level leave the low eight fraction bits zero;
+/// only an amplitude LFO value that is not a multiple of sixteen and the
+/// pitch LFO set them. The products of the high eight bits are therefore
+/// tabled, and most gains are one lookup.
 fn exp2(exponent: i32) -> i64 {
     const HIGH: [i64; 256] = {
         let mut table = [0; 256];

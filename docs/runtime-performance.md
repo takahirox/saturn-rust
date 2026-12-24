@@ -9756,15 +9756,21 @@ a read before the handoff that underflows.
 product of up to sixteen tabled roots, one for each set fraction bit,
 highest first, each product rounded down. TL attenuation, the EG and the
 pitch LFO call it, the first two for every active slot of every sample.
-It was 3.7% of Sound's own samples in a native profile of the Machi
-story, before its callers' products and a 64-bit division by 65,536.
+The compiled loop had no branch: it multiplied fifteen times for every
+call and selected each product or its operand. The function was 3.7% of
+Sound's own samples in a native profile of the Machi story.
 
-TL is a multiple of 1/16 octave and an EG level without a fraction one
-of 1/64 octave, so unless an LFO or an EG fraction sets them the low
-eight fraction bits are zero. The 256 products of the high eight bits
-are now built at compile time by the same loop, and the roots of the low
-eight follow only when one is set. Every exponent gives the same integer
-as before, because the products are taken in the same order:
+TL is a multiple of 1/16 octave and the EG level one of 1/64 octave, so
+the low eight fraction bits are zero for both; only an amplitude LFO
+value that is not a multiple of sixteen and the pitch LFO set them. The
+256 products of the high eight bits are now built at compile time by the
+same loop, and the roots of the low eight follow only when one is set:
+one lookup for most gains, and a loop that branches on its data for the
+others. Alone, the function takes about a fifth of the time for a gain
+without low bits and up to half as long again for a pitch LFO's
+(reviewer's microbenchmark: 5.1 ns before, 1.0 ns and 7.1–7.5 ns after),
+which is one of a slot's three calls. Every exponent gives the same
+integer as before, because the products are taken in the same order:
 `every_gain_is_the_rounded_product_of_the_roots_its_fraction_selects`
 compares the function with the sixteen-product definition for every
 fraction over 27 octaves, where the callers use 21.
@@ -9776,10 +9782,10 @@ picture and the audio is unchanged in every field:
 
 | Fields | Sound owner before | After |
 | --- | --- | --- |
-| 3,000–4,200, intro | 1,326 µs a field | 1,168 µs (−12.0%) |
-| 5,000–5,900, menus | 1,328 µs | 1,168 µs (−12.1%) |
+| 3,000–4,200, intro | 1,326 µs a field | 1,168 µs (−11.9%) |
+| 5,000–5,900, menus | 1,328 µs | 1,168 µs (−12.0%) |
 | 6,200–7,000, menus | 1,306 µs | 1,159 µs (−11.3%) |
-| 7,300–8,700, story | 1,132 µs | 1,044 µs (−7.7%) |
+| 7,300–8,700, story | 1,132 µs | 1,044 µs (−7.8%) |
 
 The rest of the board and the renderer are within 1% in each window.
 On a phone the Sound owner has its own core, where it was busy for
