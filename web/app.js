@@ -240,65 +240,118 @@ let importingBackup = false;
 const loadingBackup = () => Boolean(backupReadStatus) || importingBackup;
 let view = "play";
 
-export const audio = new AudioOutput((stats) => {
-  setText("audio-status", `Audio: ${stats.state}${stats.state === "underflow" ? " · buffer empty" : ""}`);
-  const blocked = stats.state === "blocked";
-  const enable = $("audio-enable");
-  if (enable.hidden === blocked) {
-    const restoreFocus = !blocked && document.activeElement === enable;
-    enable.hidden = !blocked;
-    $("hide-audio").hidden = !blocked;
-    if (!blocked) $("audio-prompt").prepend(enable);
-    if (restoreFocus) {
-      const target = options.open ? options.querySelector("button") : playing ? screen : $("mute");
-      target.focus({ preventScroll: true });
-    }
-  }
-  setText("audio-warning", blocked ? "Audio is blocked." : "");
+const speaker = $("mute");
+const volumeSlider = $("volume");
+let audioFailed = false;
+let audioActivation = null;
+export const audio = new AudioOutput(stats => {
+  updateSoundControls();
   setText("audio-diagnostics", `${stats.rendered} audio frames · ${stats.underflow} underflow · ${stats.dropped} dropped`);
 });
 
-function enableAudio() {
-  if (audio.node && audio.context.state === "running" && audio.stats.state !== "blocked") return;
-  void audio.enable().catch(() => {
-    setText("audio-status", "Audio blocked. Select Enable audio to retry.");
-  });
+function audioReady() {
+  return audio.node && audio.context.state === "running";
 }
-$("audio-enable").addEventListener("click", enableAudio);
-$("hide-audio").addEventListener("click", () => {
-  $("player-problems").prepend($("audio-enable"));
-  $("hide-audio").hidden = true;
-  (playing ? screen : $("more")).focus({ preventScroll: true });
-});
+function needsSound() {
+  return !audio.muted && audio.volume > 0 && !audioReady();
+}
+function updateSoundControls() {
+  if (audioReady()) audioFailed = false;
+  const waiting = sessionStarted && needsSound();
+  const label = waiting ? "Start sound" : "Mute";
+  if (speaker.title !== label) {
+    speaker.title = label;
+    speaker.setAttribute("aria-label", label);
+  }
+  // While waiting the speaker is a retry action, not a mute toggle.
+  if (waiting) speaker.removeAttribute("aria-pressed");
+  else if (speaker.getAttribute("aria-pressed") !== String(audio.muted)) {
+    speaker.setAttribute("aria-pressed", String(audio.muted));
+  }
+  const warning = audioFailed && waiting ? "Sound couldn’t start. Select the speaker to retry." : "";
+  setText("audio-warning", warning);
+  setText("audio-details", warning);
+  const state = waiting ? "waiting for interaction" : audio.stats.state;
+  setText("audio-status", warning || `Audio: ${state}${state === "underflow" ? " · buffer empty" : ""}`);
+}
+
+async function enableAudio(event) {
+  if (!event.isTrusted || document.hidden || !needsSound()) return;
+  // A suspended context can leave resume pending until a later gesture.
+  // Only the latest attempt may report a failure or clear the pending flag.
+  if (audioActivation && audio.context?.state !== "suspended") return;
+  const attempt = audio.enable();
+  audioActivation = attempt;
+  try {
+    await attempt;
+  } catch {
+    if (audioActivation !== attempt) return;
+    audioFailed = true;
+    updateSoundControls();
+  } finally {
+    if (audioActivation === attempt) audioActivation = null;
+  }
+}
+function unlockGameAudio(event) {
+  // After a failure wait for an intentional retry, not every game input.
+  if (playing && !audioFailed && !audioActivation) void enableAudio(event);
+}
+
 function rememberPlayer() {
   savePreferences({
-    muted: audio.muted, volume: $("volume").valueAsNumber, filter: filter.value,
+    muted: audio.muted, volume: volumeSlider.valueAsNumber, filter: filter.value,
     direction: direction.value, padsVisible,
   });
 }
 filter.addEventListener("change", rememberPlayer);
-if (preferences.muted === true) {
-  audio.setMuted(true);
-  $("mute").setAttribute("aria-pressed", "true");
-}
-$("mute").addEventListener("click", () => {
+if (preferences.muted === true) audio.setMuted(true);
+speaker.addEventListener("click", event => {
+  if (sessionStarted && needsSound()) {
+    void enableAudio(event);
+    return;
+  }
   audio.setMuted(!audio.muted);
-  $("mute").setAttribute("aria-pressed", String(audio.muted));
+  if (sessionStarted) void enableAudio(event);
   rememberPlayer();
 });
 function applyVolume() {
-  const volume = $("volume").valueAsNumber;
+  const volume = volumeSlider.valueAsNumber;
   audio.setVolume(volume / 100);
-  $("volume").setAttribute("aria-valuetext", `${volume}%`);
+  updateSoundControls();
+  volumeSlider.setAttribute("aria-valuetext", `${volume}%`);
   setText("volume-value", `${volume}%`);
 }
 if (Number.isInteger(preferences.volume) && preferences.volume >= 0 && preferences.volume <= 100) {
-  $("volume").valueAsNumber = preferences.volume;
+  volumeSlider.valueAsNumber = preferences.volume;
   applyVolume();
 }
-$("volume").addEventListener("input", () => {
+// Try once per adjustment, even if a held key or drag produces many inputs.
+// Use the first audible value for mouse/keyboard and wait for touch/pen release.
+let volumeDrag = null;
+let repeatedVolumeKey = false;
+volumeSlider.addEventListener("keydown", event => { repeatedVolumeKey = event.repeat; });
+volumeSlider.addEventListener("keyup", () => { repeatedVolumeKey = false; });
+volumeSlider.addEventListener("pointerdown", event => {
+  volumeDrag = { id: event.pointerId, mouse: event.pointerType === "mouse", attempted: false };
+});
+volumeSlider.addEventListener("input", event => {
   applyVolume();
+  const firstInput = volumeDrag ? volumeDrag.mouse && !volumeDrag.attempted : !repeatedVolumeKey;
+  if (firstInput && sessionStarted && needsSound()) {
+    if (volumeDrag) volumeDrag.attempted = true;
+    void enableAudio(event);
+  }
   rememberPlayer();
+});
+volumeSlider.addEventListener("pointerup", event => {
+  if (volumeDrag?.id !== event.pointerId) return;
+  if (!volumeDrag.attempted && sessionStarted) void enableAudio(event);
+  volumeDrag = null;
+});
+volumeSlider.addEventListener("pointercancel", () => { volumeDrag = null; });
+volumeSlider.addEventListener("blur", () => {
+  repeatedVolumeKey = false;
+  volumeDrag = null;
 });
 export async function pumpAudio() { audio.deliver(await emulator.audio_samples(8192)); }
 
@@ -348,6 +401,17 @@ $("toggle-pads").addEventListener("click", () => {
 
 function acceptsTouchInput() {
   return playing && !document.hidden && acceptsInput();
+}
+
+// Mouse activation is available on press. Touch and pen activate on release,
+// including captured joystick and button pointers that suppress clicks.
+for (const type of ["pointerdown", "pointerup"]) {
+  screen.addEventListener(type, event => {
+    const activation = event.pointerType === "mouse" ? "pointerdown" : "pointerup";
+    if (event.button === 0 && type === activation) {
+      unlockGameAudio(event);
+    }
+  });
 }
 
 function dpadMask(event) {
@@ -408,6 +472,7 @@ touchControls.addEventListener("pointerdown", event => {
     stick.style.left = `clamp(20px, ${x}px, 100% - 20px)`;
     stick.style.top = `clamp(20px, ${y}px, 100% - 20px)`;
   }
+  if (event.pointerType === "mouse") unlockGameAudio(event);
   target.setPointerCapture(event.pointerId);
   touch.mask = target === dpad ? moveDirection(touch, event) : Number(target.dataset.mask);
   touches.set(event.pointerId, touch);
@@ -421,6 +486,7 @@ touchControls.addEventListener("pointermove", event => {
 });
 for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
   touchControls.addEventListener(type, event => {
+    if (type === "pointerup" && event.pointerType !== "mouse" && touches.has(event.pointerId)) unlockGameAudio(event);
     if (touches.get(event.pointerId)?.origin) resetStick();
     if (touches.delete(event.pointerId)) updateTouchMask();
   });
@@ -619,8 +685,6 @@ async function resumeSession() {
     if (session.playing) {
       if (document.hidden) visibilityPause = Promise.resolve(true);
       else await startPlaying();
-      // Keep the gesture prompt through temporary pauses until WebAudio starts.
-      if (!audio.node || audio.context.state !== "running") audio.status("blocked");
     }
   } catch (error) { stateError(error); }
   finally { restoringSession = false; }
@@ -961,6 +1025,7 @@ function render() {
   const savedReady = deferredDisc && bootMode !== "blocked" && !selectionError() && !busy;
   const playbackReady = savedReady || (playerReady && (sessionStarted || !hasError));
   $("play").disabled = busy || (!playing && !playbackReady);
+  updateSoundControls();
   setText("play", playing ? "Pause" : sessionStarted ? "Resume" : "Play");
   const touchDisabled = !acceptsTouchInput();
   if (touchDisabled) releaseTouchInput();
@@ -1218,11 +1283,11 @@ async function retireMedia(action) {
 
 // Both Reset controls must secure the previous checkpoint before clearing
 // the running machine or mounting a deferred disc.
-async function resetFromControl(restart) {
+async function resetFromControl(restart, event) {
   if (restoringSession || resetPending || retiringMedia) return;
+  if (restart && sessionStarted) void enableAudio(event);
   if (deferredDisc || playerInputReady()) void requestPersistence();
   if (restart && options.open) options.close();
-  if (restart && sessionStarted) enableAudio();
   const revision = pauseRevision;
   const previous = bootGeneration;
   resetPending = true;
@@ -2003,8 +2068,8 @@ try {
     }, { clearError: false });
     if (restoreFocus && document.activeElement === document.body && !button.disabled) button.focus();
   });
-  $("reset").addEventListener("click", () => void resetFromControl(false));
-  $("restart").addEventListener("click", () => void resetFromControl(true));
+  $("reset").addEventListener("click", event => void resetFromControl(false, event));
+  $("restart").addEventListener("click", event => void resetFromControl(true, event));
   $("play").addEventListener("click", async event => {
     const play = event.currentTarget;
     if (play.disabled || document.hidden) return;
@@ -2015,7 +2080,7 @@ try {
       });
       return;
     }
-    enableAudio(); // Resume AudioContext within the user activation.
+    void enableAudio(event); // Before persistence or disc loading.
     void requestPersistence();
     if (deferredDisc) {
       const revision = pauseRevision;
@@ -2143,8 +2208,14 @@ try {
       if (eventName === "keydown" && (event.ctrlKey || event.altKey || event.metaKey)) return;
       event.preventDefault();
       if (eventName === "keydown" && event.repeat) return;
-      if (eventName === "keydown") { buttons |= mask ?? 0; port2Buttons |= port2Mask ?? 0; }
-      else { buttons &= ~(mask ?? 0); port2Buttons &= ~(port2Mask ?? 0); }
+      if (eventName === "keydown") {
+        unlockGameAudio(event);
+        buttons |= mask ?? 0;
+        port2Buttons |= port2Mask ?? 0;
+      } else {
+        buttons &= ~(mask ?? 0);
+        port2Buttons &= ~(port2Mask ?? 0);
+      }
       pollGamepads();
     });
   }
@@ -2169,7 +2240,12 @@ try {
     if (document.hidden || visibilityPause !== paused) return;
     visibilityPause = null;
     if (!wasPlaying || $("play").disabled) return;
-    enableAudio();
+    // A browser may defer or deny automatic resume. Keep the next gesture
+    // available even if this promise never settles. AudioOutput reports the
+    // suspended state and only a failed user activation warrants a warning.
+    if (audio.node && needsSound() && !audioFailed && !audioActivation) {
+      void audio.enable().catch(() => {});
+    }
     void act(startPlaying, { clearError: false });
   });
   await restoreDiscSelection();

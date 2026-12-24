@@ -39,10 +39,6 @@
                 </div>
               </div>
               <div class="messages">
-                <div id="audio-prompt">
-                  <button id="audio-enable" type="button" hidden>Enable audio</button>
-                  <button id="hide-audio" type="button" aria-label="Move audio prompt to More" hidden>×</button>
-                </div>
                 <p id="state-status" role="status"></p>
                 <p id="problem-toast" aria-hidden="true"></p>
               </div>
@@ -90,6 +86,7 @@
                   <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                     <path d="M11 4 5 9H2v6h3l6 5Z"/>
                     <path class="sound-waves" d="M15 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/>
+                    <path class="sound-start" fill="currentColor" stroke="none" d="M15 6v12l8-6Z"/>
                     <path class="mute-mark" d="m16 9 6 6m0-6-6 6"/>
                   </svg>
                 </button>
@@ -127,6 +124,7 @@
             <div id="player-problems">
               <p id="save-details"></p>
               <button id="open-save-management" type="button" aria-controls="backup-controls" hidden>Open Save management</button>
+              <p id="audio-details"></p>
               <p id="resume-details"></p>
               <p id="error-details"></p>
               <p id="recovery" hidden>See Debug for machine details.</p>
@@ -371,7 +369,7 @@
       <p>The first two gamepads fill free ports. Standard buttons 0–5 map to A/B/C/X/Y/Z, 7/6 to L/R, 9 to Start and 12–15 to the D-pad. On touch screens, slide across the D-pad to press diagonals and hold several buttons at once.</p>
       <h3>Save state and resume</h3>
       <p>On touch and smaller screens, choose More → Save state. On wide desktops, choose Save state on the toolbar. Choose New state or a preview and press Save. Only Load restores a state. Loading replaces shared saves and clock settings. Download the previous data from Recovery before loading again. Export your states before clearing browser storage.</p>
-      <p>One separate checkpoint remembers Play or Pause and the selected target. Reopening needs the same local media, timing and cartridge. Normal clock ticks are safe. If saves or clock settings changed, use Play to boot with the current data. Reset discards that checkpoint. A sudden exit may lose the last 30 seconds or more. Automatic saves are silent. Open More for resume problems or Save management if a storage warning appears. Select Enable audio after automatic playback starts. Closing the audio prompt moves it to More.</p>
+      <p>One separate checkpoint remembers Play or Pause and the selected target. Reopening needs the same local media, timing and cartridge. Normal clock ticks are safe. If saves or clock settings changed, use Play to boot with the current data. Reset discards that checkpoint. A sudden exit may lose the last 30 seconds or more. Automatic saves are silent. Open More for resume problems or Save management if a storage warning appears.</p>
       <h3>Install and play offline</h3>
       <p>On Android, open the browser menu and choose Install app or Add to Home screen. In Safari on iPhone or iPad, choose Share → Add to Home Screen. On desktop, look for Install in the address bar or browser menu.</p>
       <p>Open the player online first and wait for “Ready for offline use” here. Only the player is cached. Bring your own authorized media. Installed apps may have separate storage, so check your libraries and saves in the app before going offline.</p>
@@ -386,7 +384,8 @@
       <p>Where supported, the player automatically requests persistent storage. Your browser decides whether to grant it for the entire origin, including other projects hosted here. It reduces the risk of automatic eviction but cannot guarantee your files or saves will be kept.</p>
       <h3>Playback</h3>
       <p>In Advanced → Date &amp; Time, Sync clock on startup is on by default, even for previously set clocks. It uses this device’s local time at cold boot or Reset, even offline. Turn it off to keep a manually chosen Saturn date. Resume keeps the latest saved clock. Load restores the time captured in the state. Sync now sets the clock immediately and replaces the automatic resume point.</p>
-      <p>Reset cold-boots the selected media and retains backup RAM. Help, Advanced and Debug pause playback. Select Resume when ready. Playback pauses while the tab is hidden and resumes when you return if it was running. If your browser blocks sound, select Enable audio.</p>
+      <p>Reset cold-boots the selected media and retains backup RAM. Help, Advanced and Debug pause playback. Select Resume when ready. Playback pauses while the tab is hidden and resumes when you return if it was running.</p>
+      <p>After automatic playback starts, the browser may wait for a game key, screen tap or touch control before allowing sound. A gamepad alone may not count. Select the speaker with the play symbol to start sound or retry. Check More for problems. Mute and zero volume stay silent.</p>
       <p>The default CRT S-Video filter keeps colors sharper than CRT Composite, and CRT RGB keeps the sharpest edges. Clean shows the original pixels. CRT modes fall back to Clean when WebGL 2 or the shader is unavailable.</p>
     </dialog>
     <dialog id="clear-backup" aria-labelledby="clear-backup-title" aria-describedby="clear-backup-message">

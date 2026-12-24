@@ -182,11 +182,12 @@ Use **More → Media** to reach them directly. See the
 - **Play** starts accepted media or loads and validates a saved disc selection.
   The same action becomes **Pause** while playing and **Resume** after pausing.
   **Reset** (under **More** on mobile) cold-boots accepted media and
-  resumes an existing session when the advanced tools are closed. Play
-  activates audio on the user gesture. If blocked,
-  **Enable audio** retries activation. The **Mute** speaker button preserves the
-  selected 0–100% volume. Audio queue, mute and underrun status are available in
-  Advanced.
+  resumes an existing session when the advanced tools are closed. Play and
+  Resume request sound during the gesture. After automatic resume, use a game
+  key, the picture or touch controls. A gamepad alone may not unlock audio.
+  The speaker shows **Start sound** while waiting and **Mute** once ready.
+  Mute preserves the selected 0–100% volume. Use the speaker to retry and
+  check **More** for problems or **Advanced** for audio diagnostics.
 - **Fullscreen** sizes the picture to the available space with a separate
   **Exit fullscreen** action. Touch buttons remain available with safe-area
   padding. Exit returns focus to the toolbar button. **Display filter** can

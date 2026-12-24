@@ -49,7 +49,9 @@ settled boundary. The renderer holds the old instance for rollback while
 the console transaction runs. Presentation sequence numbers
 remain monotonic, a new epoch rejects old input and output, and the page
 clears held input and queued audio before showing the restored pixels.
-Automatic playback waits for user activation to enable audio.
+Automatic playback can continue silently until a game key, screen click or
+touch control lets the browser start sound. The speaker also offers a retry.
+Mute and zero volume remain in effect.
 
 ## Version 1
 

@@ -788,25 +788,25 @@ export async function saveStates(browser, base) {
     await page.reload();
     await ready();
     assert.equal(await page.locator("#play").textContent(), "Pause");
-    assert(await page.locator("#audio-enable").isVisible());
+    assert(await page.getByRole("button", { name: "Start sound" }).isVisible());
     await click("states");
     await click("state-close");
     await page.waitForFunction(() => document.querySelector("#play").textContent === "Pause");
     assert.equal(await requests(), 0, "Automatic resume and checkpointing do not request persistence");
-    assert(await page.locator("#audio-enable").isVisible());
+    assert(await page.getByRole("button", { name: "Start sound" }).isVisible());
     await click("states");
     assert(await page.locator("#state-list label").last().locator("input").isChecked());
     page.once("dialog", dialog => dialog.accept());
     await click("state-load");
     await page.waitForFunction(() => document.querySelector("#play").textContent === "Pause");
     await waitForGuest(page, async at => (await import("./app.js")).emulator.state.clocks > at, at);
-    assert(await page.locator("#audio-enable").isVisible());
-    await click("audio-enable");
+    assert(await page.getByRole("button", { name: "Start sound" }).isVisible());
+    await click("screen");
     await waitForGuest(page, async () => {
       const { audio } = await import("./app.js");
       return audio.context?.state === "running" && audio.stats.rendered > 0;
     });
-    assert(await page.locator("#audio-enable").isHidden());
+    assert.equal(await page.locator("#mute").getAttribute("aria-pressed"), "false");
     await click("play");
     // Hold the resume command after retained media is mounted. The toolbar,
     // media pickers and direct file changes must wait for startup to finish.
