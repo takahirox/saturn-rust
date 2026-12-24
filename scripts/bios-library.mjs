@@ -52,9 +52,12 @@ export async function biosLibrary(browser, url) {
     assert.equal(await page.evaluate(() => document.activeElement.textContent), "Close");
     await page.keyboard.press("Tab");
     assert.equal(await page.evaluate(() => document.activeElement.id), "bios-open-local");
-    const selected = page.waitForEvent("filechooser");
-    await page.keyboard.press("Enter");
-    await (await selected).setFiles(file(first, name));
+    // Resolve the focused button after subscribing so Enter cannot race chooser interception.
+    const [selected] = await Promise.all([
+      page.waitForEvent("filechooser"),
+      control("bios-open-local").press("Enter"),
+    ]);
+    await selected.setFiles(file(first, name));
     await ready();
     await open(1);
     await local(second);

@@ -449,6 +449,7 @@ export async function playUi(browser, url) {
     }
     assert.equal(requests.length, beforeCaseRequests, "Local CUE resolution must make no network requests");
     await playerLayouts(browser, page, url);
+    await restoredAudio(browser, url);
     await playerAudio(browser, url);
     await playerAudio(browser, url, "worklet");
     await framePacing(browser, url);
@@ -1094,24 +1095,209 @@ async function playerLayouts(browser, desktop, url) {
   } finally { await touch.close(); }
 }
 
+async function playerGeometry(page) {
+  // Running can precede the first frame, which reveals the CRT canvas.
+  await page.waitForFunction(() => document.getElementById("empty-state").hidden);
+  return page.evaluate(() => [...document.querySelectorAll(
+    "#screen, #crt-screen, .player-toolbar button, .player-toolbar select, #volume, #touch-controls button, #dpad",
+  )].map(node => node.getBoundingClientRect().toJSON()));
+}
+
+// Reuse one real running checkpoint, but give every first gesture a fresh
+// document with no activation inherited from Play or an earlier interaction.
+async function restoredAudio(browser, url) {
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  try {
+    await context.addInitScript(() => {
+      const probe = new AudioContext();
+      window.autoplayState = probe.state;
+      void probe.close();
+      const resume = AudioContext.prototype.resume;
+      window.activations = [];
+      AudioContext.prototype.resume = function () {
+        window.activations.push([window.event?.type, window.event?.isTrusted, navigator.userActivation.isActive]);
+        if (window.holdFirstResume && window.activations.length === 1) {
+          return this.suspend().then(() => new Promise(() => {}));
+        }
+        return resume.call(this);
+      };
+    });
+    let page;
+    const open = async () => {
+      await page?.close();
+      page = await context.newPage();
+      await page.goto(url);
+      await page.waitForFunction(() => !document.getElementById("controls").disabled);
+      assert.equal(await page.evaluate(() => window.autoplayState), "suspended");
+      assert.equal(await page.locator("#audio-enable, #hide-audio, #audio-prompt").count(), 0);
+      assert.equal(await page.locator("#audio-warning").textContent(), "");
+    };
+    const silent = async (muted = false, volume = 1) => {
+      assert.equal(await page.locator("#play").textContent(), "Pause");
+      assert.deepEqual(await page.evaluate(async () => {
+        const { audio } = await import("./app.js");
+        return [audio.context === null, audio.muted, audio.volume, window.activations];
+      }), [true, muted, volume, []]);
+    };
+    const rendered = async (...types) => {
+      await waitForGuest(page, async () => {
+        const { audio } = await import("./app.js");
+        return audio.context?.state === "running" && audio.node instanceof AudioWorkletNode &&
+          !audio.paused && !audio.muted && audio.stats.rendered > 128 && audio.stats.peak > .05;
+      });
+      assert.deepEqual(await page.evaluate(() => window.activations), types.map(type => [type, true, true]));
+      assert.equal(await page.locator("#play").textContent(), "Pause");
+      await checkMuteIcon(page.locator("#mute"), false);
+    };
+    await open();
+    await page.locator("#disc").setInputFiles("web/prism-courier.iso");
+    await page.locator("#play").click();
+    await rendered("click");
+    await waitForGuest(page, async () => (await (await import("./app.js")).emulator.saveState("session"))?.playing);
+
+    await open();
+    await page.evaluate(() => {
+      const screen = document.getElementById("screen");
+      screen.dispatchEvent(new PointerEvent("pointerdown", { pointerType: "mouse" }));
+      screen.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, code: "KeyZ" }));
+      screen.dispatchEvent(new KeyboardEvent("keyup", { bubbles: true, code: "KeyZ" }));
+    });
+    await silent();
+    assert(await page.locator("#mute .sound-start").isVisible());
+    const before = await playerGeometry(page);
+    await page.keyboard.down("ArrowRight");
+    assert.equal(await page.evaluate(async () => (await import("./app.js")).emulator.input.buttons), 8);
+    await page.keyboard.up("ArrowRight");
+    await rendered("keydown");
+    assert.deepEqual(await playerGeometry(page), before);
+
+    // A trusted gesture can itself leave resume pending. A new key can
+    // recover the suspended context, but holding the first cannot spam it.
+    await open();
+    await page.evaluate(() => { window.holdFirstResume = true; });
+    await page.keyboard.down("KeyZ");
+    await waitForGuest(page, async () => {
+      const { audio } = await import("./app.js");
+      return audio.context?.state === "suspended" && !!audio.node;
+    });
+    await page.evaluate(async () => { window.existingWorklet = (await import("./app.js")).audio.node; });
+    await page.keyboard.down("KeyZ");
+    await page.keyboard.up("KeyZ");
+    assert.deepEqual(await page.evaluate(() => window.activations), [["keydown", true, true]]);
+    await page.keyboard.down("ArrowRight");
+    assert.equal(await page.evaluate(async () => (await import("./app.js")).emulator.input.buttons), 8);
+    await page.keyboard.up("ArrowRight");
+    assert.equal(await page.evaluate(() => window.activations.length), 2);
+    await rendered("keydown", "keydown");
+    assert(await page.evaluate(async () => window.existingWorklet === (await import("./app.js")).audio.node));
+
+    await open();
+    assert.equal(await page.evaluate(async () => {
+      const { pollGamepads, emulator } = await import("./app.js");
+      navigator.getGamepads = () => [{ connected: true, axes: [], buttons: [{ pressed: true }] }];
+      pollGamepads();
+      return emulator.input.buttons;
+    }), 64);
+    await silent();
+    await page.locator("#screen").click();
+    await rendered("pointerdown");
+
+    // A tab return can leave resume pending indefinitely. The first game
+    // gesture must be able to resume the same context and worklet immediately.
+    await setPageHidden(page, true);
+    await page.evaluate(async () => {
+      const { audio } = await import("./app.js");
+      await audio.context.suspend();
+      window.existingWorklet = audio.node;
+      window.activations = [];
+      audio.context.resume = function () {
+        delete this.resume;
+        return new Promise(() => {});
+      };
+    });
+    await setPageHidden(page, false);
+    await waitForGuest(page, async () => (await import("./app.js")).audio.context.state === "suspended");
+    await page.keyboard.press("KeyZ");
+    await rendered("keydown");
+    assert(await page.evaluate(async () => window.existingWorklet === (await import("./app.js")).audio.node));
+
+    for (const selector of ["#screen", '[data-mask="64"]', "#dpad"]) {
+      await open();
+      await silent();
+      const cdp = await context.newCDPSession(page);
+      const box = await page.locator(selector).boundingBox();
+      const point = { x: box.x + box.width * .8, y: box.y + box.height / 2 };
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [point] });
+      await silent();
+      const input = () => page.evaluate(async () => (await import("./app.js")).emulator.input.buttons);
+      assert.equal(await input(), selector === "#screen" ? 0 : selector === "#dpad" ? 8 : 64);
+      await cdp.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
+      await rendered("pointerup");
+      assert.equal(await input(), 0);
+      if (selector === '[data-mask="64"]') {
+        await page.locator("#more").tap();
+        await page.locator("#direction").selectOption("fixed");
+      }
+    }
+
+    await open();
+    await silent();
+    await page.locator("#play").tap();
+    await waitForActions(page);
+    assert.equal(await page.locator("#play").textContent(), "Resume");
+    assert.deepEqual(await page.evaluate(() => window.activations), []);
+    await page.locator("#play").tap();
+    await rendered("click");
+    await page.locator("#volume").press("Home");
+    await page.locator("#mute").tap();
+    await waitForGuest(page, async () => (await (await import("./app.js")).emulator.saveState("session"))?.playing);
+
+    await open();
+    await page.locator("#screen").tap();
+    await silent(true, 0);
+    await page.locator("#volume").press("ArrowRight");
+    await silent(true, .01);
+    await page.locator("#mute").tap();
+    await rendered("click");
+    assert.equal(await page.locator("#volume").inputValue(), "1");
+    await page.locator("#volume").press("Home");
+
+    await open();
+    await page.keyboard.press("KeyZ");
+    await silent(false, 0);
+    await page.locator("#volume").press("ArrowRight");
+    await rendered("input");
+    assert.equal(await page.locator("#volume").inputValue(), "1");
+
+    await open();
+    await silent(false, .01);
+    await page.locator("#volume").tap();
+    await rendered("pointerup");
+    assert(Number(await page.locator("#volume").inputValue()) > 1);
+
+    await open();
+    await page.locator("#volume").click({ position: { x: 20, y: 10 } });
+    await rendered("input");
+  } finally { await context.close(); }
+}
+
 async function playerAudio(browser, url, failure = "resume") {
   const touch = failure === "worklet";
   const context = await browser.newContext(touch ? { viewport: { width: 320, height: 568 }, isMobile: true, hasTouch: true } : {});
   try {
     const page = await context.newPage();
+    if (failure === "worklet") {
+      // Ask the smoke server to fail the first real worklet fetch for this page.
+      await context.addCookies([{ url, name: "failWorklet", value: "once" }]);
+    }
     await page.addInitScript(failure => {
-      if (failure === "worklet") {
-        const addModule = AudioWorklet.prototype.addModule;
-        AudioWorklet.prototype.addModule = function () {
-          AudioWorklet.prototype.addModule = addModule;
-          return Promise.reject(new Error("Worklet module load failed for recovery test"));
-        };
-      }
+      if (failure === "worklet") localStorage.setItem("saturn-rust-player", JSON.stringify({ volume: 50 }));
       const resume = AudioContext.prototype.resume;
       window.audioGestures = [];
+      window.rejectResume = failure === "resume";
       AudioContext.prototype.resume = async function () {
         window.audioGestures.push(navigator.userActivation.isActive);
-        if (window.audioGestures.length <= (failure === "resume" ? 2 : 1)) {
+        if (window.rejectResume || window.audioGestures.length === 1) {
           await this.suspend();
           if (failure === "resume") throw new DOMException("Blocked for recovery test", "NotAllowedError");
           // Deliver the native running event after the module rejection.
@@ -1132,19 +1318,46 @@ async function playerAudio(browser, url, failure = "resume") {
     await page.waitForFunction(() => !document.getElementById("play").disabled);
     if (!touch) await enterFullscreen(page);
     await page.getByRole("button", { name: "Play", exact: true }).click();
-    const recovery = page.locator("#audio-enable");
+    const warning = "Sound couldn’t start. Select the speaker to retry.";
+    const recovery = page.getByRole("button", { name: "Start sound" });
     await recovery.waitFor();
-    await live("#audio-warning", "Audio is blocked.");
     await page.waitForFunction(() => document.getElementById("player-status").textContent.startsWith("Running"));
-    assert.deepEqual(await page.evaluate(() => window.audioGestures), [true]);
+    await live("#audio-warning", warning);
+    assert.equal(await page.locator("#audio-status").textContent(), warning);
+    const blocked = await playerGeometry(page);
+    await page.locator("#more").click();
+    assert(await page.locator("#audio-details").isVisible());
+    assert.equal(await page.locator("#audio-details").textContent(), warning);
+    await page.keyboard.press("Escape");
+    await page.locator("#player-options").waitFor({ state: "hidden" });
+    await page.keyboard.press("ArrowRight");
+    await page.locator("#screen").click();
     if (failure === "resume") {
       await setPageHidden(page, true);
       await setPageHidden(page, false);
-      await page.waitForFunction(() => window.audioGestures.length === 2);
-      assert(await recovery.isVisible(), "A blocked audio retry on tab return still offers recovery");
-      await live("#audio-warning", "Audio is blocked.");
+    }
+    assert.deepEqual(await page.evaluate(() => window.audioGestures), [true], "No failure retry loop on input or visibility");
+    assert.deepEqual(await playerGeometry(page), blocked);
+    if (failure === "resume") {
+      await page.evaluate(() => {
+        window.warnings = 0;
+        new MutationObserver(() => window.warnings++).observe(document.getElementById("audio-warning"), { childList: true });
+      });
+      await page.locator("#volume").focus();
+      await page.keyboard.down("ArrowLeft");
+      await page.keyboard.down("ArrowLeft");
+      await page.keyboard.up("ArrowLeft");
+      assert.equal(await page.locator("#volume").inputValue(), "98");
+      assert.deepEqual(await page.evaluate(() => [window.audioGestures, window.warnings]), [[true, true], 0]);
+      await recovery.focus();
+      for (let i = 0; i < 5; i++) await page.keyboard.down("Enter");
+      await page.keyboard.up("Enter");
+      assert.deepEqual(await page.evaluate(() => [window.audioGestures, window.warnings]), [[true, true, true], 0]);
+      assert.equal(await page.evaluate(() => document.activeElement.id), "mute");
+      await live("#audio-warning", warning);
     }
     if (failure === "worklet") {
+      assert.deepEqual(await context.cookies(url), [], "The worklet request consumed the one-shot 503");
       await waitForGuest(page, async () => {
         const { audio } = await import("./app.js");
         return typeof window.releaseAudioResume === "function" && !audio.initializing && !audio.node;
@@ -1159,38 +1372,49 @@ async function playerAudio(browser, url, failure = "resume") {
       await page.waitForFunction(() => window.audioStateAfterResume !== undefined);
       assert.equal(await page.evaluate(() => window.audioStateAfterResume), "blocked");
       assert(await recovery.isVisible());
-      await live("#audio-warning", "Audio is blocked.");
+      await live("#audio-warning", warning);
     }
     if (touch) await enterFullscreen(page);
     assert.equal(await page.locator("#play").textContent(), "Pause");
+    if (touch) {
+      await page.getByRole("button", { name: "Pause", exact: true }).tap();
+      await waitForActions(page);
+      assert.equal(await page.locator("#play").textContent(), "Resume");
+    }
+    const fullscreen = await playerGeometry(page);
     assert(await recovery.evaluate(button => {
       const { x, y, width, height } = button.getBoundingClientRect();
       return document.fullscreenElement.scrollHeight <= innerHeight &&
         document.elementFromPoint(x + width / 2, y + height / 2) === button;
-    }), "Enable audio is onscreen and hit-testable in fullscreen");
+    }), "The speaker is onscreen and hit-testable in fullscreen");
     if (touch) {
-      await page.getByRole("button", { name: "Pause", exact: true }).tap();
-      await waitForActions(page);
-      await page.locator("#hide-audio").tap();
-      assert(await recovery.isHidden());
-      await page.locator("#more").tap();
       await recovery.tap();
     } else {
-      await recovery.focus();
-      await page.keyboard.press("Enter");
+      await page.evaluate(() => {
+        window.rejectResume = false;
+        navigator.getGamepads = () => [{ connected: true, axes: [], buttons: [{ pressed: true }] }];
+      });
+      await page.keyboard.down("Enter");
     }
-    await page.waitForFunction(() => document.getElementById("audio-enable").hidden);
-    if (touch) await page.keyboard.press("Escape");
-    assert.equal(await page.evaluate(() => document.activeElement.id), touch ? "more" : "screen");
+    await recovery.waitFor({ state: "hidden" });
+    if (!touch) {
+      await page.keyboard.down("Enter");
+      await page.keyboard.up("Enter");
+      assert.equal(await page.evaluate(() => JSON.parse(localStorage.getItem("saturn-rust-player")).muted), false);
+    }
+    assert.equal(await page.evaluate(() => document.activeElement.id), touch ? "mute" : "screen");
     await live("#audio-warning");
-    const gestures = await page.evaluate(() => window.audioGestures);
-    assert.equal(gestures.length, touch ? 2 : 3);
-    assert.equal(gestures.at(-1), true);
+    assert.equal(await page.locator("#audio-details").textContent(), "");
+    assert.deepEqual(await page.evaluate(() => window.audioGestures), touch ? [true, true] : [true, true, true, true]);
+    await checkMuteIcon(page.locator("#mute"), false);
+    assert.deepEqual(await playerGeometry(page), fullscreen);
     if (touch) {
       const resume = page.getByRole("button", { name: "Resume", exact: true });
       assert(await resume.isEnabled(), "Audio recovery leaves the session paused");
       await resume.tap();
     } else {
+      await waitForGuest(page, async () => (await import("./app.js")).emulator.input.buttons === 64);
+      await page.evaluate(() => { delete navigator.getGamepads; });
       const x = await page.evaluate(async () => (await import("./app.js")).emulator.read_long(0x06018000));
       await page.keyboard.down("ArrowRight");
       await waitForGuest(page, async x => (await (await import("./app.js")).emulator.read_long(0x06018000)) > x, x);
@@ -1217,6 +1441,7 @@ async function playerAudio(browser, url, failure = "resume") {
     });
     if (failure === "worklet") {
       await page.waitForFunction(() => window.gainReading().output > .01);
+      assert.equal(await page.evaluate(() => window.gainReading().gain), .5);
       return;
     }
     const slider = page.getByRole("slider", { name: "Volume" });

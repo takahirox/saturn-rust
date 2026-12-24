@@ -239,7 +239,6 @@ try {
       return result;
     };
   });
-  if (await page.locator("#audio-enable").isVisible()) await page.locator("#audio-enable").click();
   await playback.click();
   await page.waitForFunction(() => playbackMeasurement.app.audio.context?.state === "running");
   if (values.unpaced) await page.evaluate(async () => {

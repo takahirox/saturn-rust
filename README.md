@@ -84,9 +84,9 @@ gamepad mapping and media details.
 and **Display filter** on small screens. On wide desktops these appear inline.
 Volume moves into **More** when space is tight. **Help**, **Advanced** and
 **Debug** pause playback. Select **Resume** to continue.
-Play starts audio and shows **Enable audio** if the browser blocks it.
-Mute preserves the volume setting. Fullscreen fills the browser window when
-native fullscreen is unavailable. Choose **Exit** to return.
+**Play** and **Resume** request sound when the volume is above zero and
+mute is off. **Mute** preserves the volume setting. Fullscreen fills the
+browser window when native fullscreen is unavailable. Choose **Exit** to return.
 
 When local preferences are available, the player remembers volume, mute,
 display filter, direction control and your choice to hide or show the pads.
@@ -110,8 +110,14 @@ restores Play or Pause, even offline. Normal clock progression is retained.
 Automatic saves are silent. Restore and manual save confirmations disappear
 after a few seconds. If resume fails, open **More** to see the reason after
 the message fades. Storage warnings include **Open Save management** there.
-Use **Enable audio** if playback resumed silently. Dismissing the audio
-prompt moves the button to **More**.
+
+After automatic resume, the game can run while the browser waits for a
+gesture to allow sound. Press a game key, click or tap the picture, or use
+the touch controls. A physical gamepad alone may not count. The speaker
+with a play symbol means **Start sound**. Select it to retry without
+changing mute or volume. Unmuting or raising the volume from zero can
+also start sound. Check **More** or **Advanced** if sound fails to start.
+
 Reset discards the previous timeline. An abrupt exit can lose progress since
 the last successful checkpoint. See [save states](docs/save-states.md) for
 compatibility, storage limits and troubleshooting.

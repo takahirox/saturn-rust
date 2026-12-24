@@ -23,7 +23,14 @@ export class AudioOutput {
   }
   async enable() {
     try {
-      if (!this.context) {
+      const needsWorklet = !this.node && !this.initializing;
+      if (needsWorklet) {
+        // Chromium caches a failed module fetch for the life of the context.
+        // Replace it on retry without awaiting close and losing user activation.
+        if (this.context) {
+          this.context.onstatechange = null;
+          if (this.context.state !== "closed") void this.context.close();
+        }
         const AudioContext = globalThis.AudioContext || globalThis.webkitAudioContext;
         if (!AudioContext) throw new Error("WebAudio is unavailable");
         this.context = new AudioContext({ sampleRate: 44100, latencyHint: "interactive" });
@@ -34,7 +41,7 @@ export class AudioOutput {
       }
       // Call resume before waiting for the module load so Play can unlock audio.
       const resumed = this.context.resume();
-      if (!this.node && !this.initializing) {
+      if (needsWorklet) {
         this.initializing = this.initialize().finally(() => { this.initializing = null; });
       }
       await Promise.all([resumed, this.initializing]);
