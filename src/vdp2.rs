@@ -506,7 +506,7 @@ impl Vdp2 {
     /// odd (1) in double-density interlace, where the other rows are the
     /// field before; `None` in every other mode.
     pub fn completed_field_rows(&self) -> Option<usize> {
-        self.completed_rows.filter(|_| self.completed.is_some())
+        self.completed_rows
     }
     pub fn output_dimensions(&self) -> (usize, usize) {
         if self.completed.is_some() {

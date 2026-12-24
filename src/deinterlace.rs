@@ -202,15 +202,51 @@ mod tests {
     }
 
     #[test]
+    fn one_moved_row_or_channel_moves_a_dot_to_the_nearer_row_and_alpha_stays() {
+        // Three rows of four dots; the middle row is the older one.
+        const GREY: [u8; 4] = [10, 10, 10, 200];
+        let rgba = |rows: [[[u8; 4]; 4]; 3]| rows.as_flattened().as_flattened().to_vec();
+        let mut deinterlacer = Deinterlacer::default();
+        let mut before = rgba([[GREY; 4]; 3]);
+        deinterlacer.present(&mut before, (4, 3), Some(0), 0);
+        let woven = [
+            // Red alone moves above the first dot; the others are as before
+            // except the third, where both rows move apart.
+            [[110, 10, 10, 200], GREY, [40, 40, 40, 200], GREY],
+            // Beyond the row above; beyond the row below; between the two
+            // rows; beside rows that did not move.
+            [
+                [200, 5, 10, 7],
+                [10, 200, 10, 8],
+                [80, 20, 100, 9],
+                [250, 250, 250, 6],
+            ],
+            // Green alone moves below the second dot.
+            [GREY, [10, 90, 10, 200], [100, 100, 100, 200], GREY],
+        ];
+        let mut shown = rgba(woven);
+        deinterlacer.present(&mut shown, (4, 3), Some(0), 1);
+        let mut expected = woven;
+        expected[1] = [
+            [110, 10, 10, 7],
+            [10, 90, 10, 8],
+            [80, 40, 100, 9],
+            [250, 250, 250, 6],
+        ];
+        assert_eq!(shown, rgba(expected));
+    }
+
+    #[test]
     fn a_small_change_fades_between_the_older_dot_and_the_range() {
         let mut deinterlacer = Deinterlacer::default();
         let before = [[100; 8], [40; 8], [100; 8], [40; 8], [100; 8], [40; 8]];
         show(&mut deinterlacer, before, 1, 0);
-        // Fresh rows change by 4 (still), 14 (half way) and 24 (moved).
-        let fresh = [104, 104, 114, 114, 124, 124, 100, 100];
+        // Fresh rows change by 4 (still), 14 (half way), 24 (moved) and 11,
+        // where 64.85 rounds to 65.
+        let fresh = [104, 104, 114, 114, 124, 124, 111, 100];
         let woven = [fresh, [40; 8], fresh, [40; 8], fresh, [40; 8]];
         let shown = show(&mut deinterlacer, woven, 0, 1);
-        assert_eq!(levels(&shown)[1], [40, 40, 77, 77, 124, 124, 40, 40]);
+        assert_eq!(levels(&shown)[1], [40, 40, 77, 77, 124, 124, 65, 40]);
     }
 
     #[test]
@@ -229,11 +265,13 @@ mod tests {
         }
         let mut deinterlacer = Deinterlacer::default();
         show(&mut deinterlacer, dark, 1, 1);
-        // A progressive frame is left alone and drops the reference.
+        // A progressive frame is left alone and drops the reference, also
+        // for a field whose count follows the last double-density one.
         let mut shown = frame(bright);
-        deinterlacer.present(&mut shown, SIZE, None, 2);
+        deinterlacer.present(&mut shown, SIZE, None, 7);
         assert_eq!(shown, frame(bright));
-        assert_eq!(show(&mut deinterlacer, bright, 0, 3), frame(bright));
+        assert_eq!(show(&mut deinterlacer, bright, 0, 2), frame(bright));
+        assert_eq!(show(&mut deinterlacer, bright, 1, 3), frame(bright));
         // So does a frame of another size.
         let mut small = frame(bright)[..8 * 4 * 4].to_vec();
         deinterlacer.present(&mut small, (8, 4), Some(0), 4);

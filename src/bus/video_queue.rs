@@ -65,6 +65,10 @@ pub struct Renderer {
     line_rendering: bool,
     video: Vdp2,
     pub(super) sprites: Vdp1,
+    /// The frame of the field presented last. A reset and a restored state
+    /// start without one.
+    #[serde(skip)]
+    presenter: crate::deinterlace::Deinterlacer,
 }
 impl Default for Renderer {
     fn default() -> Self {
@@ -74,6 +78,7 @@ impl Default for Renderer {
             line_rendering: false,
             video: Vdp2::clocked(),
             sprites: Vdp1::default(),
+            presenter: Default::default(),
         }
     }
 }
@@ -109,6 +114,21 @@ impl Renderer {
     /// See [`Vdp2::completed_field_rows`].
     pub fn field_rows(&self) -> Option<usize> {
         self.video.completed_field_rows()
+    }
+    /// The frame for the screen in playback: `framebuffer`, with the rows
+    /// of the earlier field of a double-density interlaced picture brought
+    /// to the later one where the picture moved (see `deinterlace`). The
+    /// first field after one that was not presented, after a reset or in a
+    /// restored state is returned as it is.
+    pub fn presentation(&mut self) -> Result<Vec<u8>, String> {
+        let mut frame = self.framebuffer()?;
+        self.presenter.present(
+            &mut frame,
+            self.video.output_dimensions(),
+            self.video.completed_field_rows(),
+            self.raster.fields,
+        );
+        Ok(frame)
     }
 
     fn acquire(&mut self) {
@@ -342,6 +362,7 @@ impl Domain {
             line_rendering: false,
             video: video.renderer_seed()?,
             sprites: Vdp1::default(),
+            presenter: Default::default(),
         };
         renderer
             .sprites
