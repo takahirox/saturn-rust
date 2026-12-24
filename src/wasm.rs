@@ -1027,6 +1027,11 @@ impl RemoteSoundOwner {
     pub fn interval(&self) -> u64 {
         self.owner.interval()
     }
+    /// Compute up to `slices` slices ahead of Main's records; true while
+    /// more remain before the expected read.
+    pub fn run_ahead(&mut self, slices: u32) -> bool {
+        self.owner.run_ahead(slices)
+    }
     /// Canonical Sound at `at`; its remaining output is left for `take_pcm`.
     pub fn finish(&mut self, at: u64) -> Result<Vec<u8>, JsValue> {
         self.owner

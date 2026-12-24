@@ -5,6 +5,21 @@ const pumpChannel = new MessageChannel();
 let actor = null, owned = false, job = 0, end = 0n, first = true, finished = false;
 // Relaxed playback: follows Main's ordered records (sound/remote.rs).
 let remote = null, pcmReplies = 0;
+// Between records the owner runs ahead to the read it expects. Each task
+// computes a bounded part, so a record or a read waits for one at most.
+const AHEAD_SLICES = 128;
+const aheadChannel = new MessageChannel();
+let aheadQueued = false;
+function runAhead() {
+  if (aheadQueued) return;
+  aheadQueued = true;
+  aheadChannel.port2.postMessage(0);
+}
+aheadChannel.port1.onmessage = () => {
+  aheadQueued = false;
+  try { if (remote.run_ahead(AHEAD_SLICES)) runAhead(); }
+  catch(error) { self.postMessage({type:"remote-error",message:String(error?.message??error).slice(0,1024)}); }
+};
 const ready = init().then(() => {
   actor=new SoundDeltaOwner(); remote=new RemoteSoundOwner(); self.postMessage({type:"ready"});
 })
@@ -33,6 +48,7 @@ function relaxed(data) {
         self.postMessage({type:"remote-pcm",interval:remote.interval(),pcm},[pcm.buffer]);
         pcmReplies++;
       }
+      runAhead();
     } else if (data.type==="remote-finish") {
       const packet=remote.finish(data.at), pcm=remote.take_pcm();
       self.postMessage({type:"remote-state",job:data.job,pcmReplies,pcm,packet},[pcm.buffer,packet.buffer]);
