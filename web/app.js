@@ -113,6 +113,52 @@ const options = $("player-options");
 const direction = $("direction");
 const filter = $("display-filter");
 const preferences = readPreferences();
+const syncStartup = $("sync-startup");
+let coldBootPending = false;
+let tabOnlyClockChoice = false;
+function saveClockPreference() {
+  const saved = savePreferences({ syncClock: syncStartup.checked });
+  setText("clock-preference", saved ? "" : "Preference only applies in this tab. Allow site storage to keep it.");
+  return saved;
+}
+syncStartup.addEventListener("change", () => {
+  tabOnlyClockChoice = !saveClockPreference();
+});
+
+async function syncClock(manual) {
+  try {
+    await emulator.saveState("sync-clock");
+  } catch (error) {
+    setText("clock-status", "Clock unchanged. Check device time and local storage, then retry. " + error.message);
+    return;
+  }
+  if (saveStorage.state === "session-only") {
+    setText("clock-status", "Clock synced for this session only. Export before reloading.");
+    return;
+  }
+  checkpointGeneration = undefined;
+  // Remember the initial default before this newly set clock looks like
+  // a manually configured console at the next startup.
+  if (!tabOnlyClockChoice && typeof readPreferences().syncClock !== "boolean") saveClockPreference();
+  setText("clock-status", "Clock synced to device time.");
+  if (manual) {
+    stateStatus("Clock synced. Previous automatic resume point cleared.");
+    await checkpoint();
+  }
+}
+
+async function beginColdBoot() {
+  if (!coldBootPending) return;
+  coldBootPending = false;
+  // Another tab may have saved a choice since this page prepared the machine.
+  if (!tabOnlyClockChoice) {
+    const saved = readPreferences().syncClock;
+    if (typeof saved === "boolean") syncStartup.checked = saved;
+  }
+  if (syncStartup.checked) await syncClock(false);
+}
+
+$("sync-now").addEventListener("click", () => void act(() => syncClock(true), { clearError: false }));
 const requestPersistence = setupPersistence($("persist"), $("persist-status"));
 for (const [selector, value] of [[direction, preferences.direction], [filter, preferences.filter]]) {
   if ([...selector.options].some(option => option.value === value)) selector.value = value;
@@ -509,6 +555,7 @@ async function resumeSession() {
     if (deferredDisc && !await selectDisc({ entry: deferredDisc })) throw new Error("Reopen the original disc.");
     if (!bootValid) throw new Error("Reopen the original media.");
     const result = await emulator.saveState("resume");
+    coldBootPending = false;
     timeline = session.timeline;
     sessionStarted = true;
     coverOpen = result.coverOpen;
@@ -650,6 +697,7 @@ $("state-load").onclick = () => {
     audio.setPaused(true);
     releaseButtons();
     const result = await emulator.saveState("load", { id: stateTarget });
+    coldBootPending = false;
     timeline = checkpointGeneration = undefined;
     sessionStarted = true;
     coverOpen = result.coverOpen;
@@ -741,6 +789,7 @@ function presentFrame({ pixels, width, height }) {
   if (view === "debug" || renderedStatus !== emulator.state.status || renderedCanExecute !== canExecute()) render();
 }
 export async function advanceFrame() {
+  await beginColdBoot();
   pollGamepads();
   await emulator.advanceField();
 }
@@ -765,6 +814,8 @@ async function startPlaying() {
   audio.setPaused(true);
   screen.focus({ preventScroll: true });
   revealPlayerStage();
+  await beginColdBoot();
+  if (!playing) return;
   await emulator.play();
   clearTimeout(checkpointTimer);
   checkpointTimer = setTimeout(() => { if (playing) void checkpoint(); }, 3000);
@@ -857,6 +908,7 @@ function render() {
   }
   $("restart").disabled = busy || Boolean(selectionError()) || (!savedReady && !inputReady);
   $("states").disabled = busy || resetting;
+  $("date-time").disabled = busy || resetting || changingLiveDisc;
   $("state-current").hidden = !playerReady;
   $("state-no-game").hidden = playerReady;
   $("frame").disabled = !playerReady || playing;
@@ -1194,7 +1246,13 @@ async function reset({ clearMedia = false } = {}) {
     else if (mode === "bios") await emulator.reset_bios(rom);
     else if (loadedDisc) await emulator.reset_loaded_disc();
     else return;
-    if (current()) bootValid = true;
+    if (current()) {
+      bootValid = true;
+      // Library restoration and media selection prepare a machine for either
+      // Load/Resume or Play. Only a committed reset starts a timeline here.
+      coldBootPending = true;
+      if (!restoringSession && (resetPending || sessionStarted)) await beginColdBoot();
+    }
   }, { current });
   if (current()) {
     resetting = false;
@@ -1746,6 +1804,8 @@ try {
       if (emulator?.state) void act(async () => { throw error; });
     } });
   await emulator.ready;
+  syncStartup.checked = typeof preferences.syncClock === "boolean" ? preferences.syncClock :
+    !saveStorage.state.endsWith("-error") && !(await emulator.export_smpc_battery())[7];
   // Playback uses relaxed timing; `?timing=exact` keeps the cycle scheduler.
   if (new URLSearchParams(location.search).get("timing") === "exact") await emulator.set_fast_mode(false);
   // Relaxed playback drops SH-2 cache and bus timing: faster, less
@@ -1912,12 +1972,13 @@ try {
     void rememberDiscSelection(null, () => generation === discGeneration);
     void reset({ clearMedia: true });
   });
-  $("step").addEventListener("click", () => act(() => emulator.step()));
-  $("run").addEventListener("click", () => act(() => {
+  $("step").addEventListener("click", () => act(async () => { await beginColdBoot(); return emulator.step(); }));
+  $("run").addEventListener("click", () => act(async () => {
     const count = Number($("count").value);
     if (!Number.isInteger(count) || count < 1 || count > 10000) {
       throw new Error("Enter a whole instruction count from 1 to 10000.");
     }
+    await beginColdBoot();
     return emulator.run_steps(count);
   }));
   $("bios").addEventListener("change", () => {

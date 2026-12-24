@@ -434,6 +434,9 @@ async function stateCommand(data) {
         const { blob, ...metadata } = session;
         return metadata;
       }
+      case "sync-clock":
+        await stop();
+        return await states.syncClock();
       case "forget": return await states.writeSession({});
       case "list": return await states.list(data.manageOnly ? null : identity());
       case "delete": return await states.update(null, data.target, null);

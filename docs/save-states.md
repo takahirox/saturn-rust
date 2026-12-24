@@ -124,6 +124,14 @@ installs the replacement devices and retires the previous resume point.
 Use the three **Recovery** downloads with the ordinary raw import controls
 before loading again. Session-only mode cannot commit a restore.
 
+The player tries automatic resume before applying the **Date & Time**
+preference. Cold boot with sync off keeps the usual offline advancement.
+With sync on, the player samples local time once before executing the
+first guest instruction. Synchronizing checks the console revision and
+session generation, saves the staged clock and retires the old resume
+point in one transaction. **Sync now** then requests a new checkpoint
+for eligible sessions. Manual Load restores the clock from the state.
+
 Automatic restore requires the retained library selections, timing and
 cartridge, both matching backup images and a compatible console revision.
 Every native commit still replaces the console token. When only the RTC
@@ -167,8 +175,10 @@ compatible Wasm build without tail calls and check rejection of a resident
 lean state from the tail-call build. Run `npm run test:browser -- --group=pwa`
 for the state picker, interrupted transactions, cross-tab conflicts,
 configuration and media mismatches, and offline Play and Pause.
-The full browser suite also checks raw save management, local libraries,
-live disc exchange and playback.
+Run `npm run test:browser -- --group=consoleSaves` for the Tokyo local
+clock, original INTBACK and SETTIME guests, interrupted checkpoint,
+storage failure and raw save management checks. The full browser suite
+also checks local libraries, live disc exchange and playback.
 
 Run `BROWSER_CHANNEL=chrome node scripts/benchmark-player.mjs --scsp-checkpoints`
 to exercise the original scsp-clock guest through startup, two scheduled

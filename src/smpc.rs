@@ -399,6 +399,34 @@ impl Smpc {
         Ok(Battery::from_snapshot(bytes, elapsed_ms)?.snapshot())
     }
 
+    pub(crate) fn rtc_snapshot(
+        &self,
+        fields: &[u32],
+    ) -> Result<[u8; BATTERY_SNAPSHOT_SIZE], &'static str> {
+        const INVALID: &str = "Invalid local date or time";
+        let &[year, month, day, weekday, hour, minute, second, millis] = fields else {
+            return Err(INVALID);
+        };
+        let byte = |value| u8::try_from(value).map_err(|_| INVALID);
+        let battery = Battery {
+            year: u16::try_from(year).map_err(|_| INVALID)?,
+            month: byte(month)?,
+            day: byte(day)?,
+            weekday: byte(weekday)?,
+            hour: byte(hour)?,
+            minute: byte(minute)?,
+            second: byte(second)?,
+            phase: u64::from(millis) * REFERENCE_HZ / 1000,
+            set: true,
+            memory: self.battery.memory,
+            ..Battery::default()
+        };
+        if millis >= 1000 || !battery.calendar_valid() {
+            return Err(INVALID);
+        }
+        Ok(battery.snapshot())
+    }
+
     pub(crate) fn restore_battery(
         &mut self,
         bytes: &[u8],

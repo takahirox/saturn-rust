@@ -11,6 +11,11 @@ const BATTERY_SIGNATURE = new TextEncoder().encode("SRSMPC01");
 export const BATTERY_RECOVERY_SIZE = 36;
 const conflict = () => new Error("Local saves changed in another tab or were cleared. Export this session’s saves and clock settings before reloading.");
 
+function randomToken() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)),
+    byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
 function checksum(bytes) {
   let hash = 2166136261;
   for (const byte of bytes) hash = Math.imul(hash ^ byte, 16777619);
@@ -281,10 +286,8 @@ export class ConsoleSaves {
 
   async commit(images, revisions, now, replacement) {
     try {
-      const token = Array.from(crypto.getRandomValues(new Uint8Array(16)),
-        byte => byte.toString(16).padStart(2, "0")).join("");
       const head = {
-        version: VERSION, token, anchor: Math.max(now, replacement?.anchor ?? 0, this.head?.anchor ?? 0),
+        version: VERSION, token: randomToken(), anchor: Math.max(now, replacement?.anchor ?? 0, this.head?.anchor ?? 0),
         hashes: images.map((bytes, i) => bytes ? checksum(bytes) : this.head?.hashes[i] ?? null),
       };
       // Every write still rotates the cross-tab token. Only this Worker's
@@ -327,7 +330,12 @@ export class ConsoleSaves {
 // in the same strict transaction as a native replacement.
 const MAX_MANUAL = 16;
 const equal = (a, b) => a.length === b.length && a.every((byte, i) => byte === b[i]);
-const imagesOf = machine => [machine.export_backup_ram(), machine.export_cartridge_backup_ram(), machine.export_smpc_battery()];
+// Clock synchronization replaces just the SMPC image. A manual load replaces
+// all devices and also saves a recovery copy of the previous console.
+function imagesOf(source) {
+  if (source.rtcOnly) return [null, null, source.rtcOnly];
+  return [source.export_backup_ram(), source.export_cartridge_backup_ram(), source.export_smpc_battery()];
+}
 
 export class StateStore {
   constructor(consoleSaves) { this.console = consoleSaves; }
@@ -356,6 +364,36 @@ export class StateStore {
     this.generation = session?.generation;
     this.initialized = true;
     return session;
+  }
+
+  async syncClock() {
+    const saves = this.console;
+    const anchor = nowMillis(saves.now);
+    const date = new Date(anchor);
+    if (!Number.isFinite(date.getTime())) throw new Error("Invalid device date");
+    const bytes = saves.machine.smpc_rtc_snapshot(Uint32Array.of(
+      date.getFullYear(), date.getMonth() + 1, date.getDate(), date.getDay(),
+      date.getHours(), date.getMinutes(), date.getSeconds(), date.getMilliseconds()));
+    if (saves.state === "session-only") {
+      await saves.replaceImage({ index: 2, bytes, anchor }, true);
+      return;
+    }
+    // Never adopt a newer tab's generation following a failed startup read.
+    if (!this.initialized) throw new Error("Reload to recover local storage before syncing.");
+    saves.stateTransaction = true;
+    try {
+      while (saves.saving) await saves.saving;
+      if (saves.error) throw saves.error;
+      saves.status("saving");
+      try { await this.writeSession({}, { rtcOnly: bytes, anchor }); }
+      catch (error) { saves.status("write-error", error); throw error; }
+      saves.installImage({ index: 2, bytes });
+      saves.lastCheckpoint = performance.now();
+      // A sync acknowledges only the clock. Keep dirty backup revisions pending.
+      const revisions = saves.currentRevisions();
+      saves.revisions[2] = revisions[2];
+      saves.status(revisions.some((r, i) => r !== saves.revisions[i]) ? "pending" : "ready");
+    } finally { saves.stateTransaction = false; }
   }
 
   // The index contains only small raw thumbnails. Payloads are separate Blobs.
@@ -417,7 +455,8 @@ export class StateStore {
     // baseline once, then compare it again inside the write transaction.
     if (!this.initialized) await this.session();
     const saves = this.console;
-    const generation = session.generation ?? crypto.randomUUID();
+    // Clock sync and checkpoint invalidation also run on HTTP, without randomUUID.
+    const generation = session.generation ?? randomToken();
     const resume = capture && { generation, token: capture.token, clock: capture.clock };
     // A poll may have committed a later RTC while packing. Link that
     // head to the new generation in the same transaction as the Blob.
@@ -425,7 +464,8 @@ export class StateStore {
     const images = replacement && imagesOf(replacement);
     const head = images && {
       version: VERSION, token: generation.replaceAll("-", ""),
-      anchor: Math.max(nowMillis(saves.now), saves.head?.anchor ?? 0), hashes: images.map(checksum),
+      anchor: Math.max(replacement.anchor ?? nowMillis(saves.now), saves.head?.anchor ?? 0),
+      hashes: images.map((bytes, i) => bytes ? checksum(bytes) : saves.head?.hashes[i] ?? null),
     };
     await this.transact("readwrite", ({ store, battery, handle, cancel }) => {
       handle(store.get("session"), current => {
@@ -434,8 +474,10 @@ export class StateStore {
           if (!matches) return cancel(conflict());
           try {
             if (images) {
-              store.put([...imagesOf(saves.machine).slice(0, 2), saves.exportBatteryRecovery()], "recovery");
-              images.forEach((bytes, i) => battery.put(bytes, KEYS[i]));
+              if (!replacement.rtcOnly) {
+                store.put([...imagesOf(saves.machine).slice(0, 2), saves.exportBatteryRecovery()], "recovery");
+              }
+              images.forEach((bytes, i) => { if (bytes) battery.put(bytes, KEYS[i]); });
               battery.put(head, "head");
             }
             if (advanced) battery.put({ ...saves.head, resume }, "head");

@@ -125,7 +125,22 @@ the tab suspends running playback, which resumes automatically when you return.
 Player Reset cold-boots accepted media and restarts an existing Play session
 when Advanced and Debug are closed. Debug's Reset machine stays paused.
 Reset and cartridge changes retain internal memory, backup cartridge saves and
-clock settings.
+console settings.
+
+**Advanced → Date & Time** uses your device’s local time offline, including
+with your own BIOS. **Sync clock on startup** is on for a fresh console and
+defaults to off if the clock was already set before upgrading. Your choice
+applies on the next cold boot or Reset. Turn it off to keep a date set in the
+BIOS or imported from a clock backup, with the usual offline advancement.
+An unset clock stays unset with sync off.
+
+After startup the Saturn clock advances with emulation. Automatic resume
+keeps the latest committed clock, even if gameplay resumes a few fields
+earlier. Manual Load restores the clock captured in the state. Pausing
+and changing discs live leave the clock alone. **Sync now** works with
+either setting. It clears the old automatic resume point when saving the
+clock and requests a new checkpoint for eligible sessions. Manual states
+stay available.
 
 The display is rasterized in Rust from guest-written video state, and input
 goes through emulated SMPC hardware. Play uses

@@ -136,7 +136,10 @@ export async function externalStartup(page) {
   },[...star]);
   assert.equal(hle.mode,"BIOS-less HLE disc");assert(hle.service>0);
   assert(requests.every(r=>r.method==="GET" && r.body===null),"local images must not be uploaded");
-  assert.equal(await page.evaluate(()=>localStorage.length+sessionStorage.length),0);
+  assert.deepEqual(await page.evaluate(() => ({
+    keys: Object.keys(localStorage), player: JSON.parse(localStorage.getItem("saturn-rust-player")),
+    session: sessionStorage.length,
+  })), { keys: ["saturn-rust-player"], player: { syncClock: true }, session: 0 });
   page.off("request",observe);
   console.log("External startup passed: sequential and overlapping local selections in both selection/completion orders, loading controls, reset retention, literal CD/IRQ/DMA/entry records, Canvas, sector/command/no-media/invalid-ROM controls, guest SYSRES and HLE isolation.");
 }
