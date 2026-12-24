@@ -241,7 +241,7 @@ impl Bus {
         // The owner already returned the start of this interval's output;
         // a read since the replay may have left more in the Sound.
         output.extend(pcm.into_iter().skip(self.remote_sound.received));
-        output.extend(sound.scsp.output.drain(..));
+        output.append(&mut sound.scsp.output);
         // Local Sound would have been drained during the interval; keep all
         // of it for the host's next drains.
         sound.scsp.output = output;
@@ -284,7 +284,7 @@ impl Bus {
             .advance_slices(self.remote_sound.time, &mut pcm)
             .expect("remote Sound time follows Main's slices");
         output.extend(pcm.into_iter().skip(self.remote_sound.received));
-        output.extend(self.sound.scsp.output.drain(..));
+        output.append(&mut self.sound.scsp.output);
         self.sound.scsp.output = output;
         self.end_local_interval();
     }
@@ -337,7 +337,7 @@ impl Bus {
         let result = link.delta.import(&mut self.sound, packet, Some(link.time));
         if result.is_ok() {
             output.extend(pcm);
-            output.extend(self.sound.scsp.output.drain(..));
+            output.append(&mut self.sound.scsp.output);
         }
         self.sound.scsp.output = output;
         result.map_err(str::to_owned)?;
