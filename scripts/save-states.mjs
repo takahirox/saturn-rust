@@ -480,6 +480,15 @@ export async function saveStates(browser, base) {
   const click = async id => { await page.locator("#" + id).click(); await idle(); };
   const rows = page.locator("#state-list canvas");
   const saved = () => page.waitForFunction(() => document.querySelector("#state-status").textContent.includes("saved locally"));
+  await page.addInitScript(() => {
+    window.persistenceRequests = 0;
+    navigator.storage.persisted = async () => false;
+    navigator.storage.persist = async () => {
+      window.persistenceRequests++;
+      return false;
+    };
+  });
+  const requests = () => page.evaluate(() => window.persistenceRequests);
   try {
     await page.goto(base);
     await ready();
@@ -492,8 +501,13 @@ export async function saveStates(browser, base) {
     const at = await clocks();
     const manualClock = await rtc();
     assert.equal(manualClock[7], 1, "HLE cold boot set the clock");
+    // Restore paused so Save is the first storage action on this page.
+    await page.reload();
+    await ready();
     await click("states");
+    assert.equal(await requests(), 0);
     await click("state-save");
+    assert.equal(await requests(), 1, "Manual Save requests persistence");
     assert.equal(await rows.count(), 1, await page.locator("#state-message").textContent());
     const worker = page.workers().find(w => w.url().endsWith("/playback-worker.js"));
     const { manual } = await storedProgress(page);
@@ -531,7 +545,7 @@ export async function saveStates(browser, base) {
       };
     });
     await click("state-save");
-    assert.match(await page.locator("#state-message").textContent(), /Quota/);
+    assert.match(await page.locator("#state-message").textContent(), /Quota.*Check local storage and retry/);
     await click("state-save");
     assert.equal(await rows.count(), 1);
     const exported = page.waitForEvent("download");
@@ -541,13 +555,10 @@ export async function saveStates(browser, base) {
     const savedScreen = await screen();
     const [width, height] = await page.locator("#screen").evaluate(canvas => [canvas.width, canvas.height]);
     const bytes = await readFile(path);
-    await page.locator("#state-import").setInputFiles({ name: "broken.srs", mimeType: "application/octet-stream", buffer: Buffer.alloc(80) });
-    await idle();
-    assert.match(await page.locator("#state-message").textContent(), /invalid/i);
-    assert.equal(await rows.count(), 1);
     await page.locator("#state-import").setInputFiles(path);
     await idle();
     assert.equal(await rows.count(), 2);
+    assert.equal(await requests(), 1, "Save retries and imports share the first attempt");
     await click("state-close");
     await click("play");
     await waitForGuest(page, async at => (await import("./app.js")).emulator.state.clocks > at, at);
@@ -653,6 +664,12 @@ export async function saveStates(browser, base) {
     assert.deepEqual(await rtc(), paused.clock, "Offline automatic resume kept the committed RTC");
     await click("states");
     assert(await page.locator("#state-list label").last().locator("input").isChecked());
+    assert.equal(await requests(), 0);
+    await input.setInputFiles({ name: "broken.srs", mimeType: "application/octet-stream", buffer: Buffer.alloc(80) });
+    await idle();
+    assert.equal(await requests(), 1, "Import requests persistence even offline");
+    assert.match(await page.locator("#state-message").textContent(), /invalid/i);
+    assert.equal(await rows.count(), 1);
     await click("state-close");
     await page.goto(base + "?timing=exact");
     await ready();
@@ -685,6 +702,7 @@ export async function saveStates(browser, base) {
       const { emulator } = await import("./app.js");
       return (await emulator.saveState("session"))?.playing;
     });
+    assert.equal(await requests(), 1, "No repeated requests during gameplay or checkpoints");
     await page.reload();
     await ready();
     assert.equal(await page.locator("#play").textContent(), "Pause");
@@ -692,6 +710,7 @@ export async function saveStates(browser, base) {
     await click("states");
     await click("state-close");
     await page.waitForFunction(() => document.querySelector("#play").textContent === "Pause");
+    assert.equal(await requests(), 0, "Automatic resume and checkpointing do not request persistence");
     assert(await page.locator("#audio-enable").isVisible());
     await click("states");
     assert(await page.locator("#state-list label").last().locator("input").isChecked());

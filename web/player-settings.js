@@ -18,33 +18,17 @@ export function savePreferences(preferences) {
   }
 }
 
-// Only explicit imports, save actions and the Advanced button request permission.
-// Share a single attempt even when two imports race the initial status query.
-export function setupPersistence(button, status) {
-  let attempted = false;
-  async function check(request) {
-    if (attempted) return;
-    attempted = request;
-    button.disabled = true;
-    try {
-      const storage = navigator.storage;
-      if (!storage?.persisted || !storage.persist) throw new Error();
-      const granted = await storage.persisted();
-      if (!request && attempted) return;
-      if (granted || (request && await storage.persist())) {
-        status.textContent = "Persistent storage granted.";
-      } else {
-        status.textContent = request
-          ? "Persistence was not granted. You can try again after reloading."
-          : "Storage is best effort.";
-        button.disabled = request;
-      }
-    } catch {
-      if (request || !attempted) status.textContent = "Persistent storage unavailable.";
+// Claim the page's one attempt before awaiting either browser call.
+let persistenceAttempted = false;
+export async function requestPersistence() {
+  if (persistenceAttempted) return;
+  persistenceAttempted = true;
+  try {
+    const storage = navigator.storage;
+    if (storage?.persisted && storage.persist && !await storage.persisted()) {
+      await storage.persist();
     }
+  } catch {
+    // Normal storage still works on a best-effort basis. Writes report their own errors.
   }
-  void check(false);
-  const request = () => void check(true);
-  button.addEventListener("click", request);
-  return request;
 }

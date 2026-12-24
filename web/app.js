@@ -4,7 +4,7 @@ import { BATTERY_RECOVERY_SIZE } from "./console-saves.js";
 import { CrtDisplay } from "./crt-display.js";
 import { listDiscs, readDiscCopy, rememberDisc, removeDiscCopy, selectDiscCopy, selectedDisc } from "./disc-library.js";
 import { stickMask } from "./joystick.js";
-import { readPreferences, savePreferences, setupPersistence } from "./player-settings.js";
+import { readPreferences, requestPersistence, savePreferences } from "./player-settings.js";
 import { WorkerEmulator } from "./worker-emulator.js";
 const $ = (id) => document.getElementById(id);
 
@@ -159,7 +159,6 @@ async function beginColdBoot() {
 }
 
 $("sync-now").addEventListener("click", () => void act(() => syncClock(true), { clearError: false }));
-const requestPersistence = setupPersistence($("persist"), $("persist-status"));
 for (const [selector, value] of [[direction, preferences.direction], [filter, preferences.filter]]) {
   if ([...selector.options].some(option => option.value === value)) selector.value = value;
 }
@@ -685,6 +684,7 @@ picker.onclose = () => {
 $("state-save").onclick = () => pickerAction(async () => {
   const selected = $("state-list").querySelector("input:checked");
   if (!selected) throw new Error("Select a save destination.");
+  void requestPersistence();
   const result = await emulator.saveState("save", { id: selected.value });
   stateTarget = result.id;
   await refreshStates();
@@ -726,6 +726,7 @@ $("state-import").onchange = event => {
   const file = event.target.files[0];
   event.target.value = "";
   if (file) void pickerAction(async () => {
+    void requestPersistence();
     stateTarget = (await emulator.saveState("import", { file })).id;
     await refreshStates();
     return "Imported as a separate state. Select Load to use it.";
@@ -1157,6 +1158,7 @@ async function retireMedia(action) {
 // the running machine or mounting a deferred disc.
 async function resetFromControl(restart) {
   if (restoringSession || resetPending || retiringMedia) return;
+  if (deferredDisc || playerInputReady()) void requestPersistence();
   if (restart && options.open) options.close();
   if (restart && sessionStarted) enableAudio();
   const revision = pauseRevision;
@@ -1312,7 +1314,7 @@ async function selectBios({ file, id, name = "", restore = false }) {
     if (await retire()) await rejectBios(message, null);
     return;
   }
-  if (file) requestPersistence();
+  if (file) void requestPersistence();
   let entry;
   try {
     entry = file ? { name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) } : await readBios(id);
@@ -1585,7 +1587,7 @@ async function selectDisc({ files, entry, sessionForgotten = false }) {
       reject(entry ? rejectDiscCopy(entry, invalidFiles) : invalidFiles);
       return false;
     }
-    if (!entry) requestPersistence();
+    if (!entry) void requestPersistence();
     const media = { name, entry, live };
     if (cue) {
       media.format = "cue";
@@ -1830,7 +1832,7 @@ try {
   $("retry-saves").addEventListener("click", () => void act(async () => {
     await pause();
     const generation = bootGeneration;
-    requestPersistence();
+    void requestPersistence();
     const { resetRequired, transportError } = await emulator.retrySaves();
     if (generation !== bootGeneration) return;
     if (resetRequired) saveReplaced(generation);
@@ -1865,7 +1867,7 @@ try {
         const bytes = new Uint8Array(await file.arrayBuffer());
         if (generation !== backupGeneration) return;
         backupReadStatus = null;
-        if (!sessionOnly) requestPersistence();
+        if (!sessionOnly) void requestPersistence();
         importingBackup = true;
         const importBoot = bootGeneration;
         output.textContent = `Importing ${description}…`;
@@ -1945,6 +1947,7 @@ try {
       return;
     }
     enableAudio(); // Resume AudioContext within the user activation.
+    void requestPersistence();
     if (deferredDisc) {
       const revision = pauseRevision;
       if (!await selectDisc({ entry: deferredDisc }) || pauseRevision !== revision ||
