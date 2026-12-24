@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { waitForGuest, waitForLoadedDisc } from "./browser-transport.mjs";
 
 export async function mobilePlayer(browser, url) {
   const context = await browser.newContext({
@@ -10,23 +11,30 @@ export async function mobilePlayer(browser, url) {
     page.on("pageerror", error => errors.push(error.message));
     await page.addInitScript(() => {
       const mode = new URL(location.href).searchParams.get("storage");
-      window.requests = 0;
+      window.permissionCalls = [];
       if (mode === "blocked") {
         Object.defineProperty(window, "localStorage", { get() { throw new DOMException("Denied"); } });
         Object.defineProperty(navigator, "storage", { value: undefined });
+      } else if (mode === "unsupported") {
+        navigator.storage.persisted = navigator.storage.persist = undefined;
       } else {
-        navigator.storage.persisted = async () => mode === "granted";
+        navigator.storage.persisted = async () => {
+          window.permissionCalls.push("check");
+          if (mode === "pending") await new Promise(resolve => { window.finishCheck = resolve; });
+          return mode === "granted";
+        };
         navigator.storage.persist = async () => {
-          window.requests++;
+          window.permissionCalls.push("request");
           if (mode === "throws") throw new DOMException("Denied");
-          return mode === "allow";
+          return mode !== "deny";
         };
       }
     });
+    const calls = () => page.evaluate(() => window.permissionCalls);
     const load = async mode => {
       await page.goto(url + "?storage=" + mode);
       await page.waitForFunction(() => !document.getElementById("controls").disabled);
-      assert.equal(await page.evaluate(() => window.requests), 0, "No permission prompt on load or restore");
+      assert.deepEqual(await calls(), [], "No permission check on load or restore");
     };
     const more = page.locator("#more");
     const menu = page.locator("#player-options");
@@ -37,11 +45,16 @@ export async function mobilePlayer(browser, url) {
       return [audio.volume, audio.muted, $("display-filter").value, $("direction").value, $("touch-controls").hidden];
     });
     const defaults = [1, false, "s-video", "dpad", false];
-    const request = page.locator("#persist");
-    const status = page.locator("#persist-status");
+    const play = page.locator("#play");
+    const playAndSave = async () => {
+      await play.tap();
+      await waitForGuest(page, async () => (await import("./app.js")).emulator.state.frames > 2);
+      await play.tap();
+      await page.waitForFunction(() => document.getElementById("state-status").textContent === "Session saved locally.");
+    };
     const importDisc = async () => {
       await page.locator("#disc").setInputFiles("web/star-collector.iso");
-      await page.waitForFunction(() => !document.getElementById("play").disabled);
+      await waitForLoadedDisc(page);
     };
     await load("deny");
     assert.deepEqual(await settings(), defaults);
@@ -55,9 +68,9 @@ export async function mobilePlayer(browser, url) {
     await page.waitForFunction(() => !document.getElementById("play").disabled);
     assert.equal(await page.locator("#play").textContent(), "Play");
     assert.equal(await page.locator("#player-status").textContent(), "Disc ready");
-    assert.match(await status.textContent(), /not granted/);
+    assert.deepEqual(await calls(), ["check", "request"], "Local disc import");
     await importDisc();
-    assert.equal(await page.evaluate(() => window.requests), 1);
+    assert.deepEqual(await calls(), ["check", "request"], "No retry after denial");
     await page.locator("#volume").press("Home");
     await page.locator("#volume").press("ArrowRight");
     await page.locator("#mute").tap();
@@ -67,16 +80,19 @@ export async function mobilePlayer(browser, url) {
     await page.locator("#direction").selectOption("floating");
     await page.locator("#display-filter").selectOption("clean");
     await toggle.tap();
-    await load("allow");
+    await load("pending");
     assert.deepEqual(await settings(), [.01, true, "clean", "floating", true]);
     assert.equal(await page.locator("#volume-value").textContent(), "1%");
     assert.equal(await page.locator("#mute").getAttribute("aria-pressed"), "true");
-    await page.locator("#settings summary").click();
-    await request.click();
-    assert.match(await status.textContent(), /granted/);
-    assert(await request.isDisabled());
+    assert.equal(await page.locator("#persist, #persist-status").count(), 0);
+    assert.doesNotMatch(await page.locator("#settings").textContent(), /persistent storage/i);
+    assert.equal(await page.locator("#settings #backup-controls legend").first().textContent(), "Save management");
+    assert.equal(await page.locator("#disc-selection").textContent(), "star-collector.iso");
+    await playAndSave();
+    assert.deepEqual(await calls(), ["check"], "Play with a remembered disc starts the check without waiting");
     await importDisc();
-    assert.equal(await page.evaluate(() => window.requests), 1);
+    await page.evaluate(() => window.finishCheck());
+    assert.deepEqual(await calls(), ["check", "request"], "Import shares the pending Play attempt");
 
     const cdp = await context.newCDPSession(page);
     const insets = { top: 14, left: 44, right: 44, bottom: 20 };
@@ -139,18 +155,21 @@ export async function mobilePlayer(browser, url) {
     await load("granted");
     assert.deepEqual(await settings(), defaults);
     await importDisc();
-    assert.match(await status.textContent(), /granted/);
-    assert.equal(await page.evaluate(() => window.requests), 0);
+    assert.deepEqual(await calls(), ["check"], "Already granted");
     await page.evaluate(() => localStorage.setItem("saturn-rust-player", "{"));
     await load("throws");
     assert.deepEqual(await settings(), defaults);
+    await playAndSave();
+    assert.deepEqual(await calls(), ["check", "request"], "Rejection does not block playback or saving");
+    await load("unsupported");
+    assert.equal(await play.textContent(), "Resume");
     await importDisc();
-    assert.match(await status.textContent(), /unavailable/);
+    await playAndSave();
+    assert.deepEqual(await calls(), []);
 
     // With less than 432px of usable width, the pads and toolbar stack below the picture.
     await page.setViewportSize({ width: 480, height: 240 });
     await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets });
-    const play = page.locator("#play");
     for (const [mode, fallback] of [["normal", null], ["fullscreen", false], ["full window", true]]) {
       await load("blocked");
       await importDisc();
@@ -174,7 +193,6 @@ export async function mobilePlayer(browser, url) {
 
     await load("blocked");
     assert.deepEqual(await settings(), defaults);
-    assert.match(await status.textContent(), /unavailable/);
 
     const settleLayout = () => page.evaluate(() => new Promise(resolve =>
       requestAnimationFrame(() => requestAnimationFrame(resolve))));

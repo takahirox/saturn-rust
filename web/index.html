@@ -193,10 +193,6 @@
               <p id="clock-preference" role="status"></p>
               <p id="clock-status" role="status"></p>
             </fieldset>
-            <h3>Persistent storage</h3>
-            <p>Permission covers this entire origin, including other projects hosted here. It can reduce automatic eviction. Keep your original media and export backups even if permission is granted.</p>
-            <button id="persist" type="button">Request persistent storage</button>
-            <p id="persist-status" role="status"></p>
             <fieldset id="backup-controls" tabindex="-1" aria-describedby="save-storage-status" disabled>
               <legend>Save management</legend>
               <p id="save-storage-status" role="status">Restoring local saves…</p>
@@ -375,6 +371,7 @@
       <p>After starting a BIOS session, select Open cover to insert, change, drop or remove a disc. Select Close cover so the guest can recognize it without restarting the console. If you paused playback, select Resume to continue.</p>
       <p>Use Cartridge beside Disc and BIOS to insert or change a cartridge. Choose None to remove it. Changing the cartridge cold-boots the loaded media and leaves playback paused.</p>
       <p>Disc and BIOS copies, internal memory, backup cartridge saves, the clock and console settings are stored locally for this site in your browser. Disc copies use local storage quota. Clearing site data can erase them. Keep your original disc and BIOS files and export console data using Save management in Advanced.</p>
+      <p>Where supported, the player automatically requests persistent storage. Your browser decides whether to grant it for the entire origin, including other projects hosted here. It reduces the risk of automatic eviction but cannot guarantee your files or saves will be kept.</p>
       <h3>Playback</h3>
       <p>Advanced → Date &amp; Time sets the Saturn clock from this device at cold boot, including Reset, even offline. It starts on for new consoles and off for previously set clocks. Turn it off to set a date in your BIOS. Resume keeps the latest saved clock. Load restores the time captured in the state. Sync now sets the clock immediately and replaces the automatic resume point.</p>
       <p>Reset cold-boots the selected media and retains backup RAM. Help, Advanced and Debug pause playback. Select Resume when ready. Playback pauses while the tab is hidden and resumes when you return if it was running. If your browser blocks sound, select Enable audio.</p>
