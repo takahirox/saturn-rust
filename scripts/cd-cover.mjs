@@ -134,7 +134,7 @@ export async function cdCover(browser, url) {
     // Deny both ways of invalidating a paused checkpoint. The drive must
     // remain closed until a retry can retire that exact generation.
     await slot("play").click();
-    await waitText("state-status", "Session saved locally.");
+    await page.waitForFunction(() => document.querySelector("#main").getAttribute("aria-busy") === "false");
     const session = () => page.evaluate(async () => (await import("./app.js")).emulator.saveState("session"));
     const closed = await session();
     const stopped = await consoleState();
@@ -147,7 +147,12 @@ export async function cdCover(browser, url) {
     assert.deepEqual(await session(), closed);
     assert.deepEqual(await consoleState(), stopped);
     await slot("disc-cover").click();
-    await waitText("state-status", "Session saved locally.");
+    await waitForGuest(page, async generation => {
+      const { emulator } = await import("./app.js");
+      const session = await emulator.saveState("session");
+      return session?.generation && session.generation !== generation;
+    }, closed.generation);
+    assert.equal(await slot("state-status").textContent(), "");
     assert.notEqual((await session()).generation, closed.generation);
     await page.reload();
     await waitText("state-status", "Session restored.");

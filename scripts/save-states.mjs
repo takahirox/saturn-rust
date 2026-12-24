@@ -380,7 +380,7 @@ async function rtcResume(browser, base) {
     await restored(prior);
     assert.deepEqual(await resumePair(page), interrupted);
     await page.locator("#play").click();
-    await page.waitForFunction(() => document.querySelector("#state-status").textContent.includes("saved locally"));
+    await page.waitForFunction(() => document.querySelector("#main").getAttribute("aria-busy") === "false");
     const paused = await resumePair(page);
     assert(!paused.playing && paused.frames > prior.frames);
     await page.reload();
@@ -479,7 +479,10 @@ export async function saveStates(browser, base) {
     document.querySelector("#main").getAttribute("aria-busy") === "false");
   const click = async id => { await page.locator("#" + id).click(); await idle(); };
   const rows = page.locator("#state-list canvas");
-  const saved = () => page.waitForFunction(() => document.querySelector("#state-status").textContent.includes("saved locally"));
+  const saved = async () => {
+    assert.equal((await resumePair(page)).playing, false);
+    assert.doesNotMatch(await page.locator("#state-status").textContent(), /saved locally/);
+  };
   await page.addInitScript(() => {
     window.persistenceRequests = 0;
     navigator.storage.persisted = async () => false;
@@ -509,6 +512,9 @@ export async function saveStates(browser, base) {
     await click("state-save");
     assert.equal(await requests(), 1, "Manual Save requests persistence");
     assert.equal(await rows.count(), 1, await page.locator("#state-message").textContent());
+    assert.equal(await page.locator("#state-message").textContent(), "State saved locally.");
+    assert.equal(await page.locator("#state-status").textContent(), "");
+    await page.waitForFunction(() => !document.querySelector("#state-message").textContent, null, { timeout: 4000 });
     const worker = page.workers().find(w => w.url().endsWith("/playback-worker.js"));
     const { manual } = await storedProgress(page);
     await click("state-close");
@@ -662,6 +668,8 @@ export async function saveStates(browser, base) {
     assert.equal(await page.locator("#play").textContent(), "Resume");
     assert(await page.locator("#sync-startup").isChecked());
     assert.deepEqual(await rtc(), paused.clock, "Offline automatic resume kept the committed RTC");
+    assert.equal(await page.locator("#state-status").textContent(), "Session restored.");
+    await page.waitForFunction(() => !document.querySelector("#state-status").textContent, null, { timeout: 4000 });
     await click("states");
     assert(await page.locator("#state-list label").last().locator("input").isChecked());
     assert.equal(await requests(), 0);
@@ -674,7 +682,12 @@ export async function saveStates(browser, base) {
     await page.goto(base + "?timing=exact");
     await ready();
     assert.equal(await clocks(), 0);
-    assert.match(await page.locator("#state-status").textContent(), /timing changed/);
+    assert.match(await page.locator("#state-status").textContent(), /Resume unavailable.*timing changed/);
+    await page.waitForFunction(() => !document.querySelector("#state-status").textContent, null, { timeout: 6500 });
+    await click("more");
+    assert(await page.locator("#resume-details").isVisible());
+    assert.match(await page.locator("#resume-details").textContent(), /timing changed.*Use Play/);
+    await page.keyboard.press("Escape");
     await page.goto(base);
     await ready();
     assert.equal(await clocks(), later);
@@ -695,6 +708,30 @@ export async function saveStates(browser, base) {
     assert.equal(await stale.evaluate(async () => (await import("./app.js")).emulator.state.clocks), newer,
       await stale.locator("#state-status").textContent());
     await stale.close();
+    // Fail two pause writes. The same failure must not reappear once dismissed,
+    // and the next running checkpoint must retire the warning silently.
+    await page.workers().find(w => w.url().endsWith("/playback-worker.js")).evaluate(() => {
+      const put = IDBObjectStore.prototype.put;
+      let remaining = 2;
+      IDBObjectStore.prototype.put = function (value, key) {
+        if (this.name === "states" && key === "session" && value.blob) {
+          if (!--remaining) IDBObjectStore.prototype.put = put;
+          throw new Error("Checkpoint quota exceeded");
+        }
+        return put.call(this, value, key);
+      };
+    });
+    const generation = (await resumePair(page)).generation;
+    for (const first of [true, false]) {
+      await click("play");
+      await click("play");
+      assert.equal((await resumePair(page)).generation, generation);
+      assert.match(await page.locator("#resume-details").textContent(), /Checkpoint quota exceeded/);
+      if (first) {
+        assert.match(await page.locator("#state-status").textContent(), /Resume unavailable.*quota/);
+        await page.waitForFunction(() => !document.querySelector("#state-status").textContent, null, { timeout: 6500 });
+      } else assert.equal(await page.locator("#state-status").textContent(), "");
+    }
     await click("play");
     await waitForGuest(page, async later => (await import("./app.js")).emulator.state.clocks > later, later);
     // Wait for a periodic checkpoint with running intent, then reload offline.
@@ -703,6 +740,8 @@ export async function saveStates(browser, base) {
       return (await emulator.saveState("session"))?.playing;
     });
     assert.equal(await requests(), 1, "No repeated requests during gameplay or checkpoints");
+    assert.equal(await page.locator("#resume-details").textContent(), "");
+    assert.equal(await page.locator("#state-status").textContent(), "");
     await page.reload();
     await ready();
     assert.equal(await page.locator("#play").textContent(), "Pause");
