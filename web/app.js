@@ -114,15 +114,13 @@ const direction = $("direction");
 const filter = $("display-filter");
 const preferences = readPreferences();
 const syncStartup = $("sync-startup");
+syncStartup.checked = preferences.syncClock !== false;
 let coldBootPending = false;
 let tabOnlyClockChoice = false;
-function saveClockPreference() {
-  const saved = savePreferences({ syncClock: syncStartup.checked });
-  setText("clock-preference", saved ? "" : "Preference only applies in this tab. Allow site storage to keep it.");
-  return saved;
-}
 syncStartup.addEventListener("change", () => {
-  tabOnlyClockChoice = !saveClockPreference();
+  const saved = savePreferences({ syncClock: syncStartup.checked });
+  tabOnlyClockChoice = !saved;
+  setText("clock-preference", saved ? "" : "Preference only applies in this tab. Allow site storage to keep it.");
 });
 
 async function syncClock(manual) {
@@ -137,9 +135,6 @@ async function syncClock(manual) {
     return;
   }
   checkpointGeneration = undefined;
-  // Remember the initial default before this newly set clock looks like
-  // a manually configured console at the next startup.
-  if (!tabOnlyClockChoice && typeof readPreferences().syncClock !== "boolean") saveClockPreference();
   setText("clock-status", "Clock synced to device time.");
   resumeWarning("");
   if (manual) {
@@ -177,6 +172,7 @@ function timedMessage(id) {
 // Keep the existing live regions (including the CRT renderer's status) independent
 // of the brief visual summary. More always has the full, selectable current text.
 const problemToast = timedMessage("problem-toast");
+const saveRecovery = timedMessage("save-recovery");
 let latestProblem;
 for (const [source, details] of [
   ["error", "error-details"], ["save-warning", "save-details"],
@@ -1850,9 +1846,17 @@ function showSaveStorage(status) {
     "restore-error": "Could not restore local saves. Existing storage is protected.",
     "write-error": "Changes are unsaved. Export a copy or retry local storage.",
   }[status.state];
-  setText("save-storage-status", status.message ? `${message} ${status.message}` : message);
+  const description = status.message ? `${message} ${status.message}` : message;
+  setText("save-storage-status", description);
   const needsRecovery = status.state.endsWith("-error") || status.state === "session-only";
-  setText("save-warning", needsRecovery ? message : "");
+  // Keep progress available in Advanced. A retry can report "saving" before it succeeds or fails.
+  if (needsRecovery) {
+    saveRecovery("");
+    setText("save-warning", description);
+  } else if ($("save-warning").textContent && (status.state === "ready" || status.state === "empty")) {
+    setText("save-warning", "");
+    saveRecovery("Local storage is available again.", 3000);
+  }
   $("open-save-management").hidden = !needsRecovery;
   for (const [index, { id }] of backupDevices.entries()) {
     const saved = status.devices?.[index];
@@ -1870,8 +1874,6 @@ try {
       if (emulator?.state) void act(async () => { throw error; });
     } });
   await emulator.ready;
-  syncStartup.checked = typeof preferences.syncClock === "boolean" ? preferences.syncClock :
-    !saveStorage.state.endsWith("-error") && !(await emulator.export_smpc_battery())[7];
   // Playback uses relaxed timing; `?timing=exact` keeps the cycle scheduler.
   if (new URLSearchParams(location.search).get("timing") === "exact") await emulator.set_fast_mode(false);
   // Relaxed playback drops SH-2 cache and bus timing: faster, less

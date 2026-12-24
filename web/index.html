@@ -52,6 +52,7 @@
                 <p id="fullscreen-status" role="status"></p>
                 <p id="display-filter-status" role="status"></p>
                 <p id="save-warning" role="status"></p>
+                <p id="save-recovery" role="status"></p>
                 <p id="error" role="alert"></p>
               </div>
             </div>
@@ -200,13 +201,13 @@
               <legend>Date &amp; Time</legend>
               <label><input type="checkbox" id="sync-startup" aria-describedby="clock-note"> Sync clock on startup</label>
               <button type="button" id="sync-now">Sync now</button>
-              <p id="clock-note">Use this device’s local time once at cold boot or Reset. Resume and Load keep the saved time. Turn off to keep a BIOS date.</p>
+              <p id="clock-note">On by default. Use this device’s local time once at cold boot or Reset. Resume and Load keep the saved time. Turn off to keep a manually set date.</p>
               <p id="clock-preference" role="status"></p>
               <p id="clock-status" role="status"></p>
             </fieldset>
             <fieldset id="backup-controls" tabindex="-1" aria-describedby="save-storage-status" disabled>
               <legend>Save management</legend>
-              <p id="save-storage-status" role="status">Restoring local saves…</p>
+              <p id="save-storage-status">Restoring local saves…</p>
               <button id="retry-saves" type="button" hidden>Retry local storage</button>
               <p id="session-only-option" hidden>
                 <label><input id="session-only-import" type="checkbox"> Import for this session only</label>
@@ -384,7 +385,7 @@
       <p>Disc and BIOS copies, internal memory, backup cartridge saves, the clock and console settings are stored locally for this site in your browser. Disc copies use local storage quota. Clearing site data can erase them. Keep your original disc and BIOS files and export console data using Save management in Advanced.</p>
       <p>Where supported, the player automatically requests persistent storage. Your browser decides whether to grant it for the entire origin, including other projects hosted here. It reduces the risk of automatic eviction but cannot guarantee your files or saves will be kept.</p>
       <h3>Playback</h3>
-      <p>Advanced → Date &amp; Time sets the Saturn clock from this device at cold boot, including Reset, even offline. It starts on for new consoles and off for previously set clocks. Turn it off to set a date in your BIOS. Resume keeps the latest saved clock. Load restores the time captured in the state. Sync now sets the clock immediately and replaces the automatic resume point.</p>
+      <p>In Advanced → Date &amp; Time, Sync clock on startup is on by default, even for previously set clocks. It uses this device’s local time at cold boot or Reset, even offline. Turn it off to keep a manually chosen Saturn date. Resume keeps the latest saved clock. Load restores the time captured in the state. Sync now sets the clock immediately and replaces the automatic resume point.</p>
       <p>Reset cold-boots the selected media and retains backup RAM. Help, Advanced and Debug pause playback. Select Resume when ready. Playback pauses while the tab is hidden and resumes when you return if it was running. If your browser blocks sound, select Enable audio.</p>
       <p>The default CRT S-Video filter keeps colors sharper than CRT Composite, and CRT RGB keeps the sharpest edges. Clean shows the original pixels. CRT modes fall back to Clean when WebGL 2 or the shader is unavailable.</p>
     </dialog>

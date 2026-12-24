@@ -39,7 +39,7 @@ async function liveRegions(page) {
     assert.equal(region.ignored, false, selector);
     assert.equal(region.role.value, role, selector);
     assert.equal(region.properties.find(property => property.name === "live")?.value.value,
-      role === "status" ? "polite" : "assertive", selector);
+      { status: "polite", alert: "assertive" }[role], selector);
     const contents = related.filter(node => region.childIds?.includes(node.nodeId) && node.role?.value === "StaticText");
     assert.equal(contents.map(node => node.name.value).join(""), message, selector);
   };
@@ -65,7 +65,8 @@ export async function playUi(browser, url) {
     assert.equal(await page.locator(".setup-steps").count(), 0);
     assert.equal(await page.locator("#audio-status").textContent(), "Audio: disabled");
     const live = await liveRegions(page);
-    for (const selector of ["#player-status", "#state-status", "#disc-state", "#bios-state", "#fullscreen-status", "#display-filter-status", "#audio-warning"]) {
+    for (const selector of ["#player-status", "#state-status", "#disc-state", "#bios-state", "#fullscreen-status",
+      "#display-filter-status", "#audio-warning", "#save-warning", "#save-recovery"]) {
       await live(selector);
     }
     await live("#error", "", "alert");
@@ -192,6 +193,8 @@ export async function playUi(browser, url) {
     await settings.click();
     await page.waitForFunction(() => document.getElementById("play").textContent === "Resume");
     await waitForActions(page);
+    // Opening Advanced pauses the guest. Its storage progress stays readable without announcing each write.
+    await live("#save-storage-status", "A saved copy is available locally.", "paragraph");
     const advanced = await state();
     await settings.click();
     await visibilityCycle();
