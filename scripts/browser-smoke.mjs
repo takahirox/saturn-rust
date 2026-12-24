@@ -98,7 +98,16 @@ try {
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 class BrowserServer(ThreadingHTTPServer):
     request_queue_size = 64
-with BrowserServer(("127.0.0.1", 0), SimpleHTTPRequestHandler) as server:
+class BrowserHandler(SimpleHTTPRequestHandler):
+    def do_GET(self):
+        # Chromium's audio worklet fetch bypasses Playwright page routing.
+        if self.path == "/saturn-rust/audio-worklet.js" and self.headers.get("Cookie") == "failWorklet=once":
+            self.send_response(503)
+            self.send_header("Set-Cookie", "failWorklet=; Max-Age=0; Path=/saturn-rust/")
+            self.end_headers()
+            return
+        super().do_GET()
+with BrowserServer(("127.0.0.1", 0), BrowserHandler) as server:
     print("port", server.server_port)
     server.serve_forever()
 `], { cwd: mount, stdio: ["ignore", "pipe", "pipe"] });
