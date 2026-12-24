@@ -50,7 +50,12 @@ export async function mobilePlayer(browser, url) {
       await play.tap();
       await waitForGuest(page, async () => (await import("./app.js")).emulator.state.frames > 2);
       await play.tap();
-      await page.waitForFunction(() => document.getElementById("state-status").textContent === "Session saved locally.");
+      await page.waitForFunction(() => document.getElementById("main").getAttribute("aria-busy") === "false");
+      assert.equal(await page.evaluate(async () => {
+        const { emulator } = await import("./app.js");
+        return (await emulator.saveState("session"))?.playing;
+      }), false);
+      assert.doesNotMatch(await page.locator("#state-status").textContent(), /saved locally/);
     };
     const importDisc = async () => {
       await page.locator("#disc").setInputFiles("web/star-collector.iso");

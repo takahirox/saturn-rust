@@ -507,6 +507,8 @@ export async function saveStates(browser, base) {
     // Restore paused so Save is the first storage action on this page.
     await page.reload();
     await ready();
+    // Let the restore confirmation expire before checking for a duplicate save toast.
+    await page.waitForFunction(() => !document.querySelector("#state-status").textContent, null, { timeout: 4000 });
     await click("states");
     assert.equal(await requests(), 0);
     await click("state-save");
