@@ -1863,7 +1863,11 @@ impl CdBlock {
         } else if field2 == 0 {
             m.leadout
         } else {
-            let Some(end) = self.position(field2, m.leadout) else {
+            // A track/index end plays through that index. Games end a track
+            // with index 99, which names its last index (reference CD
+            // blocks: Mednafen/Beetle Saturn ends once the position passes
+            // the end pair; Ymir clamps the index and takes its last frame).
+            let Some(end) = m.index_end((field2 >> 8) as u8, field2 as u8) else {
                 return false;
             };
             end

@@ -42,7 +42,7 @@ use bincode::Options;
 use sha2::{Digest, Sha256};
 
 const LIMIT: usize = 16 * 1024 * 1024;
-const MACHINE_TAG: &[u8; 8] = b"SRMACH05";
+const MACHINE_TAG: &[u8; 8] = b"SRMACH06";
 const CRC: crc::Crc<u32> = crc::Crc::<u32>::new(&crc::CRC_32_ISO_HDLC);
 const INVALID: &str = "Invalid or incompatible Saturn state";
 
@@ -211,10 +211,10 @@ impl Machine {
 #[cfg(any(test, feature = "video-worker"))]
 impl crate::bus::video_queue::Renderer {
     pub fn save_state(&self) -> Result<Vec<u8>, &'static str> {
-        encode(b"SRVIDE01", &[0; 32], self)
+        encode(b"SRVIDE02", &[0; 32], self)
     }
     pub fn prepare_state(bytes: &[u8]) -> Result<Self, &'static str> {
-        let next: Self = decode(b"SRVIDE01", &[0; 32], bytes)?;
+        let next: Self = decode(b"SRVIDE02", &[0; 32], bytes)?;
         if !next.state_valid() {
             return Err(INVALID);
         }

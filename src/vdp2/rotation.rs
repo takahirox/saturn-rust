@@ -18,14 +18,10 @@ pub(super) struct RotationSample {
 #[derive(Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct RotationRead {
     pub line: Option<usize>,
-    pub(super) transforms: RefCell<[[Option<Transform>; 2]; 2]>,
+    pub(super) transforms: RefCell<[Option<Transform>; 2]>,
     previous: Option<usize>,
     starts: [[i64; 3]; 2],
     coefficients: [Option<Coefficient>; 2],
-    // The sprite/unaltered picture and mosaic picture can share parameter A.
-    // Retain both progressions from the same line-start table transaction.
-    single_starts: [[i64; 3]; 2],
-    single_coefficients: [Option<Coefficient>; 2],
 }
 
 #[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
@@ -91,53 +87,34 @@ impl Vdp2 {
     /// value advances by the current delta; changing table RAM alone cannot
     /// reload it. Each of Xst, Yst and KAst has an independent one-shot request.
     pub(super) fn read_rotation_line(&mut self, y: usize, first: bool) {
-        self.rotation_read.transforms.get_mut().fill([None; 2]);
-        for single in [false, true] {
-            let row = |y| {
-                if single && self.word(0) & 0xC0 == 0xC0 {
-                    y / 2
+        self.rotation_read.transforms.get_mut().fill(None);
+        let image_y = self.rotation_row(y);
+        let distance = self.rotation_read.previous.map_or(image_y, |old| {
+            image_y.saturating_sub(self.rotation_row(old))
+        });
+        for parameter in 0..2 {
+            let control = self.word(RPRCTL) >> (parameter * 8);
+            for (i, offset) in [0, 4, 0x54].into_iter().enumerate() {
+                let raw = self.rotation_long(parameter, offset);
+                let start = if i == 2 {
+                    i64::from(raw & 0xFFFFFFC0)
                 } else {
-                    y
-                }
-            };
-            let image_y = row(y);
-            let distance = self
-                .rotation_read
-                .previous
-                .map_or(image_y, |old| image_y.saturating_sub(row(old)));
-            for parameter in 0..2 {
-                let control = self.word(RPRCTL) >> (parameter * 8);
-                for (i, offset) in [0, 4, 0x54].into_iter().enumerate() {
-                    let raw = self.rotation_long(parameter, offset);
-                    let start = if i == 2 {
-                        i64::from(raw & 0xFFFFFFC0)
-                    } else {
-                        signed(raw & 0x1FFFFFC0, 29)
-                    };
-                    let step = self.rotation_delta(parameter, i);
-                    let old = if single {
-                        self.rotation_read.single_starts[parameter][i]
-                    } else {
-                        self.rotation_read.starts[parameter][i]
-                    };
-                    let value = if first || self.rotation_read.previous.is_none() {
-                        start + step * image_y as i64
-                    } else if control & (1 << i) != 0 {
-                        start
-                    } else {
-                        old + step * distance as i64
-                    };
-                    let value = if i == 2 {
-                        i64::from(value as u32)
-                    } else {
-                        signed(value as u32, 29)
-                    };
-                    if single {
-                        self.rotation_read.single_starts[parameter][i] = value;
-                    } else {
-                        self.rotation_read.starts[parameter][i] = value;
-                    }
-                }
+                    signed(raw & 0x1FFFFFC0, 29)
+                };
+                let step = self.rotation_delta(parameter, i);
+                let old = self.rotation_read.starts[parameter][i];
+                let value = if first || self.rotation_read.previous.is_none() {
+                    start + step * image_y as i64
+                } else if control & (1 << i) != 0 {
+                    start
+                } else {
+                    old + step * distance as i64
+                };
+                self.rotation_read.starts[parameter][i] = if i == 2 {
+                    i64::from(value as u32)
+                } else {
+                    signed(value as u32, 29)
+                };
             }
         }
         // ST-058-R2 §6.3 pp.157–158: each request clears simultaneously
@@ -150,9 +127,7 @@ impl Vdp2 {
         // serves the whole line unless per-dot reads are possible.
         for parameter in 0..2 {
             self.rotation_read.coefficients[parameter] =
-                self.read_coefficient(parameter, 0, y, false, false);
-            self.rotation_read.single_coefficients[parameter] =
-                self.read_coefficient(parameter, 0, y, true, false);
+                self.read_coefficient(parameter, 0, y, false);
         }
     }
     fn rotation_delta(&self, parameter: usize, index: usize) -> i64 {
@@ -163,22 +138,23 @@ impl Vdp2 {
             bits,
         )
     }
-    fn rotation_start(&self, parameter: usize, index: usize, y: usize) -> i64 {
-        self.rotation_image_start(parameter, index, y, false)
-    }
-    fn rotation_image_start(&self, parameter: usize, index: usize, y: usize, single: bool) -> i64 {
-        if self.rotation_read.line == Some(y) {
-            return if single {
-                self.rotation_read.single_starts[parameter][index]
-            } else {
-                self.rotation_read.starts[parameter][index]
-            };
-        }
-        let y = if single && self.word(0) & 0xC0 == 0xC0 {
+    /// The line whose start values serve frame line `y`. The parameters
+    /// advance once per raster line: both fields of a double-density
+    /// interlaced frame show the same rotation picture rows, as on the
+    /// reference VDP2s (Mednafen/Beetle Saturn leaves `XstAccum += DXst`
+    /// unscaled by the interlace mode; Ymir computes the tables per line).
+    fn rotation_row(&self, y: usize) -> usize {
+        if self.word(0) & 0xC0 == 0xC0 {
             y / 2
         } else {
             y
-        };
+        }
+    }
+    fn rotation_start(&self, parameter: usize, index: usize, y: usize) -> i64 {
+        if self.rotation_read.line == Some(y) {
+            return self.rotation_read.starts[parameter][index];
+        }
+        let y = self.rotation_row(y);
         // Debugger renders preview static table operands. A pending request
         // previews the table start; otherwise use the nominal row delta.
         // Neither path participates in the raster latch or consumes requests.
@@ -290,25 +266,15 @@ impl Vdp2 {
         // RPTA bit 6 is fixed to 0/1 for A/B, not part of the base.
         (self.table_address(0xBC) & !0x80) | (parameter * 0x80)
     }
-    fn coefficient(
-        &self,
-        parameter: usize,
-        x: usize,
-        y: usize,
-        single: bool,
-    ) -> Option<Coefficient> {
-        let line = if single {
-            self.rotation_read.single_coefficients[parameter]
-        } else {
-            self.rotation_read.coefficients[parameter]
-        };
+    fn coefficient(&self, parameter: usize, x: usize, y: usize) -> Option<Coefficient> {
+        let line = self.rotation_read.coefficients[parameter];
         if self.beam_rendering
             && (self.rotation_long(parameter, 0x5C) & 0x03FFFFC0 == 0
                 || !self.per_dot_coefficients())
         {
             return line;
         }
-        self.read_coefficient(parameter, x, y, single, true)
+        self.read_coefficient(parameter, x, y, true)
     }
     /// Per-dot coefficient reads need CRKTE or a VRAM bank assigned to the
     /// coefficient table. Without either, ST-058 §6.4 leaves the table
@@ -326,14 +292,13 @@ impl Vdp2 {
         parameter: usize,
         x: usize,
         y: usize,
-        single: bool,
         per_dot: bool,
     ) -> Option<Coefficient> {
         let control = self.word(0xB4) >> (parameter * 8);
         if control & 1 == 0 {
             return None;
         }
-        let index = (self.rotation_image_start(parameter, 2, y, single)
+        let index = (self.rotation_start(parameter, 2, y)
             + signed(self.rotation_long(parameter, 0x5C) & 0x03FFFFC0, 26) * x as i64)
             >> 16;
         let mode = control >> 2 & 3;
@@ -392,7 +357,7 @@ impl Vdp2 {
             line_color,
         })
     }
-    fn decode_transform(&self, parameter: usize, y: usize, single: bool) -> Transform {
+    fn decode_transform(&self, parameter: usize, y: usize) -> Transform {
         let start = |offset| signed(self.rotation_long(parameter, offset) & 0x1FFFFFC0, 29);
         let delta = |offset| signed(self.rotation_long(parameter, offset) & 0x7FFC0, 19);
         let matrix = |offset| signed(self.rotation_long(parameter, offset) & 0xFFFC0, 20);
@@ -411,8 +376,8 @@ impl Vdp2 {
         let sz = start(8) - p[2];
         Transform {
             origin: [
-                self.rotation_image_start(parameter, 0, y, single) - p[0],
-                self.rotation_image_start(parameter, 1, y, single) - p[1],
+                self.rotation_start(parameter, 0, y) - p[0],
+                self.rotation_start(parameter, 1, y) - p[1],
             ],
             delta: [delta(0x14), delta(0x18)],
             matrix: [m[0], m[1], m[3], m[4]],
@@ -444,15 +409,14 @@ impl Vdp2 {
         x: usize,
         y: usize,
         coefficient: Option<Coefficient>,
-        single: bool,
     ) -> (i64, i64) {
         if self.beam_rendering && self.rotation_read.line == Some(y) {
             let mut transforms = self.rotation_read.transforms.borrow_mut();
-            return transforms[parameter][usize::from(single)]
-                .get_or_insert_with(|| self.decode_transform(parameter, y, single))
+            return transforms[parameter]
+                .get_or_insert_with(|| self.decode_transform(parameter, y))
                 .coordinates(x, coefficient);
         }
-        self.decode_transform(parameter, y, single)
+        self.decode_transform(parameter, y)
             .coordinates(x, coefficient)
     }
     #[cfg(test)]
@@ -464,7 +428,6 @@ impl Vdp2 {
         x: usize,
         y: usize,
         coefficient: Option<Coefficient>,
-        single: bool,
     ) -> (i64, i64) {
         let start = |offset| signed(self.rotation_long(parameter, offset) & 0x1FFFFFC0, 29);
         let delta = |offset| signed(self.rotation_long(parameter, offset) & 0x7FFC0, 19);
@@ -483,8 +446,8 @@ impl Vdp2 {
         let cx = point(0x3C);
         let cy = point(0x3E);
         let cz = point(0x40);
-        let sx = self.rotation_image_start(parameter, 0, y, single) + delta(0x14) * x as i64 - px;
-        let sy = self.rotation_image_start(parameter, 1, y, single) + delta(0x18) * x as i64 - py;
+        let sx = self.rotation_start(parameter, 0, y) + delta(0x14) * x as i64 - px;
+        let sy = self.rotation_start(parameter, 1, y) + delta(0x18) * x as i64 - py;
         let sz = start(8) - pz;
         let mut xp =
             multiply(a, px - cx) + multiply(b, py - cy) + multiply(c, pz - cz) + cx + shift(0x44);
@@ -576,7 +539,7 @@ impl Vdp2 {
         // (§8.1 table8.1), composition and acquisition retain output-dot X.
         let image_x = if self.word(0) & 6 == 2 { x / 2 } else { x };
         let mode = self.word(0xB0) & 3;
-        let ca = self.coefficient(0, image_x, y, mosaic);
+        let ca = self.coefficient(0, image_x, y);
         let parameter = if rbg1 {
             1
         } else {
@@ -590,13 +553,13 @@ impl Vdp2 {
         let coefficient = if parameter == 0 {
             ca
         } else {
-            self.coefficient(1, image_x, y, mosaic)
+            self.coefficient(1, image_x, y)
         };
         // ST-058 §6.4 p.166: the coefficient MSB is ignored for RBG1.
         if !rbg1 && coefficient.is_some_and(|c| c.transparent) && !(mode == 2 && parameter == 0) {
             return None;
         }
-        let (sx, sy) = self.rotation_coordinates(parameter, image_x, y, coefficient, mosaic);
+        let (sx, sy) = self.rotation_coordinates(parameter, image_x, y, coefficient);
         let ctl = if rbg1 {
             self.word(0x28)
         } else {
@@ -688,45 +651,34 @@ mod tests {
             v.beam_rendering = true;
             v.read_rotation_line(y, y == 0);
             for parameter in 0..2 {
-                for single in [false, true] {
-                    for x in [0, 1, 7, 8, 319, 703] {
-                        let compare = |coefficient| {
-                            assert_eq!(
-                                v.rotation_coordinates(parameter, x, y, coefficient, single),
-                                v.literal_rotation_coordinates(
-                                    parameter,
-                                    x,
-                                    y,
-                                    coefficient,
-                                    single
-                                )
-                            );
-                        };
-                        compare(None);
-                        for mode in 0..4 {
-                            for value in [-0x800000, -1, 0, 1, 0x7FFFFF] {
-                                compare(Some(Coefficient {
-                                    transparent: false,
-                                    value,
-                                    mode,
-                                    line_color: None,
-                                }));
-                            }
+                for x in [0, 1, 7, 8, 319, 703] {
+                    let compare = |coefficient| {
+                        assert_eq!(
+                            v.rotation_coordinates(parameter, x, y, coefficient),
+                            v.literal_rotation_coordinates(parameter, x, y, coefficient)
+                        );
+                    };
+                    compare(None);
+                    for mode in 0..4 {
+                        for value in [-0x800000, -1, 0, 1, 0x7FFFFF] {
+                            compare(Some(Coefficient {
+                                transparent: false,
+                                value,
+                                mode,
+                                line_color: None,
+                            }));
                         }
                     }
-                    assert!(
-                        v.rotation_read.transforms.borrow()[parameter][usize::from(single)]
-                            .is_some()
-                    );
                 }
+                assert!(v.rotation_read.transforms.borrow()[parameter].is_some());
             }
             // A debugger preview must use live table operands, independently
             // of the previously populated clocked transform cache.
             v.beam_rendering = false;
             put(&mut v, 0x1C, 0x70000);
             assert_eq!(
-                v.rotation_coordinates(0, 23, y, None, false),
-                v.literal_rotation_coordinates(0, 23, y, None, false)
+                v.rotation_coordinates(0, 23, y, None),
+                v.literal_rotation_coordinates(0, 23, y, None)
             );
         }
     }
@@ -957,11 +909,8 @@ mod tests {
             }
             v.write16(VDP2 + 0xB2, 0x707).unwrap();
             v.begin_scanline(0);
-            let first = if odd {
-                [0x0FFFFFC0, -0x10000000, 0xFFFFFFC0]
-            } else {
-                [-0x10000000, 0x0FFFFFC0, 0]
-            };
+            // Either field's first line reads the table starts themselves.
+            let first = [0x0FFFFFC0, -0x10000000, 0xFFFFFFC0];
             assert_eq!(v.rotation_read.starts, [first; 2]);
             // Mutate every table start. A first-line request was consumed too.
             for base in [0, 0x80] {
@@ -970,18 +919,11 @@ mod tests {
                 }
             }
             v.begin_scanline(1);
-            let next = if odd {
-                [-0x0FFFFFC0, 0x0FFFFF80, 64]
-            } else {
-                [-0x0FFFFF80, 0x0FFFFF40, 128]
-            };
+            let next = [-0x10000000, 0x0FFFFFC0, 0];
             assert_eq!(v.rotation_read.starts, [next; 2]);
-            // The next field unconditionally initializes, including even y=1.
+            // The next field unconditionally initializes from the table.
             v.begin_scanline(0);
-            assert_eq!(
-                v.rotation_read.starts,
-                [if odd { [0; 3] } else { [64, -64, 64] }; 2]
-            );
+            assert_eq!(v.rotation_read.starts, [[0; 3]; 2]);
             v.write16(VDP2 + 0xB2, 0x707).unwrap();
             v = Vdp2::default();
             assert_eq!(v.word(0xB2), 0);
@@ -1159,13 +1101,13 @@ mod tests {
         put(&mut v, 0x58, 0x10000);
         v.vram[4..12].copy_from_slice(&[0x04, 0, 0x08, 0, 0x0C, 0, 0x10, 0]);
         v.read_rotation_line(0, true);
-        assert_eq!(v.coefficient(0, 0, 0, false).unwrap().value, 1 << 16);
+        assert_eq!(v.coefficient(0, 0, 0).unwrap().value, 1 << 16);
         put(&mut v, 0x54, 0x50000);
         v.read_rotation_line(1, false);
-        assert_eq!(v.coefficient(0, 0, 1, false).unwrap().value, 2 << 16);
+        assert_eq!(v.coefficient(0, 0, 1).unwrap().value, 2 << 16);
         v.write16(VDP2 + 0xB2, 4).unwrap();
         v.read_rotation_line(2, false);
-        assert_eq!(v.coefficient(0, 0, 2, false).unwrap().value, 4 << 16);
+        assert_eq!(v.coefficient(0, 0, 2).unwrap().value, 4 << 16);
         v = Vdp2::default();
         assert_eq!(v.rotation_read.previous, None);
         assert_eq!(v.rotation_read.line, None);
@@ -1188,11 +1130,11 @@ mod tests {
         v.begin_scanline(0);
         v.beam_rendering = true;
         v.vram[0x40000..0x40002].copy_from_slice(&0x0800u16.to_be_bytes());
-        assert_eq!(v.coefficient(0, 5, 0, false).unwrap().value, 1 << 16);
+        assert_eq!(v.coefficient(0, 5, 0).unwrap().value, 1 << 16);
         v.beam_rendering = false;
         v.begin_scanline(1);
         v.beam_rendering = true;
-        assert_eq!(v.coefficient(0, 5, 1, false).unwrap().value, 2 << 16);
+        assert_eq!(v.coefficient(0, 5, 1).unwrap().value, 2 << 16);
         // Change the guest rotation table to select per-dot coefficients.
         v.vram[0x2005C..0x20060].copy_from_slice(&0x10000u32.to_be_bytes());
         v.vram[0x40004..0x40006].copy_from_slice(&0x0C00u16.to_be_bytes());
@@ -1201,22 +1143,22 @@ mod tests {
         v.beam_rendering = true;
         // No coefficient bank or CRKTE: per-dot reads are impossible and the
         // line-start coefficient holds across the line.
-        let held = v.coefficient(0, 2, 2, false).unwrap();
+        let held = v.coefficient(0, 2, 2).unwrap();
         assert!(!held.transparent);
         assert_eq!(held.value, v.rotation_read.coefficients[0].unwrap().value);
-        assert_eq!(v.coefficient(0, 7, 2, false).unwrap().value, held.value);
+        assert_eq!(v.coefficient(0, 7, 2).unwrap().value, held.value);
         // A coefficient bank elsewhere (A0) enables per-dot reads; B0 then
         // supplies zero data rather than a transparent dot.
         v.write16(VDP2 + 0xE, 0x301).unwrap();
-        let zero = v.coefficient(0, 2, 2, false).unwrap();
+        let zero = v.coefficient(0, 2, 2).unwrap();
         assert!(!zero.transparent);
         assert_eq!(zero.value, 0);
         v.write16(VDP2 + 0xE, 0x310).unwrap();
-        let coefficient = v.coefficient(0, 2, 2, false).unwrap();
+        let coefficient = v.coefficient(0, 2, 2).unwrap();
         assert!(!coefficient.transparent);
         assert_eq!(coefficient.value, 3 << 16);
         v.vram[0x40004..0x40006].copy_from_slice(&0x1000u16.to_be_bytes());
-        assert_eq!(v.coefficient(0, 2, 2, false).unwrap().value, 4 << 16); // actual per-dot read
+        assert_eq!(v.coefficient(0, 2, 2).unwrap().value, 4 << 16); // actual per-dot read
     }
 }
 
@@ -1232,7 +1174,7 @@ mod mosaic_retention_tests {
         v.vram[at..at + 4].copy_from_slice(&value.to_be_bytes());
     }
     #[test]
-    fn mosaic_density_retains_starts_and_line_dot_coefficients_without_rearming_requests() {
+    fn both_fields_retain_raster_line_starts_and_coefficients_without_rearming_requests() {
         for parity in 0..2 {
             let mut v = Vdp2::default();
             for (at, value) in [
@@ -1264,27 +1206,19 @@ mod mosaic_retention_tests {
                 v.read_line_tables(y);
                 v.beam_rendering = true;
                 v.read_rotation_line(y, l == 0);
+                // Frame lines 2l and 2l+1 are raster line l of their fields:
+                // each field steps the starts once per line from the same
+                // table values, whatever the mosaic selection.
                 for parameter in 0..2 {
-                    assert_eq!(v.rotation_start(parameter, 0, y), (10 + y as i64) << 16);
+                    assert_eq!(v.rotation_start(parameter, 0, y), (10 + l as i64) << 16);
+                    assert_eq!(v.rotation_start(parameter, 1, y), (20 + 2 * l as i64) << 16);
                     assert_eq!(
-                        v.rotation_image_start(parameter, 0, y, true),
-                        (10 + l as i64) << 16
-                    );
-                    assert_eq!(
-                        v.rotation_image_start(parameter, 1, y, true),
-                        (20 + 2 * l as i64) << 16
-                    );
-                    assert_eq!(
-                        v.coefficient(parameter, 0, y, false).unwrap().value,
-                        (y as i64 + 1) << 16
-                    );
-                    assert_eq!(
-                        v.coefficient(parameter, 0, y, true).unwrap().value,
+                        v.coefficient(parameter, 0, y).unwrap().value,
                         (l as i64 + 1) << 16
                     );
                 }
-                // Modify all table starts without a reload. Both retained
-                // progressions must keep accumulating their original values.
+                // Modify all table starts without a reload. The retained
+                // progression must keep accumulating its original values.
                 v.beam_rendering = false;
                 for parameter in 0..2 {
                     for off in [0, 4, 0x54] {
@@ -1293,8 +1227,7 @@ mod mosaic_retention_tests {
                 }
                 v.rotation_read.line = None;
             }
-            // Horizontal coefficients use the same retained, density-selected
-            // KAst. Unselected X and source-row progression remain independent.
+            // Horizontal coefficients use the same retained KAst.
             for parameter in 0..2 {
                 long(&mut v, 0x70000 + parameter * 0x80 + 0x5C, 1 << 16);
             }
@@ -1303,43 +1236,32 @@ mod mosaic_retention_tests {
             v.beam_rendering = true;
             v.read_rotation_line(y, false);
             for parameter in 0..2 {
-                assert_eq!(v.coefficient(parameter, 2, y, true).unwrap().value, 7 << 16);
-                assert_eq!(
-                    v.coefficient(parameter, 2, y, false).unwrap().value,
-                    (y as i64 + 3) << 16
-                );
+                assert_eq!(v.coefficient(parameter, 2, y).unwrap().value, 7 << 16);
             }
             v.beam_rendering = false;
-            // Each request is consumed once by a raster read for both lanes.
+            // Each request is consumed once by a raster read.
             reg(&mut v, 0xB2, 0x707);
-            let before = v.rotation_read.single_starts;
+            let before = v.rotation_read.starts;
             let _ = v.framebuffer();
-            assert_eq!(v.rotation_read.single_starts, before);
+            assert_eq!(v.rotation_read.starts, before);
             assert_eq!(v.word(0xB2), 0x707);
             v.read_line_tables(10 + parity);
             v.beam_rendering = true;
             v.read_rotation_line(10 + parity, false);
             assert_eq!(v.word(0xB2), 0);
-            assert_eq!(v.rotation_read.single_starts, [[40 << 16; 3]; 2]);
             assert_eq!(v.rotation_read.starts, [[40 << 16; 3]; 2]);
             v.beam_rendering = false;
-            // Legal field-boundary updates start from the new table, with
-            // parity applied only to the original output-density progression.
+            // Legal field-boundary updates start from the new table in
+            // either field, with or without mosaic.
             reg(&mut v, 0x22, 0xF010);
             v.read_line_tables(parity);
             v.beam_rendering = true;
             v.read_rotation_line(parity, true);
-            assert_eq!(v.rotation_read.single_starts[0][0], 40 << 16);
-            assert_eq!(v.rotation_read.starts[0][0], (40 + parity as i64) << 16);
+            assert_eq!(v.rotation_read.starts[0][0], 40 << 16);
             v = Vdp2::default();
             assert_eq!(v.rotation_read.previous, None);
-            assert_eq!(v.rotation_read.single_starts, [[0; 3]; 2]);
-            assert!(
-                v.rotation_read
-                    .single_coefficients
-                    .iter()
-                    .all(Option::is_none)
-            );
+            assert_eq!(v.rotation_read.starts, [[0; 3]; 2]);
+            assert!(v.rotation_read.coefficients.iter().all(Option::is_none));
             assert_eq!(v.word(0x22), 0);
         }
     }

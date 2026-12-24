@@ -27,6 +27,10 @@ push, merge, personal firmware, human confirmation or live Pages check occurred.
   acquired words, legal grants, line-scroll indexing and field-boundary changes.
   The separate `mosaic_retention_tests` in rotation.rs cover start/KAst/line/dot
   coefficients, ignored vertical sizes, requests, field starts and reset.
+  Later correction: rotation pictures step their starts once per raster line in
+  either field whether or not mosaic selects them, so the two progressions
+  described here are one. See the
+  [retail playback record](hardware-conformance.md#retail-playback-rotation-rows-in-interlace-play-end-index-and-18-bit-output-2026-12-24).
 
 The original MIT [reproducible builder](../tests/fixtures/build_mosaic.py) produces
 three guests with adjacent `.s`, `.hex` and `.sha256` files under the existing

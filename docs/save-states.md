@@ -58,7 +58,7 @@ Mute and zero volume remain in effect.
 The portable browser envelope is at most 32 MiB plus 44 bytes. It contains
 eight ASCII bytes `SRPLAY01`, a big-endian u32 board length, the board,
 the renderer, then a SHA-256 digest of all preceding bytes. Each inner
-record has a 16 MiB limit, an eight-byte tag (`SRMACH05` or `SRVIDE01`),
+record has a 16 MiB limit, an eight-byte tag (`SRMACH06` or `SRVIDE02`),
 32 identity bytes (zero for the renderer), fixed-width little-endian
 bincode 1 data and a little-endian CRC-32/ISO-HDLC of the preceding record
 bytes. Reject trailing bytes, incompatible tags and failed integrity or
@@ -85,6 +85,14 @@ the board's main clock, ends more than 1,024 clocks after it or belongs
 to the DMAC of a disabled slave is rejected. The board also records when
 Sound last restarted so its local time can be checked against the board
 clock even after SYSRES or a PLL change.
+Board revision 06 and renderer revision 02 (#393) drop the second set of
+rotation line starts and coefficients that VDP2 kept for mosaic pictures:
+rotation pictures step once per raster line in either field. The same
+change plays through a track/index play end and shifts DAC18B output, so a
+restored title would continue differently. Earlier revisions are rejected.
+Within revision 06, the main CPU's wait for the SCSP on a sound-area read
+(#395) changes only the clocks charged to reads issued after a restore:
+boards written before it load unchanged.
 The board retains each controller protocol and any sampled handshake
 packet. Live buttons, axes and triggers return to neutral.
 

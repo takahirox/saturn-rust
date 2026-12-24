@@ -417,9 +417,10 @@ quantize only X. Double-density mosaic selects a single-density image row for
 that screen, preserving TVMD, output rows, windows, sprites and unselected
 screens. Both snapshot decoding and scheduled address generation use this rule.
 Line-scroll operands follow the selected normal image row; cell-scroll exclusion
-remains per selected NBG0/NBG1. Rotation retains separate single-density and
-output-density Xst/Yst/KAst progressions from the same captured table operands
-and one-shot requests, so a mosaic picture cannot change shared sprite starts.
+remains per selected NBG0/NBG1. Rotation keeps one Xst/Yst/KAst progression,
+advanced once per raster line in either field, from the captured table operands
+and one-shot requests; mosaic pictures, unselected pictures and rotated sprite
+readout share it.
 See [native/guest/browser evidence](validation-issue-79.md).
 The PLL uses ST-169 table1.1's PAL 26.6875/28.4375 MHz frequencies; sound/CD/RTC
 keep their fixed clocks, including reference ticks without a main-clock edge.
