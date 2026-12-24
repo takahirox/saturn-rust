@@ -19,16 +19,17 @@ effect after you close all player tabs and windows and reopen it.
 The app shares libraries and saves when it uses the same site storage as the
 browser. Some platforms, including iOS and iPadOS, can give a Home Screen app
 separate storage. You may need to reopen your files and import exported saves.
-Clearing site data or storage eviction can remove offline files and saves.
-Keep your originals and export backups under **Advanced → Save management**.
 
-**Advanced → Request persistent storage** shows the current status and lets
-you ask the browser to reduce automatic eviction. The player also asks on a
-local media import, save import or storage retry, at most once per page load
-and only if permission is still needed. Permission applies to the entire
-origin, including sibling projects hosted there. You can play if the browser
-declines or lacks this feature. Keep original media and exported backups
-even when permission is granted.
+Where supported, the player automatically requests persistent storage when
+you play or reset, import media or saves, save a state, or retry local storage.
+It checks for permission first and asks at most once per page load. The browser
+decides for the entire origin, including other projects hosted there. Play and
+local saving still work on a best-effort basis without permission.
+
+Persistence reduces the risk of automatic eviction but cannot guarantee
+retention. Clearing site data can erase offline files and saves. Keep your
+original media, export save states, and back up console data under
+**Advanced → Save management**.
 
 ## Playing
 
