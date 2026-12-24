@@ -16,6 +16,7 @@ automated local/CI checks; live Pages inspection is not a completion gate.
 | src/backup.rs, src/cartridge.rs | Packed backup images, dirty revisions, and exclusive decoding for Power Memory and the two expansion RAM cartridges |
 | src/state.rs | [Versioned machine and renderer snapshots](save-states.md), configuration checks and detached restore |
 | web/console-saves.js | Worker-owned, origin-scoped battery, manual state and automatic checkpoint transactions |
+| src/deinterlace.rs | Presentation of double-density interlace on a progressive display |
 | src/disc.rs | Bounded ISO9660 and Saturn IP validation, first-read executable selection |
 | src/hle.rs, src/hle/ | HLE boot tables and original guest-executed vector, callback, mask, semaphore, priority, clock and backup-library services |
 | src/media.rs | Retained CHD/cooked/raw/BIN/CUE data/audio media, track indices/gaps and bounded caller-supplied SRW1 companions |
@@ -408,7 +409,14 @@ priorities, weighted/additive color calculation, gradation, shadows and color
 offsets. All sixteen sprite selector layouts are decoded. Standard TV graphics
 select 320/352/640/704 dots, 224/240 lines (256 on PAL), and noninterlaced,
 single-density or double-density images. Double density exposes both image
-fields in a full-height framebuffer. TVSTAT reports the separate physical PAL
+fields in a full-height framebuffer. The framebuffer keeps the rows of the
+field before between the rows the last field wrote. For the screen, playback in
+the browser passes it through [`Deinterlacer`](../src/deinterlace.rs): where
+the fresh rows changed since the frame before, the older rows between them
+become the mean of their fresh neighbors, and elsewhere both fields stay. A
+television never shows two fields of a moving picture at once; a still picture
+keeps every line. `framebuffer` itself, the debugger, saved-state previews and
+tests read the renderer's own pixels. TVSTAT reports the separate physical PAL
 strap and current odd/even field; EXLTFG still clears on read. `set_pal` configures
 the physical standard independently of SMPC area codes and survives resets.
 [Mosaic coordinates](vdp2-mosaic.md) follow VDP2 §4.11: selected NBG0–3

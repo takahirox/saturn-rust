@@ -106,6 +106,10 @@ impl Renderer {
     pub fn framebuffer(&self) -> Result<Vec<u8>, String> {
         self.video.scanout(&self.sprites)
     }
+    /// See [`Vdp2::completed_field_rows`].
+    pub fn field_rows(&self) -> Option<usize> {
+        self.video.completed_field_rows()
+    }
 
     fn acquire(&mut self) {
         if !self.video.display_active() {

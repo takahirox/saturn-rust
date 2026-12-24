@@ -507,6 +507,7 @@ impl Emulator {
 #[wasm_bindgen]
 pub struct VideoRenderer {
     inner: crate::bus::video_queue::Renderer,
+    deinterlacer: crate::deinterlace::Deinterlacer,
 }
 #[cfg(feature = "video-worker")]
 #[wasm_bindgen]
@@ -515,6 +516,7 @@ impl VideoRenderer {
     pub fn new() -> Self {
         Self {
             inner: crate::bus::video_queue::Renderer::default(),
+            deinterlacer: Default::default(),
         }
     }
     pub fn save_state(&self) -> Result<Vec<u8>, JsValue> {
@@ -524,6 +526,7 @@ impl VideoRenderer {
         Ok(Self {
             inner: crate::bus::video_queue::Renderer::prepare_state(bytes)
                 .map_err(JsValue::from_str)?,
+            deinterlacer: Default::default(),
         })
     }
     pub fn video_boundary(&self) -> Vec<u8> {
@@ -545,6 +548,16 @@ impl VideoRenderer {
     }
     pub fn framebuffer(&self) -> Result<Vec<u8>, JsValue> {
         self.inner.framebuffer().map_err(|e| JsValue::from_str(&e))
+    }
+    /// The frame for the screen in playback: `framebuffer`, with the rows
+    /// of the earlier field of a double-density interlaced picture replaced
+    /// where the picture moved (see `deinterlace`). Call it once for each
+    /// field shown; `framebuffer` stays the renderer's own pixels.
+    pub fn presentation(&mut self) -> Result<Vec<u8>, JsValue> {
+        let mut frame = self.framebuffer()?;
+        self.deinterlacer
+            .present(&mut frame, self.inner.dimensions(), self.inner.field_rows());
+        Ok(frame)
     }
 }
 #[cfg(feature = "video-worker")]

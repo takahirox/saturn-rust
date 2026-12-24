@@ -96,7 +96,9 @@ self.onmessage = ({ data }) => {
     const frames = Number(renderer.frames());
     if (frames !== data.fields) throw new Error("Video field boundary changed");
     const width = renderer.width(), height = renderer.height();
-    const pixels = data.capture ? renderer.framebuffer() : undefined;
+    // A playback field goes to the screen; an explicit capture reads the
+    // renderer's own pixels.
+    const pixels = !data.capture ? undefined : data.presentation ? renderer.presentation() : renderer.framebuffer();
     const direct = Boolean(presentationPort && data.presentation);
     if (direct && data.capture) {
       if (!data.presentation || data.presentation.fields !== frames) throw new Error("Missing presentation identity");

@@ -8,6 +8,8 @@ mod access;
 mod composition_tests;
 mod fetch;
 #[cfg(test)]
+mod field_rows_tests;
+#[cfg(test)]
 mod line_memo_tests;
 #[cfg(test)]
 mod mosaic_tests;
@@ -52,6 +54,11 @@ pub struct Vdp2 {
     #[serde(with = "serde_bytes")]
     pub(crate) scanning: Vec<u8>,
     completed: Option<Result<Vec<u8>, String>>,
+    /// Parity of the rows the completed field wrote into a double-density
+    /// frame. Presentation only; a restored renderer learns it from its next
+    /// field.
+    #[serde(skip)]
+    completed_rows: Option<usize>,
     scan_error: Option<String>,
     scan_size: (usize, usize),
     completed_size: (usize, usize),
@@ -97,6 +104,7 @@ impl Default for Vdp2 {
             external_latched: Cell::new(false),
             scanning: Vec::new(),
             completed: None,
+            completed_rows: None,
             scan_error: None,
             scan_size: (0, 0),
             completed_size: (0, 0),
@@ -488,10 +496,17 @@ impl Vdp2 {
     }
     pub(crate) fn finish_field(&mut self) {
         self.completed_size = self.scan_size;
+        self.completed_rows = (self.word(0) & 0xC0 == 0xC0).then_some(usize::from(!self.odd));
         self.completed = Some(match self.scan_error.take() {
             Some(error) => Err(error),
             None => Ok(self.scanning.clone()),
         });
+    }
+    /// The rows of the completed frame its last field wrote: even (0) or
+    /// odd (1) in double-density interlace, where the other rows are the
+    /// field before; `None` in every other mode.
+    pub fn completed_field_rows(&self) -> Option<usize> {
+        self.completed_rows.filter(|_| self.completed.is_some())
     }
     pub fn output_dimensions(&self) -> (usize, usize) {
         if self.completed.is_some() {
