@@ -68,7 +68,7 @@ button.primary:hover:not(:disabled) { background: #24407d; }
 }
 .player-stage {
   display: grid;
-  grid-template-areas: "picture picture" "toolbar toolbar" "messages messages";
+  grid-template-areas: "picture picture" "toolbar toolbar";
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
 .display-well {
@@ -110,8 +110,64 @@ button.primary:hover:not(:disabled) { background: #24407d; }
 #empty-actions button { min-width: 124px; }
 #insert-bios { color: #d6e1ff; background: #1c2639; border-color: #495772; }
 #insert-bios:hover { background: #2b3954; }
-.picture-stack { display: contents; }
-.messages { grid-area: messages; min-width: 0; }
+.picture-stack { grid-area: picture; position: relative; min-width: 0; }
+/* Stay inside the safe-area-adjusted picture, outside grid and flex sizing. */
+.messages {
+  position: absolute;
+  inset: 6px;
+  container-type: size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-content: start;
+  place-items: start end;
+  overflow: hidden;
+  pointer-events: none;
+}
+.messages > * { grid-column: 1 / -1; }
+.messages p {
+  margin: 0;
+  max-width: min(100%, 32em);
+  font-size: .86rem;
+  color: white;
+  background: #10141cee;
+  border-radius: 8px;
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 3;
+}
+.messages p:not(:empty) { padding: 6px 10px; margin-bottom: 4px; }
+#problem-toast { background: #50261bee; }
+#audio-prompt { display: flex; gap: 4px; max-width: 100%; }
+#audio-prompt button { pointer-events: auto; margin-bottom: 4px; }
+#hide-audio { min-width: 44px; font-size: 1.25rem; }
+/* Fit whole lines beside the 44px audio controls when only two rows fit. */
+@container (height < 194px) {
+  .messages p:not(:empty) {
+    padding: 4px 6px;
+    line-height: 1.3;
+    -webkit-line-clamp: 2;
+  }
+}
+@container (height < 144px) and (width >= 340px) {
+  #audio-prompt { grid-area: 1 / 2; }
+  #state-status { grid-area: 1 / 1; margin-right: 4px; }
+}
+@container (height < 144px) and (width < 340px) {
+  .messages:has(#audio-enable:not([hidden])) p:not(:empty) {
+    padding-block: 2px;
+    margin-bottom: 2px;
+    -webkit-line-clamp: 1;
+  }
+}
+#player-problems { display: grid; gap: 8px; min-width: 0; }
+#player-problems p { margin: 0; color: #98251d; }
+#player-problems p:empty,
+#player-problems:not(:has(p:not(:empty, [hidden]), button:not([hidden]))) { display: none; }
+#error-details { white-space: pre-wrap; }
+.player-shell:has(#player-problems :is(p:not(:empty, [hidden]), button:not([hidden]))) #more {
+  box-shadow: inset 0 -4px #bd5719;
+}
 .player-toolbar { grid-area: toolbar; margin-top: 8px; }
 .play-actions, .sound-actions { display: flex; align-items: center; gap: 6px; }
 .panel-links { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 106px), 1fr)); gap: 8px; }
@@ -142,12 +198,6 @@ button.primary:hover:not(:disabled) { background: #24407d; }
 .display-filter label { color: var(--muted); font-size: .85rem; }
 #volume { width: clamp(80px, 12vw, 116px); margin: 0; accent-color: var(--accent); }
 #volume-value { min-width: 3.1ch; text-align: end; font-size: .8rem; font-variant-numeric: tabular-nums; color: var(--muted); }
-.player-feedback, .display-status { color: var(--muted); font-size: .86rem; }
-.player-feedback p, .display-status { margin: 6px 0; }
-.player-feedback p:empty { margin: 0; }
-.display-status:empty { position: absolute; margin: 0; }
-#error, #save-warning { color: #98251d; overflow-wrap: anywhere; }
-#error { white-space: pre-wrap; }
 
 .media-panel, .tools, .panel { border: 1px solid var(--line); border-radius: 12px; background: #fff; }
 fieldset { border: 0; min-width: 0; padding: 0; margin: 0; }
@@ -213,7 +263,7 @@ dialog p { margin: 5px 0 14px; }
 .media-library-list li > :first-child { text-align: start; overflow-wrap: anywhere; }
 .media-library-list [aria-pressed="true"] { border-color: var(--accent); background: #e8edf8; }
 .media-library-note { color: var(--muted); font-size: .86rem; }
-:is(.visually-hidden, .player-shell:is(.compact, :fullscreen, .full-window) #player-status) { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 
 /* Leave the document scrollable and native controls, dialogs and feedback selectable. */
 .player-shell, .player-stage *, .player-toolbar button {
@@ -221,14 +271,14 @@ dialog p { margin: 5px 0 14px; }
   user-select: none;
   -webkit-touch-callout: none;
 }
-.player-shell :is(input, select, textarea, [contenteditable], dialog, .player-feedback, .player-feedback *, .display-status) {
+.player-shell :is(input, select, textarea, [contenteditable], dialog, dialog *) {
   -webkit-user-select: text;
   user-select: text;
   -webkit-touch-callout: default;
 }
 #touch-controls { display: contents; }
 .with-pads .player-stage {
-  grid-template-areas: "left picture right" "toolbar toolbar toolbar" "messages messages messages";
+  grid-template-areas: "left picture right" "toolbar toolbar toolbar";
   grid-template-columns: 148px minmax(0, 1fr) 148px;
   align-items: center;
 }
@@ -312,7 +362,7 @@ body:has(.full-window, dialog[open]) { overflow: hidden; }
 .player-shell.with-pads:is(.compact, :fullscreen, .full-window) .player-stage {
   grid-template-areas: "left picture right" "toolbar toolbar toolbar";
 }
-.player-shell.with-pads .picture-stack { align-self: stretch; }
+.player-shell.with-pads:is(.compact, :fullscreen, .full-window) .picture-stack { align-self: stretch; }
 .player-shell.compact.with-pads .player-stage {
   grid-template-areas: "picture picture" "left right" "toolbar toolbar";
   grid-template-columns: minmax(0, 1fr) max-content;
@@ -321,15 +371,13 @@ body:has(.full-window, dialog[open]) { overflow: hidden; }
   grid-template-rows: minmax(min-content, min(75cqw, var(--usable-height) - 264px)) auto auto;
 }
 .player-shell:is(.compact, :fullscreen, .full-window) .picture-stack {
-  grid-area: picture;
-  min-width: 0;
   min-height: 0;
   display: flex;
   flex-direction: column;
 }
 .player-shell:is(.compact, :fullscreen, .full-window) .display-well {
   flex: 1;
-  /* Keep both media buttons inside the picture. Feedback adds to the stacked row's minimum. */
+  /* Keep both media buttons inside the picture. */
   min-height: 108px;
   container-type: size;
   padding: 0;
@@ -337,12 +385,6 @@ body:has(.full-window, dialog[open]) { overflow: hidden; }
 }
 .player-shell:is(.compact, :fullscreen, .full-window) .display-surround {
   max-width: min(100cqw, calc(100cqh * (var(--display-ratio))));
-}
-.player-shell:is(.compact, :fullscreen, .full-window) .messages {
-  max-height: 32dvh;
-  overflow: auto;
-  overscroll-behavior: contain;
-  padding-inline: 6px;
 }
 .player-shell:is(.compact, :fullscreen, .full-window) .player-toolbar {
   justify-content: center;

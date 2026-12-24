@@ -136,8 +136,9 @@ async function syncClock(manual) {
   }
   checkpointGeneration = undefined;
   setText("clock-status", "Clock synced to device time.");
+  resumeWarning("");
   if (manual) {
-    stateStatus("Clock synced. Previous automatic resume point cleared.");
+    stateStatus("Clock synced. Previous automatic resume point cleared.", 2500);
     await checkpoint();
   }
 }
@@ -157,6 +158,42 @@ $("sync-now").addEventListener("click", () => void act(() => syncClock(true), { 
 for (const [selector, value] of [[direction, preferences.direction], [filter, preferences.filter]]) {
   if ([...selector.options].some(option => option.value === value)) selector.value = value;
 }
+
+// One timer per fixed message slot. Replacing feedback also cancels its expiry.
+function timedMessage(id) {
+  let timer;
+  return (message, duration) => {
+    clearTimeout(timer);
+    setText(id, message);
+    if (message && duration) timer = setTimeout(() => setText(id, ""), duration);
+  };
+}
+
+// Keep the existing live regions (including the CRT renderer's status) independent
+// of the brief visual summary. More always has the full, selectable current text.
+const problemToast = timedMessage("problem-toast");
+const saveRecovery = timedMessage("save-recovery");
+let latestProblem;
+for (const [source, details] of [
+  ["error", "error-details"], ["save-warning", "save-details"],
+  ["fullscreen-status", "fullscreen-details"], ["display-filter-status", "filter-details"],
+]) {
+  const region = $(source);
+  new MutationObserver(() => {
+    const message = region.textContent;
+    if (message === $(details).textContent) return;
+    setText(details, message);
+    if (message) {
+      latestProblem = source;
+      // Keep the recovery destination on the first line in narrow players.
+      const summary = source === "save-warning"
+        ? message.replace(/\. .*/, ".") + " More → Save management."
+        : message + " See More.";
+      problemToast(summary, 5000);
+    } else if (latestProblem === source) problemToast("");
+  }).observe(region, { childList: true });
+}
+
 const context = screen.getContext("2d");
 const crtDisplay = new CrtDisplay(screen, $("crt-screen"), $("display-filter"), $("display-filter-status"));
 let biosBytes = null;
@@ -210,7 +247,12 @@ export const audio = new AudioOutput((stats) => {
   if (enable.hidden === blocked) {
     const restoreFocus = !blocked && document.activeElement === enable;
     enable.hidden = !blocked;
-    if (restoreFocus) (playing ? screen : $("mute")).focus({ preventScroll: true });
+    $("hide-audio").hidden = !blocked;
+    if (!blocked) $("audio-prompt").prepend(enable);
+    if (restoreFocus) {
+      const target = options.open ? options.querySelector("button") : playing ? screen : $("mute");
+      target.focus({ preventScroll: true });
+    }
   }
   setText("audio-warning", blocked ? "Audio is blocked." : "");
   setText("audio-diagnostics", `${stats.rendered} audio frames · ${stats.underflow} underflow · ${stats.dropped} dropped`);
@@ -223,6 +265,11 @@ function enableAudio() {
   });
 }
 $("audio-enable").addEventListener("click", enableAudio);
+$("hide-audio").addEventListener("click", () => {
+  $("player-problems").prepend($("audio-enable"));
+  $("hide-audio").hidden = true;
+  (playing ? screen : $("more")).focus({ preventScroll: true });
+});
 function rememberPlayer() {
   savePreferences({
     muted: audio.muted, volume: $("volume").valueAsNumber, filter: filter.value,
@@ -382,7 +429,7 @@ for (const type of ["contextmenu", "dragstart", "selectstart"]) {
   shell.addEventListener(type, event => {
     // selectstart may target a text node.
     const target = event.target instanceof Element ? event.target : event.target.parentElement;
-    if (!target.closest("input, select, textarea, [contenteditable], dialog, .player-feedback, .display-status")) {
+    if (!target.closest("input, select, textarea, [contenteditable], dialog")) {
       event.preventDefault();
     }
   });
@@ -413,8 +460,7 @@ function releaseButtons() {
   }
 }
 
-// Use the stage's scrollable feedback area and the responsive Reset group.
-$("display-filter-status").after($("state-status"));
+// Keep Save state with the responsive Reset group.
 $("restart").after($("states"));
 const picker = $("state-picker");
 let restoringSession = true, stateTarget = "", pickerPlaying = false;
@@ -424,8 +470,19 @@ let restoringSession = true, stateTarget = "", pickerPlaying = false;
 let checkpointWrite, checkpointIntent, checkpointTimer;
 let timeline, checkpointGeneration, writingGeneration;
 const discardedTimeline = "saturn-rust-discarded-session";
-const stateStatus = message => setText("state-status", message);
-const stateError = error => stateStatus("Resume unavailable. " + error.message);
+const stateStatus = timedMessage("state-status");
+let resumeBlockedByStorage = false;
+function resumeWarning(message, guidance = "", error) {
+  // Only the same failure reported by console storage is resolved by its retry.
+  resumeBlockedByStorage = error !== undefined && saveStorage.state.endsWith("-error") &&
+    saveStorage.message === error.message;
+  // Repeated checkpoint failures must not restart an expired notification.
+  if ($("resume-details").textContent === message + guidance) return;
+  setText("resume-details", message + guidance);
+  stateStatus(message, 5000);
+}
+const stateError = error => resumeWarning("Resume unavailable. " + error.message,
+  " Check local storage and media before retrying.", error);
 const timing = () => {
   const query = new URLSearchParams(location.search);
   return [query.get("timing") === "exact", query.get("cpu") !== "timed"].join("/");
@@ -436,11 +493,11 @@ function checkpoint(intent = playing) {
   if (resetPending || retiringMedia || saveStorage.state === "session-only") return;
   if (restoringSession || !sessionStarted || !bootValid || resetting || changingLiveDisc || loadingFile() || deferredDisc) return;
   if ((loadedDisc && !discId) || (biosBytes && !biosId) || debugFixture) {
-    stateStatus("Resume needs locally retained media.");
+    resumeWarning("Resume unavailable. Retain the media locally to resume.");
     return;
   }
   if (!crypto.randomUUID || !crypto.subtle) {
-    stateStatus("Resume needs a secure browser context.");
+    resumeWarning("Resume unavailable. Open the player in a secure browser context.");
     return;
   }
   timeline ??= crypto.randomUUID();
@@ -455,8 +512,10 @@ function checkpoint(intent = playing) {
         writingGeneration = session.generation = crypto.randomUUID();
         try {
           await emulator.saveState("checkpoint", { session });
-          if (timeline === session.timeline) checkpointGeneration = session.generation;
-          if (!session.playing) stateStatus("Session saved locally.");
+          if (timeline === session.timeline) {
+            checkpointGeneration = session.generation;
+            resumeWarning("");
+          }
         } catch (error) { stateError(error); }
         finally { writingGeneration = undefined; }
       }
@@ -473,18 +532,17 @@ async function forgetSession({ keepTarget = false, action } = {}) {
   // checkpoint untouched, even if storage becomes accessible later.
   if (saveStorage.state === "session-only") {
     if (!keepTarget) stateTarget = "";
-    stateStatus("Session only. Automatic resume is disabled.");
+    resumeWarning("Session only. Automatic resume is disabled.");
     return true;
   }
   const cancel = error => {
-    stateStatus(action + " cancelled. Retry when local storage is available. " + error.message);
+    resumeWarning(action + " cancelled. Retry when local storage is available. " + error.message, "", error);
     return false;
   };
   if (action && sessionReadPending && !checkpointGeneration) {
     try { await readSession(); }
     catch (error) { return cancel(error); }
   }
-  stateStatus("");
   // Tabs share a timeline after resume. Only invalidate the generations
   // observed or being written here if the IndexedDB tombstone is interrupted.
   const discarded = [checkpointGeneration, writingGeneration].filter(Boolean).join(",");
@@ -498,6 +556,7 @@ async function forgetSession({ keepTarget = false, action } = {}) {
   try {
     await checkpointWrite;
     await emulator.saveState("forget");
+    resumeWarning("");
     try {
       if (discarded && localStorage.getItem(discardedTimeline) === discarded) localStorage.removeItem(discardedTimeline);
     } catch { /* Already invalidated in IndexedDB. */ }
@@ -555,7 +614,8 @@ async function resumeSession() {
     coverOpen = result.coverOpen;
     presentFrame(result);
     stateTarget = session.target ?? "";
-    stateStatus("Session restored.");
+    resumeWarning("");
+    stateStatus("Session restored.", 2500);
     if (session.playing) {
       if (document.hidden) visibilityPause = Promise.resolve(true);
       else await startPlaying();
@@ -645,17 +705,21 @@ function downloadState(blob, name) {
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
-async function pickerAction(operation) {
+const pickerMessage = timedMessage("state-message");
+async function pickerAction(operation, confirmationDuration) {
   picker.querySelector("fieldset").disabled = $("state-close").disabled = true;
-  setText("state-message", "Working…");
+  pickerMessage("Working…");
   try {
     const message = await operation();
-    setText("state-message", message ?? "");
+    pickerMessage(message ?? "", confirmationDuration);
   } catch (error) {
     if ($("state-save").disabled) $("state-retry").hidden = false;
     setText("state-message", "Could not finish. " + error.message + " Check local storage and retry.");
   } finally {
     picker.querySelector("fieldset").disabled = $("state-close").disabled = false;
+    // Reveal feedback once so even an error taller than the dialog scrolls away with the content.
+    const status = $("state-message");
+    if (status.textContent) status.scrollIntoView({ block: "nearest" });
   }
 }
 
@@ -684,7 +748,7 @@ $("state-save").onclick = () => pickerAction(async () => {
   stateTarget = result.id;
   await refreshStates();
   return "State saved locally.";
-});
+}, 2500);
 $("state-load").onclick = () => {
   if (!confirm("Load this state and replace shared internal memory, Power Memory and clock settings for all games? The current data will be kept under Recovery until the next load.")) return;
   void pickerAction(async () => {
@@ -692,6 +756,7 @@ $("state-load").onclick = () => {
     audio.setPaused(true);
     releaseButtons();
     const result = await emulator.saveState("load", { id: stateTarget });
+    resumeWarning("");
     coldBootPending = false;
     timeline = checkpointGeneration = undefined;
     sessionStarted = true;
@@ -934,7 +999,7 @@ function render() {
     bootMode === "fixture" && bootValid ? "Bootstrap fixture ready in Debug" : bootValid ? machineStatus : "";
   setText("player-status", state);
   const emptyTitle = playing ? "Starting…" : busy ? "Loading…" : playbackReady ? "Ready to play" :
-    saveResetRequired ? "Reset to boot with the new console data" : hasError ? "Check the error below" :
+    saveResetRequired ? "Reset to boot with the new console data" : hasError ? "Check More for details" :
     bootMode === "fixture" ? "Debug fixture" : "";
   const offerMedia = !emptyTitle && !$("controls").disabled;
   $("empty-actions").hidden = !offerMedia;
@@ -973,6 +1038,7 @@ $("settings").addEventListener("toggle", () => {
   if ($("settings").open) void act(pause, { clearError: false });
 });
 $("open-save-management").addEventListener("click", () => void act(async () => {
+  options.close();
   await exitPlayer();
   $("settings").open = true;
   $("backup-controls").focus();
@@ -1032,6 +1098,7 @@ function fullscreenChanged() {
     (expanded ? screen : $("fullscreen")).focus({ preventScroll: true });
   }
   // Scroll anchoring can keep the media panel in view when the player returns to page flow.
+  if (!expanded) setText("fullscreen-status", "");
   if (!expanded && document.activeElement === $("fullscreen")) revealPlayerStage();
 }
 
@@ -1771,6 +1838,7 @@ async function refreshDiscPicker(message = "") {
 
 function showSaveStorage(status) {
   saveStorage = status;
+  if (resumeBlockedByStorage && (status.state === "empty" || status.state === "ready")) resumeWarning("");
   const message = {
     loading: "Restoring local saves…",
     empty: "Local storage is available. No console saves have been stored yet.",
@@ -1781,9 +1849,17 @@ function showSaveStorage(status) {
     "restore-error": "Could not restore local saves. Existing storage is protected.",
     "write-error": "Changes are unsaved. Export a copy or retry local storage.",
   }[status.state];
-  setText("save-storage-status", status.message ? `${message} ${status.message}` : message);
+  const description = status.message ? `${message} ${status.message}` : message;
+  setText("save-storage-status", description);
   const needsRecovery = status.state.endsWith("-error") || status.state === "session-only";
-  setText("save-warning", needsRecovery ? message : "");
+  // Keep progress available in Advanced. A retry can report "saving" before it succeeds or fails.
+  if (needsRecovery) {
+    saveRecovery("");
+    setText("save-warning", description);
+  } else if ($("save-warning").textContent && (status.state === "ready" || status.state === "empty")) {
+    setText("save-warning", "");
+    saveRecovery("Local storage is available again.", 3000);
+  }
   $("open-save-management").hidden = !needsRecovery;
   for (const [index, { id }] of backupDevices.entries()) {
     const saved = status.devices?.[index];
