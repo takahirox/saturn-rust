@@ -35,8 +35,9 @@ export function backupIncrementGuest() {
 async function openRecovery(page, warning) {
   const advanced = page.locator("#settings");
   assert.equal(await advanced.evaluate(details => details.open), false);
-  assert(await page.locator("#save-warning").isVisible());
-  assert.match(await text(page, "save-warning"), warning);
+  await page.locator("#more").press("Enter");
+  assert(await page.locator("#save-details").isVisible());
+  assert.match(await text(page, "save-details"), warning);
   // The recovery shortcut opens Advanced before its queued toggle starts the pause.
   await advanced.evaluate(details => {
     window.recoveryAdvancedOpened = false;
@@ -477,8 +478,14 @@ async function localClock(browser, url) {
     assert.equal(await text(page, "state-status"), "Session restored.");
     assert.deepEqual(await battery(), advanced, "Resume kept the later RTC without adding offline time");
     // A second paused checkpoint must retain that progress on another reopen.
+    const generation = () => page.evaluate(async () => {
+      const { emulator } = await import("./app.js");
+      return (await emulator.saveState("session")).generation;
+    });
+    const previous = await generation();
     await setHidden(true);
-    assert.equal(await text(page, "state-status"), "Session saved locally.");
+    assert.notEqual(await generation(), previous);
+    assert.doesNotMatch(await text(page, "state-status"), /saved locally/);
     await reload();
     assert.equal(await text(page, "state-status"), "Session restored.");
     assert.deepEqual(await battery(), advanced);
@@ -831,7 +838,11 @@ async function denyStorageOnStartup(page, url, now) {
   await page.reload();
   await ready(page);
   await status(page, "Could not restore local saves.");
-  const worker = page.workers().find(worker => worker.url() === workerUrl);
+  return playbackWorker(page, url);
+}
+
+function playbackWorker(page, url) {
+  const worker = page.workers().find(worker => worker.url() === url + "playback-worker.js");
   assert(worker);
   return worker;
 }
@@ -848,6 +859,7 @@ async function compactSaveWarning(browser, url) {
     await denyStorageOnStartup(page, url);
     assert(await page.locator("#sync-startup").isChecked(), "Restore errors do not change the clock default");
     assert(await page.locator("#dpad").isVisible());
+    const worker = playbackWorker(page, url);
     assert.equal((await page.locator(".player-stage").boundingBox()).width, 392);
     assert.match(await text(page, "save-warning"), /Could not restore local saves/);
     const unobstructed = node => {
@@ -855,12 +867,15 @@ async function compactSaveWarning(browser, url) {
       return [top + 2, (top + bottom) / 2, bottom - 2].every(y =>
         document.elementFromPoint(x + width / 2, y) === node);
     };
-    for (const id of ["insert-disc", "insert-bios", "save-warning"]) {
+    assert.match(await text(page, "problem-toast"), /Could not restore local saves/);
+    for (const id of ["insert-disc", "insert-bios"]) {
       assert(await page.locator("#" + id).evaluate(unobstructed), `${id} is unobstructed on startup`);
     }
+    await page.locator("#more").tap();
+    assert.match(await text(page, "save-details"), /Could not restore local saves/);
     const recovery = page.locator("#open-save-management");
     await recovery.scrollIntoViewIfNeeded();
-    assert(await recovery.evaluate(unobstructed), "The entire recovery button is reachable below the media actions");
+    assert(await recovery.evaluate(unobstructed), "The entire recovery button is reachable in More");
     await recovery.tap();
     await page.waitForFunction(() => document.activeElement.id === "backup-controls");
     await page.evaluate(() => {
@@ -872,7 +887,76 @@ async function compactSaveWarning(browser, url) {
     await standby(page);
     assert.match(await text(page, "clock-status"), /Clock unchanged.*Reload/);
     assert.equal((await clockSettings(page))[2], 0);
+
+    // Recovery without any media or new checkpoint must retire the startup warning.
+    await page.locator("#retry-saves").click();
+    assert.match(await text(page, "resume-details"), /Resume unavailable.*Test storage denied/);
+    assert.match(await text(page, "save-warning"), /Test storage denied/);
+    assert.equal(await text(page, "save-recovery"), "");
+    await worker.evaluate(() => { self.testStorageDenied = false; });
+    await page.locator("#retry-saves").tap();
+    await status(page, "Local storage is available.");
+    await standby(page);
+    assert.equal(await text(page, "save-warning"), "");
+    assert.equal(await text(page, "save-recovery"), "Local storage is available again.");
+    assert.equal(await text(page, "state-status"), "");
+    assert.equal(await text(page, "resume-details"), "");
+
+    await page.unroute(url + "playback-worker.js");
+    await page.reload();
+    await ready(page);
+    await compactCheckpointWarning(page, url);
   } finally { await context.close(); }
+}
+
+async function compactCheckpointWarning(page, url) {
+  await page.locator("#disc").setInputFiles("web/star-collector.iso");
+  await waitForLoadedDisc(page);
+  await settings(page).click();
+  await standby(page);
+  await page.locator("#play").click();
+  await waitForGuest(page, async () => {
+    const { emulator } = await import("./app.js");
+    return (await emulator.saveState("session"))?.playing;
+  });
+  await status(page, savedStatus);
+  assert(await page.locator("#save-storage-status").isVisible());
+  assert.equal(await text(page, "save-warning"), "");
+  assert.equal(await text(page, "save-recovery"), "");
+  await page.reload();
+  await ready(page);
+  await page.locator("#audio-enable").waitFor();
+  assert.equal(await text(page, "play"), "Pause");
+  const geometry = () => page.evaluate(() => ({
+    boxes: [...document.querySelectorAll("#screen, #crt-screen, .player-toolbar button, #dpad, #touch-controls button")]
+      .map(node => node.getBoundingClientRect().toJSON()),
+    scroll: [document.documentElement.scrollWidth, document.documentElement.scrollHeight],
+  }));
+  const before = await geometry();
+  const worker = playbackWorker(page, url);
+  await worker.evaluate(() => {
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function (value, key) {
+      if (key === "head") throw new DOMException("Checkpoint quota exceeded", "QuotaExceededError");
+      return put.call(this, value, key);
+    };
+  });
+  await page.waitForFunction(() => document.getElementById("state-status").textContent.includes("quota exceeded"),
+    null, { timeout: 8000 });
+  assert.match(await text(page, "problem-toast"), /unsaved.*Save management/);
+  assert.deepEqual(await geometry(), before);
+  for (const id of ["audio-enable", "hide-audio", "state-status", "problem-toast"]) {
+    assert(await page.locator("#" + id).evaluate(node => {
+      const box = node.getBoundingClientRect();
+      const overlay = node.closest(".messages").getBoundingClientRect();
+      const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+      return box.top >= overlay.top && box.bottom <= overlay.bottom &&
+        node.scrollHeight <= node.clientHeight && node.scrollWidth <= node.clientWidth &&
+        (node.matches("button") ? hit === node : hit && !hit.closest(".messages"));
+    }), `${id} fits the overlay with only audio buttons accepting input`);
+  }
+  await page.waitForFunction(() => !document.querySelector(".messages p:not(:empty)"), null, { timeout: 6500 });
+  assert.deepEqual(await geometry(), before);
 }
 
 async function retryAfterGuestRead(browser, url) {
@@ -998,7 +1082,7 @@ async function sessionRecovery(page, url, storedImages) {
   await page.locator("#restart").click();
   await standby(page);
   assert.equal(await page.locator("#play").isEnabled(), true);
-  assert.match(await text(page, "state-status"), /Automatic resume is disabled/);
+  assert.match(await text(page, "resume-details"), /Automatic resume is disabled/);
   assert.deepEqual(await digests(page), recovered.map(checksum));
   assert.deepEqual(await storedRevision(), revision);
   // Restore access in the same Worker. Explicit Retry and reset must still
@@ -1009,7 +1093,7 @@ async function sessionRecovery(page, url, storedImages) {
   await waitForGuest(page, async () => (await import("./app.js")).emulator.state.frames > 0);
   await page.locator("#play").click();
   await standby(page);
-  assert.match(await text(page, "state-status"), /Automatic resume is disabled/);
+  assert.match(await text(page, "resume-details"), /Automatic resume is disabled/);
   assert.deepEqual(await storedRevision(), revision);
   await page.locator("#view-debug").click();
   await page.locator("#reset").click();
@@ -1156,7 +1240,8 @@ async function production(browser, url) {
     await worker.evaluate(() => self.removeQuotaFailure());
     await page.locator("#retry-saves").click();
     await status(page, savedStatus);
-    assert.equal(await page.locator("#save-warning").isVisible(), false);
+    assert.equal(await text(page, "save-details"), "");
+    assert.equal(await text(page, "save-recovery"), "Local storage is available again.");
     assert.equal(await page.locator("#open-save-management").isVisible(), false);
     await settings(page).click();
     assert.deepEqual(await guestWords(page, TRACE, expected.length), expected);

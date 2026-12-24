@@ -50,7 +50,12 @@ export async function mobilePlayer(browser, url) {
       await play.tap();
       await waitForGuest(page, async () => (await import("./app.js")).emulator.state.frames > 2);
       await play.tap();
-      await page.waitForFunction(() => document.getElementById("state-status").textContent === "Session saved locally.");
+      await page.waitForFunction(() => document.getElementById("main").getAttribute("aria-busy") === "false");
+      assert.equal(await page.evaluate(async () => {
+        const { emulator } = await import("./app.js");
+        return (await emulator.saveState("session"))?.playing;
+      }), false);
+      assert.doesNotMatch(await page.locator("#state-status").textContent(), /saved locally/);
     };
     const importDisc = async () => {
       await page.locator("#disc").setInputFiles("web/star-collector.iso");
@@ -315,12 +320,12 @@ export async function mobilePlayer(browser, url) {
     }), selectors);
     const surfaces = ["#screen", "#dpad", ".touch-right", ".player-stage", ".player-toolbar", "#more", "#player-shell"];
     assert.deepEqual(await gestures(surfaces), surfaces.map(() => [false, false, false]));
-    const ordinary = ["#volume", "#direction", "#disc-picker", "#settings", "#error", "#help p", "#cartridge"];
+    const ordinary = ["#volume", "#direction", "#disc-picker", "#settings", "#error-details", "#help p", "#cartridge"];
     assert.deepEqual(await gestures(ordinary), ordinary.map(() => [true, true, true]));
     assert(await page.evaluate(() => {
       const style = selector => getComputedStyle(document.querySelector(selector)).userSelect;
       return style("#screen") === "none" && style("#more") === "none" &&
-        ["#help p", "#error", "#disc-picker", "#volume"].every(selector => style(selector) !== "none");
+        ["#help p", "#error-details", "#disc-picker", "#volume"].every(selector => style(selector) !== "none");
     }));
     const selectText = async selector => {
       const item = page.locator(selector).first();
@@ -355,14 +360,14 @@ export async function mobilePlayer(browser, url) {
     });
     await page.locator("#bios").setInputFiles({ name: "bad.bin", mimeType: "application/octet-stream", buffer: Buffer.alloc(1) });
     await page.waitForFunction(() => Boolean(window.releaseForget));
-    await page.locator("#error").waitFor();
-    const selectedError = await selectText("#error");
+    await more.tap();
+    await page.locator("#error-details").waitFor();
+    const selectedError = await selectText("#error-details");
     assert.match(selectedError, /raw/);
     await page.evaluate(() => window.releaseForget());
     await page.waitForFunction(() => document.getElementById("player-status").textContent === "Stopped");
     assert.equal(await page.evaluate(() => getSelection().toString()), selectedError,
       "Reset preserves the selected BIOS error text");
-    await more.click();
     await page.locator("#open-help").press("Enter");
     const selectedHelp = await selectText("#help p");
     assert(selectedHelp.trim() && (await page.locator("#help p").first().textContent()).includes(selectedHelp),
