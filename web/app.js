@@ -114,15 +114,13 @@ const direction = $("direction");
 const filter = $("display-filter");
 const preferences = readPreferences();
 const syncStartup = $("sync-startup");
+syncStartup.checked = preferences.syncClock !== false;
 let coldBootPending = false;
 let tabOnlyClockChoice = false;
-function saveClockPreference() {
-  const saved = savePreferences({ syncClock: syncStartup.checked });
-  setText("clock-preference", saved ? "" : "Preference only applies in this tab. Allow site storage to keep it.");
-  return saved;
-}
 syncStartup.addEventListener("change", () => {
-  tabOnlyClockChoice = !saveClockPreference();
+  const saved = savePreferences({ syncClock: syncStartup.checked });
+  tabOnlyClockChoice = !saved;
+  setText("clock-preference", saved ? "" : "Preference only applies in this tab. Allow site storage to keep it.");
 });
 
 async function syncClock(manual) {
@@ -137,9 +135,6 @@ async function syncClock(manual) {
     return;
   }
   checkpointGeneration = undefined;
-  // Remember the initial default before this newly set clock looks like
-  // a manually configured console at the next startup.
-  if (!tabOnlyClockChoice && typeof readPreferences().syncClock !== "boolean") saveClockPreference();
   setText("clock-status", "Clock synced to device time.");
   if (manual) {
     stateStatus("Clock synced. Previous automatic resume point cleared.");
@@ -1804,8 +1799,6 @@ try {
       if (emulator?.state) void act(async () => { throw error; });
     } });
   await emulator.ready;
-  syncStartup.checked = typeof preferences.syncClock === "boolean" ? preferences.syncClock :
-    !saveStorage.state.endsWith("-error") && !(await emulator.export_smpc_battery())[7];
   // Playback uses relaxed timing; `?timing=exact` keeps the cycle scheduler.
   if (new URLSearchParams(location.search).get("timing") === "exact") await emulator.set_fast_mode(false);
   // Relaxed playback drops SH-2 cache and bus timing: faster, less

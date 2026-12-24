@@ -134,10 +134,11 @@ export async function mobilePlayer(browser, url) {
 
     await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: {} });
     await page.evaluate(() => localStorage.setItem("saturn-rust-player", JSON.stringify({
-      muted: "false", volume: -1, filter: "invalid", padsVisible: 1, direction: "analog",
+      muted: "false", volume: -1, filter: "invalid", padsVisible: 1, direction: "analog", syncClock: "false",
     })));
     await load("granted");
     assert.deepEqual(await settings(), defaults);
+    assert(await page.locator("#sync-startup").isChecked(), "Only boolean false opts out");
     await importDisc();
     assert.match(await status.textContent(), /granted/);
     assert.equal(await page.evaluate(() => window.requests), 0);
@@ -174,6 +175,7 @@ export async function mobilePlayer(browser, url) {
 
     await load("blocked");
     assert.deepEqual(await settings(), defaults);
+    assert(await page.locator("#sync-startup").isChecked(), "Unavailable preferences keep the default");
     assert.match(await status.textContent(), /unavailable/);
 
     const settleLayout = () => page.evaluate(() => new Promise(resolve =>
