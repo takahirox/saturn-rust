@@ -9637,11 +9637,11 @@ Main's side and the records are unchanged.
 - **How far.** No spacing above 4,608 slices, two PAL fields and a
   little more, is a period, and no read after a handoff is kept: Sound's
   time begins again at a system reset or a clock change, and the reads
-  before it are dropped at the next handoff. The owner is therefore never more than
-  4,608 slices ahead of a handoff, holds at most that much output, and a
-  record before its time costs at most that much Sound again. A host that
-  settles Sound now and then, as the page does for a checkpoint every
-  30 s, shows no period.
+  before it are dropped at the next handoff. The owner is therefore never
+  more than 4,608 slices ahead of a handoff, holds at most that much
+  output, and a record before its time costs at most that much Sound
+  again. A host that settles Sound now and then, as the page does for a
+  checkpoint every 30 s, shows no period.
 - **What a return costs.** The owner computes the interval again from the
   handoff to the record, inside the call that receives it, and releases no
   output until then. An owner that only follows had computed that part
@@ -9749,3 +9749,39 @@ a write; every read before the owner's time counted as a miss; a write
 that shortens a hold; undisturbed intervals counted when the owner did
 not run ahead, or across a miss; a rejected write counted as a miss; and
 a read before the handoff that underflows.
+
+### The SCSP gain's high fraction bits are tabled (#391)
+
+`sound::synthesis::exp2` gives 2^x in Q30 for a Q16 exponent as the
+product of up to sixteen tabled roots, one for each set fraction bit,
+highest first, each product rounded down. TL attenuation, the EG and the
+pitch LFO call it, the first two for every active slot of every sample.
+It was 3.7% of Sound's own samples in a native profile of the Machi
+story, before its callers' products and a 64-bit division by 65,536.
+
+TL is a multiple of 1/16 octave and an EG level without a fraction one
+of 1/64 octave, so unless an LFO or an EG fraction sets them the low
+eight fraction bits are zero. The 256 products of the high eight bits
+are now built at compile time by the same loop, and the roots of the low
+eight follow only when one is set. Every exponent gives the same integer
+as before, because the products are taken in the same order:
+`every_gain_is_the_rounded_product_of_the_roots_its_fraction_selects`
+compares the function with the sixteen-product definition for every
+fraction over 27 octaves, where the callers use 21.
+
+Machi story route, lean tier, remote Sound owner, native on an M4 Max,
+8,700 fields, three rounds with both builds running at the same time and
+the lower sum of each kept. The per-field digest of both CPUs, the
+picture and the audio is unchanged in every field:
+
+| Fields | Sound owner before | After |
+| --- | --- | --- |
+| 3,000–4,200, intro | 1,326 µs a field | 1,168 µs (−12.0%) |
+| 5,000–5,900, menus | 1,328 µs | 1,168 µs (−12.1%) |
+| 6,200–7,000, menus | 1,306 µs | 1,159 µs (−11.3%) |
+| 7,300–8,700, story | 1,132 µs | 1,044 µs (−7.7%) |
+
+The rest of the board and the renderer are within 1% in each window.
+On a phone the Sound owner has its own core, where it was busy for
+10–11 ms of a 16.7 ms field: this shortens its work and the wait of a
+read that the owner had not run ahead to, but it was not measured there.
