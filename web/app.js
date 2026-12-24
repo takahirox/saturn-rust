@@ -189,7 +189,11 @@ for (const [source, details] of [
     setText(details, message);
     if (message) {
       latestProblem = source;
-      problemToast(message + (source === "save-warning" ? " More → Save management." : " See More."), 5000);
+      // Keep the recovery destination on the first line in narrow players.
+      const summary = source === "save-warning"
+        ? message.replace(/\. .*/, ".") + " More → Save management."
+        : message + " See More.";
+      problemToast(summary, 5000);
     } else if (latestProblem === source) problemToast("");
   }).observe(region, { childList: true });
 }
@@ -471,14 +475,18 @@ let checkpointWrite, checkpointIntent, checkpointTimer;
 let timeline, checkpointGeneration, writingGeneration;
 const discardedTimeline = "saturn-rust-discarded-session";
 const stateStatus = timedMessage("state-status");
-function resumeWarning(message, guidance = "") {
+let resumeBlockedByStorage = false;
+function resumeWarning(message, guidance = "", error) {
+  // Only the same failure reported by console storage is resolved by its retry.
+  resumeBlockedByStorage = error !== undefined && saveStorage.state.endsWith("-error") &&
+    saveStorage.message === error.message;
   // Repeated checkpoint failures must not restart an expired notification.
   if ($("resume-details").textContent === message + guidance) return;
   setText("resume-details", message + guidance);
   stateStatus(message, 5000);
 }
 const stateError = error => resumeWarning("Resume unavailable. " + error.message,
-  " Check local storage and media before retrying.");
+  " Check local storage and media before retrying.", error);
 const timing = () => {
   const query = new URLSearchParams(location.search);
   return [query.get("timing") === "exact", query.get("cpu") !== "timed"].join("/");
@@ -532,7 +540,7 @@ async function forgetSession({ keepTarget = false, action } = {}) {
     return true;
   }
   const cancel = error => {
-    resumeWarning(action + " cancelled. Retry when local storage is available. " + error.message);
+    resumeWarning(action + " cancelled. Retry when local storage is available. " + error.message, "", error);
     return false;
   };
   if (action && sessionReadPending && !checkpointGeneration) {
@@ -1831,6 +1839,7 @@ async function refreshDiscPicker(message = "") {
 
 function showSaveStorage(status) {
   saveStorage = status;
+  if (resumeBlockedByStorage && (status.state === "empty" || status.state === "ready")) resumeWarning("");
   const message = {
     loading: "Restoring local saves…",
     empty: "Local storage is available. No console saves have been stored yet.",

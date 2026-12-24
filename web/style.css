@@ -115,12 +115,15 @@ button.primary:hover:not(:disabled) { background: #24407d; }
 .messages {
   position: absolute;
   inset: 6px;
-  display: flex;
-  flex-direction: column;
-  align-items: flex-end;
+  container-type: size;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-content: start;
+  place-items: start end;
   overflow: hidden;
   pointer-events: none;
 }
+.messages > * { grid-column: 1 / -1; }
 .messages p {
   margin: 0;
   max-width: min(100%, 32em);
@@ -138,6 +141,25 @@ button.primary:hover:not(:disabled) { background: #24407d; }
 #audio-prompt { display: flex; gap: 4px; max-width: 100%; }
 #audio-prompt button { pointer-events: auto; margin-bottom: 4px; }
 #hide-audio { min-width: 44px; font-size: 1.25rem; }
+/* Fit whole lines beside the 44px audio controls when only two rows fit. */
+@container (height < 194px) {
+  .messages p:not(:empty) {
+    padding: 4px 6px;
+    line-height: 1.3;
+    -webkit-line-clamp: 2;
+  }
+}
+@container (height < 144px) and (width >= 340px) {
+  #audio-prompt { grid-area: 1 / 2; }
+  #state-status { grid-area: 1 / 1; margin-right: 4px; }
+}
+@container (height < 144px) and (width < 340px) {
+  .messages:has(#audio-enable:not([hidden])) p:not(:empty) {
+    padding-block: 2px;
+    margin-bottom: 2px;
+    -webkit-line-clamp: 1;
+  }
+}
 #player-problems { display: grid; gap: 8px; min-width: 0; }
 #player-problems p { margin: 0; color: #98251d; }
 #player-problems p:empty,
