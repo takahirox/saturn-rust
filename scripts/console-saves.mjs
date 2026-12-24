@@ -429,6 +429,7 @@ async function localClock(browser, url) {
     await useHostClock(context, url, () => now);
     const page = await context.newPage();
     const startup = page.locator("#sync-startup");
+    const preferences = () => page.evaluate(() => JSON.parse(localStorage.getItem("saturn-rust-player")));
     const worker = () => page.workers().find(w => w.url() === url + "playback-worker.js");
     const setTime = async value => {
       now = value;
@@ -504,9 +505,15 @@ async function localClock(browser, url) {
     now += 1000;
     await reload();
     assert.equal(await startup.isChecked(), false);
+    assert.equal((await preferences()).syncClock, false);
     assert.deepEqual(await battery(), synced, "Sync now replaced the paused checkpoint");
     await open();
     await startup.check();
+    await reload();
+    assert.equal((await preferences()).syncClock, true);
+    assert(await startup.isChecked());
+    assert.deepEqual(await battery(), synced, "Opting in did not change the resumed clock");
+    await open();
     await click("view-debug");
     await click("reset");
     assert.deepEqual((await battery()).slice(0, 8), [0x20, 0x31, 0x31, 1, 0, 0, 0, 1]);
@@ -531,13 +538,12 @@ async function localClock(browser, url) {
     await click("reset");
     const manual = await battery();
     assert.deepEqual(manual.slice(0, 4), [0x20, 0x24, 0x32, 0x29]);
-    await page.evaluate(() => localStorage.removeItem("saturn-rust-player"));
+    await page.evaluate(() => localStorage.setItem("saturn-rust-player", JSON.stringify({ muted: true })));
     now += 2000;
     await reload();
-    assert.equal(await startup.isChecked(), false);
+    assert(await startup.isChecked(), "An initialized clock defaults to sync after upgrade");
     assert.deepEqual((await battery()).slice(0, 6), [0x20, 0x24, 0x43, 1, 0, 0]);
     await open();
-    await startup.check();
     await select(probe);
     await page.locator("#disc").setInputFiles("web/star-collector.iso");
     await page.waitForFunction(() => document.querySelector("#disc-state").textContent === "Loaded locally"
@@ -547,7 +553,18 @@ async function localClock(browser, url) {
     const report = await guestWords(page, BIOS_TRACE + 5 * 4, 16);
     assert.deepEqual(report.slice(0, 8), [0xC0, 0x20, 0x32, 0x13, 1, 9, 0, 2]);
     assert.deepEqual(report.slice(12), [0x12, 0x34, 0x56, 0x78]);
+    await click("view-debug");
+    await setTime(Date.UTC(2032, 2, 1, 15, 12, 34));
+    await click("reset");
+    const resetClock = await battery();
+    assert.deepEqual(resetClock.slice(0, 8), [0x20, 0x32, 0x23, 2, 0, 0x12, 0x34, 1]);
+    assert.deepEqual(await preferences(), { muted: true }, "Default sync did not rewrite player preferences");
+    await startup.uncheck();
     await setTime(Date.UTC(2040, 0, 1));
+    await click("reset");
+    assert.deepEqual(await battery(), resetClock, "Opting out kept the initialized clock on Reset");
+    await startup.check();
+    assert.deepEqual(await preferences(), { muted: true, syncClock: true });
     await click("play");
     await click("sync-now");
     assert.equal(await text(page, "play"), "Pause", "Sync now preserved running intent");
@@ -829,6 +846,7 @@ async function compactSaveWarning(browser, url) {
     await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: { top: 14, left: 44, right: 44, bottom: 20 } });
     await page.goto(url);
     await denyStorageOnStartup(page, url);
+    assert(await page.locator("#sync-startup").isChecked(), "Restore errors do not change the clock default");
     assert(await page.locator("#dpad").isVisible());
     assert.equal((await page.locator(".player-stage").boundingBox()).width, 392);
     assert.match(await text(page, "save-warning"), /Could not restore local saves/);
@@ -925,6 +943,8 @@ async function exportAfterPlaybackFailure(browser, url) {
     await failNextVideoFrame(worker, true);
     await page.locator("#play").click();
     await page.waitForFunction(() => document.getElementById("error").textContent.includes("Test Video Worker failure"));
+    assert.match(await text(page, "clock-status"), /Clock unchanged.*Reload/);
+    assert.equal((await clockSettings(page))[2], 0);
     await openRecovery(page, /Could not restore local saves/);
     const expected = Buffer.alloc(32768);
     expected[0] = 1;
