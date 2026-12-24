@@ -294,7 +294,7 @@ async function enableAudio(event) {
 }
 function unlockGameAudio(event) {
   // After a failure wait for an intentional retry, not every game input.
-  if (playing && !audioFailed && !audioActivation) void enableAudio(event);
+  if (playing && !audioFailed) void enableAudio(event);
 }
 
 function rememberPlayer() {
@@ -305,9 +305,16 @@ function rememberPlayer() {
 }
 filter.addEventListener("change", rememberPlayer);
 if (preferences.muted === true) audio.setMuted(true);
-speaker.addEventListener("click", event => {
+speaker.addEventListener("keydown", event => {
+  // A held Enter can click again after Start sound changes to Mute.
+  if (event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+});
+speaker.addEventListener("click", async event => {
   if (sessionStarted && needsSound()) {
-    void enableAudio(event);
+    await enableAudio(event);
+    if (playing && audioReady() && document.activeElement === speaker) {
+      screen.focus({ preventScroll: true });
+    }
     return;
   }
   audio.setMuted(!audio.muted);
