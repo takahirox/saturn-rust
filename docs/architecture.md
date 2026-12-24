@@ -419,21 +419,22 @@ once; a still picture keeps every line, and so does the first field after one
 that was not shown. `framebuffer` itself, the debugger, saved-state previews
 and every explicit capture read the renderer's own pixels; a test that reads
 the canvas after a playback field reads the presented ones. TVSTAT reports the
-separate physical PAL strap and current odd/even field; EXLTFG still clears on
-read. `set_pal` configures the physical standard independently of SMPC area
-codes and survives resets. [Mosaic coordinates](vdp2-mosaic.md) follow VDP2
-§4.11: selected NBG0–3 quantize in field-line units before scroll/zoom;
-selected RBG0 A/B and RBG1 quantize only X. Double-density mosaic selects a
-single-density image row for that screen, preserving TVMD, output rows,
-windows, sprites and unselected screens. Both snapshot decoding and scheduled
-address generation use this rule. Line-scroll operands follow the selected
-normal image row; cell-scroll exclusion remains per selected NBG0/NBG1.
-Rotation keeps one Xst/Yst/KAst progression, advanced once per raster line in
-either field, from the captured table operands and one-shot requests; mosaic
-pictures, unselected pictures and rotated sprite readout share it. See
-[native/guest/browser evidence](validation-issue-79.md). The PLL uses ST-169
-table1.1's PAL 26.6875/28.4375 MHz frequencies; sound/CD/RTC keep their fixed
-clocks, including reference ticks without a main-clock edge.
+separate physical PAL
+strap and current odd/even field; EXLTFG still clears on read. `set_pal` configures
+the physical standard independently of SMPC area codes and survives resets.
+[Mosaic coordinates](vdp2-mosaic.md) follow VDP2 §4.11: selected NBG0–3
+quantize in field-line units before scroll/zoom; selected RBG0 A/B and RBG1
+quantize only X. Double-density mosaic selects a single-density image row for
+that screen, preserving TVMD, output rows, windows, sprites and unselected
+screens. Both snapshot decoding and scheduled address generation use this rule.
+Line-scroll operands follow the selected normal image row; cell-scroll exclusion
+remains per selected NBG0/NBG1. Rotation keeps one Xst/Yst/KAst progression,
+advanced once per raster line in either field, from the captured table operands
+and one-shot requests; mosaic pictures, unselected pictures and rotated sprite
+readout share it.
+See [native/guest/browser evidence](validation-issue-79.md).
+The PLL uses ST-169 table1.1's PAL 26.6875/28.4375 MHz frequencies; sound/CD/RTC
+keep their fixed clocks, including reference ticks without a main-clock edge.
 
 Machine presentation captures each visible scanline at HBlank and publishes it
 at VBlank. Later register/VRAM writes cannot repaint preceding lines. Double
