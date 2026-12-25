@@ -6799,6 +6799,14 @@ per launch across the production baseline and both experiment settings,
 with zero audio underflows. The experiment was rejected for
 production adoption. See the [evaluation, correctness checks and reproduction steps](validation-issue-279.md).
 
+## Sparse optimistic SH-2 commits (#421)
+
+The [byte dependency experiment](optimistic-sparse.md) recovered 56,150
+slave turns per fixed-work run on disjoint same-line addresses. The
+original producer still had real read dependencies. On an intermittent
+conflict workload the player fell from 69–70 to 19–20 fields/s with
+audio underflows. The experiment remains outside the runtime.
+
 ## Bounded optimistic dual-SH-2 execution (#412)
 
 The [optimistic execution experiment](optimistic-sh2.md) retired complete
