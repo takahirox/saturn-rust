@@ -6786,6 +6786,16 @@ dual-CPU guest fell from 59.81 to 19.97 presented fields/s on desktop Chrome.
 The findings, differential controls and reproduction patch are archived with
 the report. Related to #138 and #17.
 
+## Adaptive SH-2 synchronization (#413)
+
+The [hybrid experiment](hybrid-synchronization.md) tested conservative
+register lookahead, optimistic load prediction and adaptive selection on
+the 256-clock scheduler. Backoff reduced wasted work on coupled loops.
+On mixed dual-CPU CRT playback at unity audio rate the hybrid delivered
+24.9–28.1 fields/s against main's 59.9, with repeated audio underflows.
+The experiment was rejected. Its source and measurements live outside
+the runtime. Related to #138 and #288.
+
 ## Phone-class playback (#288)
 
 ### Approximating a Pixel 7
