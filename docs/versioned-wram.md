@@ -84,6 +84,10 @@ main had the same tree `78a0ea3602995f1d67abff84e9da0214270310a2`.
 Neither intervening scheduler experiment changed production. Follow
 [setup](setup.md) for prerequisites and start with an empty target directory.
 Use the pinned wasm-bindgen CLI (the system installation here was newer).
+For the DMA/IRQ follow-up use main `9e035f73f550cebcacdbdf48429f90050e645b1e`
+with the updated archive. Only docs and experiments changed between those
+main revisions. The manifest tracks the current drivers and guest generator.
+The original driver hashes are in the manifest at `5cf122d`.
 
 ```sh
 set -e
@@ -115,6 +119,9 @@ for mode in oracle fallback capacity; do
   node "$exp/measure.mjs" "$mode" target/base target/snapshot target/fine target/multi target/guests
 done
 COMPAT=1 node "$exp/measure.mjs" oracle target/base target/snapshot target/fine target/multi target/guests
+node "$exp/measure.mjs" boundaries target/base target/snapshot target/fine target/multi target/guests
+sh "$exp/player.sh" scripts/benchmark-player.mjs target/base target/snapshot target/multi target/boundaries dma-irq/free
+python3 "$exp/summarize.py" target/boundaries
 sh "$exp/player.sh" scripts/benchmark-player.mjs target/base target/snapshot target/multi target/player
 python3 "$exp/summarize.py" target/player
 FIELDS=128 ORDER="A1 B1 B2 A2" sh "$exp/player.sh" scripts/benchmark-player.mjs \
@@ -323,6 +330,63 @@ difference, the 32 visible gaps had p95 of 58.9–80.0 ms and 31–32 stalls.
 Audio underflow reached 37,370–57,850 frames against A's 0–5,198.
 There were no drops. The history cannot supply future master writes.
 Changing the scheduling policy to hide these cases is outside this test.
+
+### DMA and interrupt boundaries during speculation
+
+The original capacity windows recorded zero DMA and IRQ rejections.
+Slave-raster finished in field one and sh7604 stayed in `error_wait` with
+no slave jobs. Neither measures sustained boundary costs.
+
+The new `dma-irq` guest runs both CPUs continuously. The master increments
+a sequence number, starts a level-0 SCU DMA from `06002080` to `06002084`
+and counts the copy only after an uncached destination read matches.
+Between transfers it increments a separate work counter. The slave
+increments a longword at `06002040` on that same page. It masks HBlank,
+counts VBlank vector `0x43` entries and waits for the level to drop before
+returning. A pilot with a short TVSTAT loop stopped committing after
+the first interrupt. The final handler does 40 register increments
+between polls to stay outside short-loop detection.
+
+The [native differential extension](../experiments/issue-422/results/boundaries-native.txt)
+passed the same six-field comparisons in both tiers. Lean committed 6,149
+turns with 439 DMA and five IRQ rejections. Timed playback declined all
+114 attempts as unsupported. The measurements below use lean playback.
+
+All four production builds matched the archived JS and Wasm hashes on
+the same desktop and Chrome version. The [eight capacity windows](../experiments/issue-422/results/boundaries.jsonl)
+ran A S F B B F S A. From field 12 to 44 every arm verified 3,303 new
+copies and counted 32 VBlank entries matching 32 slave exceptions.
+Each retired 13,350,482 master and 9,338,287 slave instructions with
+1,830,349 slave updates. The final destination held sequence 4,542.
+All final save hashes and combined pixel/PCM hashes matched stock.
+The guest enables display but draws no scene and programs no sound.
+The guest counters establish progress independently of output.
+
+| Arm | Fields/s | Field p95 (ms) | DMA rejections | IRQ rejections | Unsupported |
+| --- | --- | --- | ---: | ---: | ---: |
+| A | 80.09 / 79.97 | 12.77 / 12.73 | — | — | — |
+| S | 49.89 / 67.33 | 24.35 / 17.17 | 2,835 | 26 | 174 |
+| F | 57.25 / 68.73 | 20.45 / 15.83 | 2,815 | 26 | 194 |
+| B | 61.18 / 65.33 | 18.93 / 16.79 | 2,815 | 26 | 194 |
+
+Counts are per window. Each enabled arm sent 5,878 jobs, committed
+39,389 turns (6,722,847 instructions), rolled back 3,035 times and
+skipped 13,726 turns during cooldown. A rejection counts only the first
+failed check on an attempted turn. S checks DMA before testing for
+an empty prediction. F and B test for an empty prediction first.
+Events can also arrive during serial recovery. B forwarded 76,616 inputs
+but spent 122–129 ms receiving replies and lost throughput against A
+in both orders. No transport failures occurred.
+
+The [unpaced player runs](../experiments/issue-422/results/boundaries-player.csv)
+used the same guest, 12-field warm-up target and 32 presented fields in
+A1 S1 B1 B2 S2 A2 order. A delivered 68.05 / 71.55 fields/s, S
+64.46 / 57.53 and B 65.09 / 66.42. Each B window covered 35 produced
+fields through Pause with 3,078 DMA rejections and 30 / 29 IRQ rejections.
+All six runs rendered audio without reported underflows or drops. The
+fixed-work runs above supply the state and output comparisons because
+the player queues different numbers of fields. These results reinforce
+the rejection decision.
 
 ### Follow-up on single CPU, compiled regions and intermittent conflicts
 

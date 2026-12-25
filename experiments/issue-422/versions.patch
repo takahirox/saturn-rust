@@ -589,7 +589,15 @@ diff --git a/src/fast/optimistic.rs b/src/fast/optimistic.rs
 diff --git a/examples/optimistic.rs b/examples/optimistic.rs
 --- a/examples/optimistic.rs
 +++ b/examples/optimistic.rs
-@@ -10,6 +10,9 @@
+@@ -3,13 +3,17 @@
+ fn main() {
+     let path = std::env::args().nth(1).unwrap();
+     for name in [
++        "dma-irq",
+         "cpu-dual",
+         "mixed-dual",
+         "cpu-single",
+         "reads",
          "producer",
          "consumer",
          "writers",
@@ -599,7 +607,7 @@ diff --git a/examples/optimistic.rs b/examples/optimistic.rs
          "dual-poll",
          "shared-poll",
          "slave-raster",
-@@ -27,7 +30,7 @@
+@@ -27,7 +31,7 @@
              };
              let (mut a, mut b) = (init(), init());
              let mut elapsed = [0u128; 2];

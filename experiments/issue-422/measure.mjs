@@ -8,7 +8,8 @@ import assert from "node:assert/strict";
 const [mode, base, snapshot, fine, multi, guests] = process.argv.slice(2);
 const fallback = mode === "fallback";
 const extra = ["disjoint", "overlap", "sparse", "mixed-overlap"];
-const names = ["cpu-dual", "mixed-dual", "cpu-single", "reads", "producer", "consumer",
+const names = mode === "boundaries" ? ["dma-irq"] : [
+  "cpu-dual", "mixed-dual", "cpu-single", "reads", "producer", "consumer",
   "writers", "dual-poll", "shared-poll", "jit-dual", "slave-raster", "sh7604", "dual-sh2", ...extra];
 const assets = new Map([["/", "<!doctype html>"]]);
 const original = file => readFile("experiments/issue-412/" + file, "utf8");
@@ -22,6 +23,23 @@ for (const [arm, path] of Object.entries({ A:base, S:snapshot, F:fine, B:multi }
   const capacity = (await original("capacity.js"))
     .replace("./a/pkg/", "/A/pkg/")
     .replace('arm==="B"', 'arm!=="A"')
+    .replace("const fields=[]", `const sample = () => {
+      const [master, slave] = progress();
+      return {
+        fields:Number(m.frames()), master:Number(m.instruction_count()),
+        starts:master[10], copies:master[11], work:master[12],
+        exceptions:Number(m.slave_exception_count()), vblanks:slave[11], updates:slave[12]
+      };
+    };
+    const initial = name==="dma-irq" && sample();
+    const fields=[]`)
+    .replace("if (start)", `if (initial) {
+      const end = sample();
+      result.events = Object.fromEntries(Object.keys(end).map(k => [k,end[k]-initial[k]]));
+      result.destination = m.read_long(0x06002084);
+      result.verified = end.copies;
+    }
+    if (start)`)
     .replace("postMessage(result)", `if (after) {
       result.stats = after.map((v,i)=>i===23?v:v-before[i]);
       result.peak = report412().peak;
@@ -60,16 +78,33 @@ try {
     };
     w.postMessage(data);
   }), {path,data});
-  if (mode==="capacity") {
+  if (mode==="capacity" || mode==="boundaries") {
     for (const name of names) {
       let reference;
       for (const arm of "ASFBBFSA") {
         const row = await run("/"+arm+"/capacity.js", {arm,name,lean:true,warm:name==="jit-dual"?80:12});
         reference ??= row;
-        for (const key of ["state","outputs","slave","turns","polls"]) {
+        for (const key of ["state","outputs","slave","turns","polls","events","destination","verified"]) {
           assert.deepEqual(row[key],reference[key],name+" "+arm+" "+key);
         }
         if (row.stats) assert(!row.errors && !row.stats[16]);
+        if (name==="dma-irq") {
+          const e = row.events;
+          assert.equal(e.fields,32);
+          assert.equal(e.vblanks,e.fields);
+          assert.equal(e.exceptions,e.vblanks);
+          assert(e.copies >= e.fields);
+          assert.equal(e.starts,e.copies);
+          assert.equal(row.destination,row.verified);
+          assert(e.master>0 && e.work>0 && row.slave>0 && e.updates>0);
+          if (arm!=="A") {
+            assert(row.commits>0 && row.instructions>0 && row.stats[6]>0);
+            const dma = row.stats[12], irq = row.stats[18];
+            assert(dma>0 && irq>0, "missing DMA or IRQ rejection");
+            assert(row.stats[4]>=dma+irq && row.stats[5]>0);
+          }
+          if (arm==="B") assert(row.stats[30]>0, "no forwarded WRAM inputs");
+        }
         if (arm!=="A" && name.endsWith("-dual")) assert(row.commits>0);
         if (arm==="B" && name==="overlap") assert(row.stats[29]>0 && row.stats[30]>0);
         if (name==="shared-poll") assert(row.turns.every((n,i)=>n>0 && row.polls[i]>n));

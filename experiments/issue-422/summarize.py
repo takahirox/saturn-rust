@@ -35,6 +35,9 @@ for path in sorted(source.glob('*.json')):
         assert d['jit'][13] > d['initial'][13], path
     if 'mixed-overlap' in path.name and '-B' in path.name:
         assert counts[29] and counts[30], path
+    if path.name.startswith('dma-irq-') and '-A' not in path.name:
+        # Committed work, DMA and IRQ rejections inside the playback window.
+        assert b and all(counts[i] > 0 for i in (3, 12, 18)) and not counts[16], path
     writer.writerow([path.stem, *[round(w[k],3) for k in ('fps','p50','p95','p99','max','over33','submissionP50','submissionP95','submissionP99')],
                      *map(round,d['startup']), *map(audio,('rendered','underflow','dropped')),
                      round((sum(x[1] or 0 for x in d['memory']) + (b['peak']+65536 if b else 0))/1048576,2),

@@ -6799,6 +6799,14 @@ per launch across the production baseline and both experiment settings,
 with zero audio underflows. The experiment was rejected for
 production adoption. See the [evaluation, correctness checks and reproduction steps](validation-issue-279.md).
 
+## Ordered WRAM versions (#422)
+
+The [versioned WRAM experiment](versioned-wram.md) recovered parallel
+work on disjoint writes and overlapping stores. A simpler byte-level
+control achieved similar capacity. Occasional dependencies repeatedly
+discarded predicted turns and starved audio in the player. Keep the
+existing runtime and deployment. Related to #138 and #288.
+
 ## Bounded optimistic dual-SH-2 execution (#412)
 
 The [optimistic execution experiment](optimistic-sh2.md) retired complete
@@ -6807,14 +6815,6 @@ loops gained uncapped capacity, but master stores repeatedly invalidated
 the window and normal mixed Canvas and CRT playback showed no repeatable
 gain. The prototype and measurements are archived outside the production
 build. Related to #138 and #288.
-
-## Ordered WRAM versions (#422)
-
-The [versioned WRAM experiment](versioned-wram.md) recovered parallel
-work on disjoint writes and overlapping stores. A simpler byte-level
-control achieved similar capacity. Occasional dependencies repeatedly
-discarded predicted turns and starved audio in the player. Keep the
-existing runtime and deployment. Related to #138 and #288.
 
 ## Rejected slave SH-2 Worker projection
 
