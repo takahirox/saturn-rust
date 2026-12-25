@@ -111,8 +111,10 @@ const shell = $("player-shell");
 const stage = shell.querySelector(".player-stage");
 const options = $("player-options");
 const direction = $("direction");
+const slideInput = $("slide-input");
 const filter = $("display-filter");
 const preferences = readPreferences();
+slideInput.checked = preferences.slideInput !== false;
 const syncStartup = $("sync-startup");
 syncStartup.checked = preferences.syncClock !== false;
 let coldBootPending = false;
@@ -300,7 +302,7 @@ function unlockGameAudio(event) {
 function rememberPlayer() {
   savePreferences({
     muted: audio.muted, volume: volumeSlider.valueAsNumber, filter: filter.value,
-    direction: direction.value, padsVisible,
+    direction: direction.value, slideInput: slideInput.checked, padsVisible,
   });
 }
 filter.addEventListener("change", rememberPlayer);
@@ -398,6 +400,10 @@ direction.addEventListener("change", () => {
   updatePads();
   rememberPlayer();
 });
+slideInput.addEventListener("change", () => {
+  releaseTouchInput();
+  rememberPlayer();
+});
 $("toggle-pads").addEventListener("click", () => {
   padsVisible = touchControls.hidden;
   updatePads();
@@ -455,18 +461,30 @@ function resetStick() {
   stick.removeAttribute("style");
 }
 
+// Touch targeting can snap a press in a gap to a nearby button. Capture
+// then keeps reporting the original target even over a different circle.
+function faceButtonAt(event) {
+  return document.elementFromPoint(event.clientX, event.clientY)?.closest(".face-buttons button");
+}
+
 // If a menu opens over a held finger, Chromium can synthesize a click on
 // the newly exposed action at lift-off, even after pointerdown was cancelled.
 touchControls.addEventListener("touchstart", event => {
-  if (event.target.closest("#dpad, [data-mask]")) event.preventDefault();
+  if (event.cancelable && event.target.closest("#dpad, .face-buttons, [data-mask]")) event.preventDefault();
+}, { passive: false });
+// Chromium can snap a gap tap to a button and send a noncancelable touchstart.
+touchControls.querySelector(".face-buttons").addEventListener("touchend", event => {
+  if (event.cancelable) event.preventDefault();
 }, { passive: false });
 touchControls.addEventListener("pointerdown", event => {
   if (event.button !== 0 || !acceptsTouchInput()) return;
-  const target = event.target.closest("#dpad") || event.target.closest("[data-mask]");
+  const face = event.target.closest(".face-buttons");
+  const target = face ? faceButtonAt(event) : event.target.closest("#dpad") || event.target.closest("[data-mask]");
+  // Preserve display focus even when a neutral gap starts no gesture.
+  if (face || target) event.preventDefault();
   if (!target) return;
-  event.preventDefault(); // Preserve display focus and suppress synthetic mouse activation.
   if (document.activeElement !== screen) screen.focus({ preventScroll: true });
-  const touch = { target, mask: 0 };
+  const touch = { target, mask: 0, slide: face && slideInput.checked };
   if (target === dpad && direction.value !== "dpad") {
     // One thumb owns the stick. Other pointers can still hold any Saturn buttons.
     if ([...touches.values()].some(held => held.origin)) return;
@@ -487,8 +505,10 @@ touchControls.addEventListener("pointerdown", event => {
 });
 touchControls.addEventListener("pointermove", event => {
   const touch = touches.get(event.pointerId);
-  if (touch?.target !== dpad) return;
-  touch.mask = moveDirection(touch, event);
+  if (!touch) return;
+  if (touch.target === dpad) touch.mask = moveDirection(touch, event);
+  else if (touch.slide) touch.mask = Number(faceButtonAt(event)?.dataset.mask ?? 0);
+  else return;
   updateTouchMask();
 });
 for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
@@ -1220,6 +1240,8 @@ matchMedia("(orientation: portrait)").addEventListener("change", releaseTouchInp
 // browser chrome changes height while the user scrolls down to Media.
 let lastWidth;
 const playerLayout = new ResizeObserver(() => {
+  // Safe-area changes can move the controls without a window resize.
+  releaseTouchInput();
   arrangeStage();
   const width = stage.clientWidth;
   const focused = document.activeElement;

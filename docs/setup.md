@@ -208,8 +208,13 @@ keyboard mapping uses I/K/J/L directions, U/O/P for A/B/C and Right Shift for
 Start; X/Y/Z/L/R require a gamepad. Standard Gamepad input is supported on both
 ports. Focus loss releases held input. Hiding the tab suspends running playback,
 which resumes when you return. On coarse-pointer screens, the Player 1 touch
-controller provides the same thirteen digital controls. Slide across its D-pad for
-diagonals. Touch, keyboard and physical gamepad can be held together. Standard
+controller provides the same thirteen digital controls. The player starts with
+**Fixed joystick** and **Slide input** enabled. In **More**, you can choose
+**D-pad** or **Floating joystick** independently of slide input. Slide between face buttons
+to switch presses or into a gap to release. With slide input off, the first
+button stays pressed until you lift your finger. Touch, keyboard and physical
+gamepad can be held together.
+
 Every video mode is presented at 4:3, as on a television; resolution changes
 do not resize the picture.
 
