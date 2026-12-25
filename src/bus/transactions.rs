@@ -559,6 +559,10 @@ pub(super) struct Transactions {
     #[cfg(test)]
     fast_dma_clocks: u64,
     #[cfg(test)]
+    scu_vram_words: u64,
+    #[cfg(test)]
+    scu_vram_waited: u32,
+    #[cfg(test)]
     dmac_prefixes: [u64; 9],
     #[cfg(test)]
     dmac_units: u64,
@@ -2771,6 +2775,78 @@ impl Bus {
         }
         Some(words * 3)
     }
+    /// As `fast_scu_words`, into VDP2 VRAM. Each halfword write waits for
+    /// a CPU access timing as its grant finds the raster, which stands
+    /// still until the devices catch up at `limit`: every write of the
+    /// span waits the same clocks, and the renderer is flushed once.
+    fn fast_scu_vram_words(&mut self, limit: u32) -> Option<u32> {
+        if limit <= 3
+            || !self.fast_running
+            || !self.fast_bus_free()
+            || self.transactions.lock.is_some()
+            || self.onchip[0].inhibits_external_bus()
+            || self.onchip[0].external_bus_width(HIGH_WRAM) != 4
+            || self.transactions.scu_units.iter().any(Option::is_some)
+            || !self.no_pipeline_wait()
+            || self.onchip.iter().any(|c| c.monitors_external_bus())
+        {
+            return None;
+        }
+        let (channel, src, dst, words) = self
+            .scu
+            .b_bus_words(self.transactions.scu_read_ahead, VRAM..VRAM + 0x80000)?;
+        let write = self
+            .raster
+            .vram_wait_clocks(self.vdp2.cpu_access_slots(dst), 0)
+            .saturating_add(1);
+        let unit = write.saturating_mul(2).saturating_add(1);
+        // The access timings are those of one half of VRAM.
+        let words = words
+            .min((limit - 1) / unit)
+            .min(((dst | 0x3_FFFF) + 1 - dst) / 4);
+        if words == 0 {
+            return None;
+        }
+        self.scu.take_b_bus_words(channel, words);
+        if self.external_owner.get().is_some() {
+            self.release_external_bus();
+        }
+        // No write moves the raster: flush once for all of them.
+        self.before_video_write();
+        let offset = (dst - VRAM) as usize;
+        for k in 0..words {
+            let at = src + 4 * k;
+            // Read-ahead hides waits, but the BSC still sees the address
+            // and consumes the wait latch at each grant.
+            self.onchip[0].external_access(at, 4, false, true, true);
+            self.onchip[0].take_wait_clocks();
+            self.main_clocks = self.main_clocks.wrapping_add(1);
+            let value = self.read::<4>(at).expect("aligned high RAM");
+            self.main_clocks = self.main_clocks.wrapping_add(u64::from(2 * write));
+            let to = offset + 4 * k as usize;
+            self.vdp2.vram[to..to + 4].copy_from_slice(&value);
+        }
+        #[cfg(any(test, feature = "video-worker"))]
+        if self.video_domain.is_some() {
+            self.send_vram(offset..offset + 4 * words as usize);
+        }
+        // Each read consumes its channel's credit and clears all others.
+        // Both halfwords replenish it before the next unit.
+        self.transactions.scu_read_ahead = [0; 3];
+        self.transactions.scu_read_ahead[channel] = 2 * write;
+        #[cfg(any(test, feature = "sound-worker"))]
+        {
+            self.sound_rendezvous.next_id += u64::from(words * 3);
+            self.sound_rendezvous.active_id = self.sound_rendezvous.next_id;
+        }
+        #[cfg(test)]
+        {
+            self.transactions.fast_dma_clocks += u64::from(words * unit);
+            self.transactions.scu_vram_words += u64::from(words);
+            self.transactions.scu_vram_waited += u32::from(write > 1);
+        }
+        Some(words * unit)
+    }
     /// SCU DMA from the CD block's data port to High Work RAM: two A-bus
     /// halfword reads and one longword write a unit. With no competitor,
     /// external monitor or intervening event, take the longwords that
@@ -2872,6 +2948,7 @@ impl Bus {
         if self.scu.dma_pending()
             && let Some(clocks) = self
                 .fast_scu_words(limit)
+                .or_else(|| self.fast_scu_vram_words(limit))
                 .or_else(|| self.fast_scu_cd_words(limit))
         {
             self.grant_bus_transaction();
@@ -5860,6 +5937,296 @@ mod settled_dmac_grant_tests {
             assert_eq!(candidate.read32(SCU + 0xa4).unwrap() & 0xa00, 0xa00);
             assert_eq!(candidate.transactions.fast_dma_clocks > 0, eligible);
         }
+    }
+    // Cycle pattern words of banks A0 and B0, one half of VRAM each:
+    // E is a CPU timing, 4 and 0 are reads of the displayed bitmap.
+    const OPEN: [u16; 4] = [0xEEEE; 4];
+    const BUSY: [u16; 4] = [0x0000; 4];
+    const MIXED: [u16; 4] = [0x4E4E, 0x44EE, 0xEEE0, 0x0000];
+    const HIGH: [u16; 4] = [0x4EE4, 0x0000, 0xEEEE, 0x0000];
+    const SHOWN: [u16; 4] = [0x4444, 0xEEEE, 0xEEEE, 0xEEEE];
+    const LATE: [u16; 4] = [0x44EE, 0x4444, 0xEEEE, 0xEEEE];
+    const RARE: [u16; 4] = [0x4444, 0x444E, 0xEEEE, 0xEEEE];
+    const INTO_BUSY: [u16; 4] = [0xEEEE, 0xEEEE, 0x4444, 0x4444];
+    // Row 100 of the bitmap, and a place on it ahead of the beam.
+    const ROW: u32 = 100 * 1024;
+    const AHEAD: u32 = ROW + 480;
+    /// (TVMD, cycle patterns, destination offset, starting line, video
+    /// transport, stride, refresh timer)
+    type Upload = (u16, [u16; 4], u32, u16, bool, u32, Option<(u32, u32)>);
+    /// An SCU upload of 3072 bytes from High Work RAM into VDP2 VRAM,
+    /// begun in the middle of a line. NBG0 shows the start of VRAM as an
+    /// opaque 512-dot RGB bitmap, so each written halfword is one dot.
+    fn bitmap_upload(single: bool, case: Upload) -> Bus {
+        use crate::devices::VDP2;
+        const BSC: u32 = 0xFFFF_FFE0;
+        let (mode, cycles, offset, line, transport, stride, refresh) = case;
+        let mut bus = Bus::default();
+        if transport {
+            assert!(bus.enable_video_transport(true));
+        }
+        bus.set_fast_running(true);
+        bus.transactions.single_dma_beat = single;
+        bus.onchip[0].write32(BSC + 4, 0xA55A_00FC).unwrap();
+        if let Some((control, compare)) = refresh {
+            bus.onchip[0].write32(BSC, 0xA55A_0000 | control).unwrap();
+            bus.onchip[0].write32(BSC + 12, 0xA55A_0048).unwrap();
+            bus.onchip[0]
+                .write32(BSC + 24, 0xA55A_0000 | compare)
+                .unwrap();
+            bus.onchip[0].write32(BSC + 20, 0xA55A_0000).unwrap();
+            bus.onchip[0].write32(BSC + 16, 0xA55A_0008).unwrap();
+        }
+        bus.write16(VDP2, mode).unwrap();
+        bus.write16(VDP2 + 0x20, 0x0101).unwrap();
+        bus.write16(VDP2 + 0x28, 0x0032).unwrap();
+        bus.write16(VDP2 + 0xF8, 7).unwrap();
+        bus.write16(VDP2 + 0x78, 1).unwrap();
+        bus.write16(VDP2 + 0x7C, 1).unwrap();
+        for (k, pattern) in cycles.into_iter().enumerate() {
+            // CYCA0 and CYCB0.
+            let register = VDP2 + 0x10 + [0, 2, 8, 10][k];
+            bus.write16(register, pattern).unwrap();
+        }
+        // Reach the middle of the chosen line with the display mode
+        // latched.
+        while bus.raster.fields == 0 || bus.raster.line != line {
+            bus.fast_advance(64).unwrap();
+        }
+        bus.fast_advance(800).unwrap();
+        assert_eq!(bus.raster.line, line);
+        for k in 0..1024 {
+            bus.write32(HIGH_WRAM + 4 * k, 0xda00_b100 + 0x10001 * k)
+                .unwrap();
+        }
+        for (register, value) in [
+            (0, HIGH_WRAM),
+            (4, VRAM + offset),
+            (8, 3072),
+            (12, stride),
+            (20, 0x10107),
+            (16, 0x101),
+        ] {
+            bus.write32(SCU + register, value).unwrap();
+        }
+        bus
+    }
+    /// A span composes the line up to the beam before its writes. With one
+    /// access timing in eight the beam overtakes the writes: a dot written
+    /// behind it shows a field later, as with single beats, wherever on the
+    /// line the transfer starts and whichever beat ends a window.
+    #[test]
+    fn relaxed_scu_vram_upload_composes_the_line_before_its_writes() {
+        let mut taken = 0;
+        for dot in 200..330 {
+            let case = (0x8000, RARE, ROW + 2 * dot, 100, false, 0x101, None);
+            let (mut candidate, mut reference) =
+                (bitmap_upload(false, case), bitmap_upload(true, case));
+            for step in 0.. {
+                let clocks = if step % 6 == 5 { 64 } else { 1 };
+                candidate.fast_advance(clocks).unwrap();
+                reference.fast_advance(clocks).unwrap();
+                assert_eq!(candidate.main_clocks, reference.main_clocks);
+                if reference.raster.line > 101 {
+                    break;
+                }
+            }
+            assert!(
+                candidate.vdp2.framebuffer() == reference.vdp2.framebuffer(),
+                "{dot}"
+            );
+            taken += candidate.transactions.scu_vram_words;
+        }
+        assert!(taken > 0);
+    }
+    /// An SCU transfer from High Work RAM into VDP2 VRAM takes whole
+    /// longwords and equals the single beats at every cut: in a bank the
+    /// CPU owns, in a displayed bank where each write waits for an access
+    /// timing, across the two halves of VRAM and their timings, with and
+    /// without the video transport, with a refresh timer, an SH-2 that
+    /// owned the external bus, a channel that preempts it and a stride
+    /// the path refuses. A bitmap screen shows the destination: the
+    /// picture is that of single beats, written behind and ahead of the
+    /// beam.
+    #[test]
+    fn relaxed_scu_vram_upload_preserves_each_visible_bus_boundary() {
+        let (mut taken, mut waited, mut pictures) = (0, 0, 0);
+        // (TVMD, cycle patterns, destination offset, starting line, video
+        // transport, stride, refresh timer, eligible)
+        for (mode, cycles, offset, line, transport, stride, refresh, eligible) in [
+            (0x8000, BUSY, 0x100, 0, false, 0x101, None, true),
+            (0x8000, OPEN, 0x100, 0, true, 0x101, None, true),
+            (0x8000, MIXED, 0x3_FE00, 0, false, 0x101, None, true),
+            (0x8000, MIXED, 0x3_FE00, 100, true, 0x101, None, true),
+            (0x8002, HIGH, 0x3_FF00, 221, true, 0x101, None, true),
+            (0x8002, BUSY, 0x7_FC00, 30, false, 0x101, None, true),
+            (0x8000, MIXED, 0x100, 0, false, 0x102, None, false),
+            (0x8000, BUSY, 0x100, 262, true, 0x101, None, true),
+            // The bitmap rows of lines 100 to 102, from the middle of 100.
+            (0x8000, SHOWN, ROW, 100, false, 0x101, None, true),
+            (0x8000, SHOWN, ROW, 100, true, 0x101, None, true),
+            (0x8000, LATE, ROW, 100, false, 0x101, Some((4, 40)), true),
+            (0x8000, SHOWN, ROW, 100, true, 0x101, Some((4, 9)), true),
+            (
+                0x8000,
+                OPEN,
+                0x100,
+                50,
+                false,
+                0x101,
+                Some((0x7F0, 57)),
+                true,
+            ),
+            // From a half the CPU owns into one whose writes wait for
+            // the blank.
+            (0x8000, INTO_BUSY, 0x3_FF00, 100, false, 0x101, None, true),
+            // One access timing in eight: the beam overtakes the writes
+            // of line 100, which then show a field later.
+            (0x8000, RARE, AHEAD, 100, false, 0x101, None, true),
+            (0x8000, RARE, AHEAD, 100, true, 0x101, None, true),
+        ] {
+            let case = (mode, cycles, offset, line, transport, stride, refresh);
+            let (mut candidate, mut reference) =
+                (bitmap_upload(false, case), bitmap_upload(true, case));
+            let mut renderers = [
+                super::super::video_queue::Renderer::default(),
+                super::super::video_queue::Renderer::default(),
+            ];
+            let window = offset as usize & !0xFFF;
+            let window = window..(window + 0x2000).min(0x80000);
+            let blank = candidate.vdp2.framebuffer().ok();
+            // The pictures are compared until the field after the
+            // transfer has been composed.
+            let shown = offset >> 10 == 100;
+            let mut done = None;
+            for step in 0..40_000 {
+                let clocks = if done.is_some() {
+                    256
+                } else {
+                    [1, 3, 4, 11, 17, 2, 64, 256][step % 8]
+                };
+                for (bus, renderer) in [&mut candidate, &mut reference]
+                    .into_iter()
+                    .zip(&mut renderers)
+                {
+                    if step == 40 {
+                        // A new, higher-priority channel can preempt the upload.
+                        for (offset, value) in [
+                            (0, HIGH_WRAM + 2048),
+                            (4, VRAM + offset + 0x1400),
+                            (8, 64),
+                            (12, stride),
+                            (20, 7),
+                            (16, 0x101),
+                        ] {
+                            bus.write32(SCU + 0x40 + offset, value).unwrap();
+                        }
+                    }
+                    if step % 23 == 9 {
+                        // An SH-2 used the external bus since the last beat.
+                        bus.claim_external_bus(Processor::Slave);
+                    }
+                    bus.fast_advance(clocks).unwrap();
+                    for chunk in bus.take_video_chunks() {
+                        renderer.replay_bytes(&chunk).unwrap();
+                    }
+                    if transport {
+                        assert!(renderer.vram()[window.clone()] == bus.vdp2.vram[window.clone()]);
+                    }
+                }
+                assert_eq!(candidate.main_clocks, reference.main_clocks, "{step}");
+                assert_eq!(candidate.raster.counters(), reference.raster.counters());
+                assert!(candidate.transactions.active == reference.transactions.active);
+                assert!(candidate.same_active_cpu_transfers(&reference));
+                assert_eq!(candidate.external_owner, reference.external_owner);
+                candidate.onchip[0].assert_cached_read_bus_matches(&reference.onchip[0]);
+                assert_eq!(candidate.fast_vdp1_busy, reference.fast_vdp1_busy);
+                assert_eq!(candidate.fast_writes, reference.fast_writes);
+                assert!(candidate.vdp2.vram[window.clone()] == reference.vdp2.vram[window.clone()]);
+                assert_eq!(
+                    candidate.transactions.scu_read_ahead,
+                    reference.transactions.scu_read_ahead
+                );
+                assert_eq!(
+                    candidate.sound_rendezvous.next_id,
+                    reference.sound_rendezvous.next_id
+                );
+                for offset in [0, 4, 0x40, 0x44, 0x7c, 0xa4] {
+                    assert_eq!(
+                        candidate.read32(SCU + offset),
+                        reference.read32(SCU + offset)
+                    );
+                }
+                if shown && step % 8 == 7 {
+                    let [a, b] = if transport {
+                        [&renderers[0], &renderers[1]].map(|r| r.framebuffer().ok())
+                    } else {
+                        [&candidate, &reference].map(|bus| bus.vdp2.framebuffer().ok())
+                    };
+                    assert!(a == b, "{mode:#x} {cycles:x?} {offset:#x} {step}");
+                    pictures += u32::from(a.is_some() && a != blank);
+                }
+                if !reference.scu.dma_pending() {
+                    let fields = reference.raster.fields;
+                    if !shown || *done.get_or_insert(fields) + 2 <= fields {
+                        break;
+                    }
+                }
+            }
+            assert!(!candidate.scu.dma_pending());
+            assert_eq!(candidate.read32(SCU + 0xa4).unwrap() & 0xa00, 0xa00);
+            let words = candidate.transactions.scu_vram_words;
+            assert_eq!(words > 0, eligible, "{mode:#x} {cycles:x?} {offset:#x}");
+            assert_eq!(reference.transactions.scu_vram_words, 0);
+            taken += words;
+            // A span whose writes wait takes more than three clocks a word.
+            waited += u64::from(candidate.transactions.scu_vram_waited);
+        }
+        assert!(
+            taken > 5000 && waited > 0 && pictures > 0,
+            "{taken} {waited} {pictures}"
+        );
+    }
+    /// The whole longwords of an upload stop at the end of VDP1 VRAM: the
+    /// framebuffer behind it is another port.
+    #[test]
+    fn relaxed_scu_upload_stops_at_the_end_of_vdp1_vram() {
+        let make = |single| {
+            let mut bus = Bus::default();
+            bus.set_fast_running(true);
+            bus.transactions.single_dma_beat = single;
+            bus.onchip[0].write32(0xFFFF_FFE4, 0xA55A_00FC).unwrap();
+            for k in 0..32 {
+                bus.write32(HIGH_WRAM + 4 * k, 0x5a00_b100 + 0x10001 * k)
+                    .unwrap();
+            }
+            for (offset, value) in [
+                (0, HIGH_WRAM),
+                (4, vdp1::FRAMEBUFFER - 32),
+                (8, 96),
+                (12, 0x101),
+                (20, 7),
+                (16, 0x101),
+            ] {
+                bus.write32(SCU + offset, value).unwrap();
+            }
+            bus
+        };
+        let (mut candidate, mut reference) = (make(false), make(true));
+        for step in 0..400 {
+            let clocks = [1, 3, 64, 4, 11][step % 5];
+            assert_eq!(
+                candidate.fast_advance(clocks),
+                reference.fast_advance(clocks)
+            );
+            assert_eq!(candidate.main_clocks, reference.main_clocks);
+            assert_eq!(candidate.fast_vdp1_busy, reference.fast_vdp1_busy);
+            assert_eq!(candidate.read32(SCU + 0xa4), reference.read32(SCU + 0xa4));
+        }
+        assert!(!reference.scu.dma_pending() && !candidate.scu.dma_pending());
+        assert!(candidate.vdp1.vram == reference.vdp1.vram);
+        assert!(candidate.vdp1.draw_buffer_mut()[..64] == reference.vdp1.draw_buffer_mut()[..64]);
+        assert!(candidate.transactions.fast_dma_clocks > 0);
     }
     /// An SCU transfer from the CD block's data port takes whole longwords
     /// before the next device edge and equals the single beats at every

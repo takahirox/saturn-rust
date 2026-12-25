@@ -9998,3 +9998,102 @@ Limits:
   ordinary step replaces it, but a lean idle iteration that follows such
   a step is not learned, and the applied and executed CPUs differ in
   that one field until then.
+
+## Whole longwords of an SCU DMA into VDP2 VRAM (#443)
+
+Panzer Dragoon's opening movie uploads each picture from High Work RAM
+into VDP2 VRAM with a direct SCU level-0 DMA (`060Dxxxx`/`060Exxxx` to
+`05E3xxxx`–`05E5xxxx`, address add `101H`). Relaxed playback took whole
+longwords for an upload into VDP1 VRAM (`fast_scu_words`) and from the CD
+data port (#361), but this one went through the ordinary arbiter beat by
+beat: a sample of the board thread in the movie spent about 55% in
+`grant_bus_transaction`, `advance_bus_transaction`,
+`complete_bus_transaction`, `write_from`, `Vdp2::cpu_access_slots` and
+the SCU's cycle preparation.
+
+`fast_scu_vram_words` (`src/bus/transactions.rs`) takes the longwords
+that complete strictly before the next device event in one step, under
+the conditions of `fast_scu_words`: the bus is free, no CPU, DMAC,
+refresh or external monitor is waiting, the channel stands at a whole
+longword with a stride of `101H` and nothing buffered, and its source
+read is pipelined behind the previous unit's writes. A longword is one
+credited read clock and two halfword writes of one clock each plus the
+wait for a CPU access timing (`Raster::vram_wait_clocks`). Devices, the
+raster among them, catch up only at the next device event, so every
+write of a span finds the raster where the first did and waits the same
+clocks; the span is bounded with that unit and the renderer is flushed
+once. A span stops at the boundary between the two halves of VRAM, whose
+cycle patterns differ, before the last longword of the transfer, and at
+the end of High Work RAM. `Scu::take_vdp1_words` is now the VDP1 case of
+`Scu::b_bus_words`, which both paths share.
+
+Panzer Dragoon, no input after the BIOS clock screen, lean tier, native
+on an M4 Max that was busy with other work, both builds run at the same
+time. Board time a field in milliseconds, per 1,000 fields:
+
+| Fields | main, median / 95th / mean | this change, median / 95th / mean | mean |
+| --- | --- | --- | --- |
+| 0–2,999 (before the movie) | 1.2–2.4 / 2.8–4.9 / 1.9–2.4 | 1.1–2.3 / 2.7–4.9 / 1.8–2.3 | −4…−7% |
+| 3,000 | 6.2 / 16.2 / 7.3 | 3.2 / 7.9 / 4.0 | −46% |
+| 4,000 | 8.4 / 16.3 / 12.0 | 3.8 / 7.9 / 5.5 | −54% |
+| 5,000 | 8.4 / 16.7 / 11.6 | 3.7 / 7.9 / 5.2 | −55% |
+| 6,000 | 12.9 / 16.6 / 12.2 | 3.8 / 7.9 / 5.6 | −55% |
+| 7,000 | 16.0 / 42.6 / 17.0 | 3.9 / 8.1 / 5.6 | −67% |
+| 8,000 | 8.7 / 17.0 / 11.7 | 3.8 / 8.0 / 5.3 | −55% |
+
+The rows before the movie differ by what two concurrent runs on a busy
+host differ. In the movie a span carries 36 longwords on average. After
+the change a sample of the board thread shows about 30% in the SH-2
+tier, 16% in bus transactions with the spans among them, 12% in Sound
+and 6% in VDP1.
+
+In the web player in Chrome, unthrottled, both builds at the same time,
+three windows of ten seconds from field 3,600: both present 59.7 to 59.9
+fields a second; the playback Worker is busy for 0.71 to 0.75 of the
+time before and 0.37 to 0.39 after, the video Worker for 0.23 and 0.16,
+and the 95th percentile of the presentation interval is 27 ms and 23 ms.
+No throttled or phone measurement was taken.
+
+Code R's route has the same kind of upload. Both builds at the same
+time, board time a field, mean of 1,000 fields: 6.9 to 2.8 ms from field
+2,000, 6.0 to 2.6 ms from 3,000 and 11.8 to 3.8 ms from 8,000; the other
+windows differ by −9% to +11%, which is what the host's other work
+moves them. Chaos Seed is unchanged (within 3% in every window).
+
+### Compatibility
+
+Nine local retail routes give the same per-field digest of CPU
+instruction counts, CPU registers, framebuffer and PCM, the same picture
+hash and the same hash of the VDP1 command table as `main` in every
+field: Machi (9,100 fields), Chaos Seed (6,000), Virtua Fighter 2 (3,300
+and a 5,000-field fight route), Code R (8,200), Shining Force III
+(9,700), Fighting Vipers (4,000) and Panzer Dragoon (6,000 fields into
+the game and 9,000 of the opening movie).
+
+`relaxed_scu_vram_upload_preserves_each_visible_bus_boundary` runs a
+3,072-byte upload under sixteen combinations of display resolution,
+cycle patterns of the two halves, destination, starting line, video
+transport, refresh timer and stride, with a second channel that preempts
+it and a slave CPU that claims the external bus between beats, and
+compares with single beats after every step: the board clock, raster
+counters, the active transfer, the external bus owner, the BSC's read
+bus state, the read-ahead credits, the sound rendezvous identifiers, SCU
+registers and VRAM, on the board and as the renderer replays it. Six
+cases show the destination as a bitmap screen and compare the composed
+picture until the field after the transfer.
+`relaxed_scu_vram_upload_composes_the_line_before_its_writes` starts the
+upload at 130 places on the line being drawn, under one access timing in
+eight, and compares the picture of that line.
+`relaxed_scu_upload_stops_at_the_end_of_vdp1_vram` covers the shared
+bound of the VDP1 path. Sixteen of nineteen deliberate faults fail a
+test. Three pass:
+
+- a read-ahead credit of two clocks instead of twice the write, and
+  leaving the other channels' credits alone: the credit is only tested
+  for zero and taken by the read that follows the span, and a channel
+  can only reach a span after a write of its own cleared the others;
+- leaving out the flush before the span. The single beats flush before
+  each write and the span does it once. The same omission in the block
+  path of #374 passes its tests too: the operands of the dots between
+  the last flush and the beam were acquired by the clock, and no case
+  was found in which the later VRAM contents reach them.
