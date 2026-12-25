@@ -64,8 +64,9 @@ landscape, use **Play** and **More** on the left and the speaker and
 fullscreen buttons on the right. The same layout applies in fullscreen and
 in the installed app. Very small windows can require scrolling.
 
-On touch screens, **Slide input** is on by default. Slide between the
-X/Y/Z and A/B/C buttons to switch presses. Move into a gap to release and
+On touch screens, **Slide input** is on by default. You can start in a gap
+or just beside the X/Y/Z and A/B/C buttons, then slide onto a button to
+press it. Slide between buttons to switch presses. Move into a gap to release and
 back onto a button to press again. Use multiple fingers for simultaneous
 presses. Turn off **Slide input** in **More** to hold the original button
 until you lift your finger. L and R sit above the thumb controls and Start
@@ -73,7 +74,9 @@ sits below the face buttons.
 
 Open **More** to choose **Fixed joystick** (default, move from the center),
 **Floating joystick** (drag from where you touch) or **D-pad** (slide for
-diagonals). Both sticks send eight digital directions at normal speed.
+diagonals). You can start beside the pad in all three modes. Slide onto
+the D-pad or fixed stick to engage it. The floating stick measures movement
+from your first touch. Both sticks send eight digital directions at normal speed.
 The browser remembers both input settings when storage is available.
 Use **Hide touch pads** or **Show touch pads** in the same menu, including
 in fullscreen.
