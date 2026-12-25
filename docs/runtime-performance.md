@@ -10333,8 +10333,9 @@ blocked local DMA write was off in it):
   and restores a hold from High RAM.
 - `lean_whole_units_end_a_block_at_the_exact_scheduler_s_clock`: against
   the exact scheduler lean playback is never behind and at most one unit
-  ahead at every step over 46 refresh set-ups. It ends the block at the
-  exact scheduler's clock in 45 of them and one clock early in one. The
+  ahead at every step, over 46 set-ups from High RAM beside the 166 from
+  Low RAM. From High RAM it ends the block at the exact scheduler's
+  clock in 45 of them and one clock early in one. The
   last unit of a block is not a whole one, and from High RAM its relaxed
   beats can end a clock early; the single beats that `main` uses for the
   whole block end up to 24 clocks early in the same set-ups.
