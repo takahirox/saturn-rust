@@ -6791,14 +6791,6 @@ On mixed dual-CPU CRT playback at unity audio rate the hybrid delivered
 The experiment was rejected. Its source and measurements live outside
 the runtime. Related to #138 and #288.
 
-## Hot-block SH-2-to-Wasm experiment (#279)
-
-The generated blocks improved a dense ALU guest by 59.1% in a same-binary
-comparison. Paced Prism Courier playback presented 59.79–59.85 fields/s
-per launch across the production baseline and both experiment settings,
-with zero audio underflows. The experiment was rejected for
-production adoption. See the [evaluation, correctness checks and reproduction steps](validation-issue-279.md).
-
 ## Ordered WRAM versions (#422)
 
 The [versioned WRAM experiment](versioned-wram.md) recovered parallel
@@ -6806,6 +6798,14 @@ work on disjoint writes and overlapping stores. A simpler byte-level
 control achieved similar capacity. Occasional dependencies repeatedly
 discarded predicted turns and starved audio in the player. Keep the
 existing runtime and deployment. Related to #138 and #288.
+
+## Hot-block SH-2-to-Wasm experiment (#279)
+
+The generated blocks improved a dense ALU guest by 59.1% in a same-binary
+comparison. Paced Prism Courier playback presented 59.79–59.85 fields/s
+per launch across the production baseline and both experiment settings,
+with zero audio underflows. The experiment was rejected for
+production adoption. See the [evaluation, correctness checks and reproduction steps](validation-issue-279.md).
 
 ## Bounded optimistic dual-SH-2 execution (#412)
 
