@@ -8759,6 +8759,10 @@ measured on a phone and not judged by ear.
 
 ## Counted polling loops in lean playback (#354)
 
+The [shared WRAM experiment (#426)](shared-wram-polling.md) tests longer
+unrolled probes on main and in the archived #412 runtime. A saved pipeline
+difference after exact stepping rules out the measured extension.
+
 A picture transition of Sound Novel Machi runs about 34 fields in which
 the master SH-2 retires 180,000 to 215,000 instructions instead of 50,000
 to 65,000. A trace of executed program counters showed where they go: the
