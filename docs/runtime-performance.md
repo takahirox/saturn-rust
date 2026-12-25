@@ -6795,6 +6795,15 @@ On mixed dual-CPU CRT playback at unity audio rate the hybrid delivered
 The experiment was rejected. Its source and measurements live outside
 the runtime. Related to #138 and #288.
 
+## Ordered SH-2 value validation (#423)
+
+[Value checks at each slave turn](sh2-value-validation.md) recovered
+all 9,582,934 slave instructions in the identical-store benchmark.
+Intermittent restoration more than doubled the time for the same
+work versus stock. The normal deployment also lacks the isolation
+needed by the mailbox. Reject the experiment and retain the existing
+scheduler. Related to #138 and #288.
+
 ## Hot-block SH-2-to-Wasm experiment (#279)
 
 The generated blocks improved a dense ALU guest by 59.1% in a same-binary
