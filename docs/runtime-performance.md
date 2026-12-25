@@ -6780,6 +6780,14 @@ already fails on main 4af2a21.
 
 Related to #138 and #17. Private media and raw captures stay local.
 
+## Ordered WRAM versions (#422)
+
+The [versioned WRAM experiment](versioned-wram.md) recovered parallel
+work on disjoint writes and overlapping stores. A simpler byte-level
+control achieved similar capacity. Occasional dependencies repeatedly
+discarded predicted turns and starved audio in the player. Keep the
+existing runtime and deployment. Related to #138 and #288.
+
 ## Adaptive SH-2 synchronization (#413)
 
 The [hybrid experiment](hybrid-synchronization.md) tested conservative
@@ -6790,14 +6798,6 @@ On mixed dual-CPU CRT playback at unity audio rate the hybrid delivered
 59.9 fields/s and the #412 optimistic batches delivered 59.9–61.5.
 The experiment was rejected. Its source and measurements live outside
 the runtime. Related to #138 and #288.
-
-## Ordered WRAM versions (#422)
-
-The [versioned WRAM experiment](versioned-wram.md) recovered parallel
-work on disjoint writes and overlapping stores. A simpler byte-level
-control achieved similar capacity. Occasional dependencies repeatedly
-discarded predicted turns and starved audio in the player. Keep the
-existing runtime and deployment. Related to #138 and #288.
 
 ## Hot-block SH-2-to-Wasm experiment (#279)
 
