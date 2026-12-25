@@ -128,7 +128,8 @@ keepAwake.addEventListener("change", event => {
 });
 // Retry denied or revoked locks on a fresh gesture, never on held input.
 document.addEventListener("click", event => {
-  if (event.isTrusted && workerPlayback === "running" && !event.target.closest(".wake-lock")) syncWakeLock(true);
+  // Controller gestures retry on pointerup, whether or not a click follows.
+  if (event.isTrusted && workerPlayback === "running" && !event.target.closest(".wake-lock, #touch-controls")) syncWakeLock(true);
 });
 screen.addEventListener("keydown", event => {
   if (event.isTrusted && !event.repeat) syncWakeLock(true);
@@ -515,7 +516,10 @@ touchControls.addEventListener("pointermove", event => {
 });
 for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) {
   touchControls.addEventListener(type, event => {
-    if (type === "pointerup" && event.pointerType !== "mouse" && touches.has(event.pointerId)) unlockGameAudio(event);
+    if (type === "pointerup" && touches.has(event.pointerId)) {
+      if (event.pointerType !== "mouse") unlockGameAudio(event);
+      if (event.isTrusted) syncWakeLock(true);
+    }
     if (touches.get(event.pointerId)?.origin) resetStick();
     if (touches.delete(event.pointerId)) updateTouchMask();
   });

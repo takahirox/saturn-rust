@@ -131,13 +131,41 @@ export async function wakeLockPlayback(browser, url) {
     await page.evaluate(() => { wake.failRelease = false; });
     await play.click();
     await check(8, 1, "lock active.");
+
+    // Retry once on lift-off, even if a drag suppresses the click or a tap
+    // produces a click after the request has already been denied.
+    await page.evaluate(() => { wake.lock.revoke(); wake.deny = true; });
+    const pad = page.locator("#dpad");
+    await pad.scrollIntoViewIfNeeded();
+    const box = await pad.boundingBox();
+    const touch = (type, x) => cdp.send("Input.dispatchTouchEvent", {
+      type, touchPoints: x === undefined ? [] : [{ x: box.x + box.width * x, y: box.y + box.height / 2 }],
+    });
+    await touch("touchStart", .2);
+    await touch("touchMove", .8);
+    await fields();
+    await check(8, 0, "unavailable");
+    await touch("touchEnd");
+    await fields();
+    await check(9, 0, "unavailable");
+    const buttonA = page.locator('[data-mask="64"]');
+    await buttonA.tap();
+    await fields();
+    await check(10, 0, "unavailable");
+    await page.evaluate(() => { wake.deny = false; });
+    await buttonA.tap();
+    await check(11, 1, "lock active.");
+    await page.evaluate(() => wake.lock.revoke());
+    await pad.locator(".right").tap();
+    await check(12, 1, "lock active.");
+
     await play.click();
-    await check(8, 0, "inactive");
+    await check(12, 0, "inactive");
     await transition("pagehide");
     await transition("pageshow");
     await page.waitForFunction(() => document.getElementById("main").getAttribute("aria-busy") === "false");
     assert.equal(await play.textContent(), "Resume");
-    await check(8, 0, "inactive");
+    await check(12, 0, "inactive");
     assert.equal(await page.evaluate(() => wake.peak), 1);
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
