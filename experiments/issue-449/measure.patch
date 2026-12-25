@@ -1,0 +1,71 @@
+diff --git a/scripts/benchmark-player.mjs b/scripts/benchmark-player.mjs
+--- a/scripts/benchmark-player.mjs
++++ b/scripts/benchmark-player.mjs
+@@ -201 +201 @@
+-  await page.goto(origin + (values.cpu ? "/?cpu=timed" : ""));
++  await page.goto(origin + (values.cpu ? "/?cpu=timed" : "/?"+(process.env.MARK449?"mark":"")+(process.env.DELAY449?"delay":"")));
+@@ -273,2 +273,22 @@
+-    if (document.querySelector("#direct") && self.directTest?.includes("observe")) {
+-      const track=document.querySelector("#direct").captureStream().getVideoTracks()[0];
++    if (location.search.includes("delay")) {
++      const audio=m.client.onAudio.bind(m.client);
++      m.client.onAudio=async packet=>{
++        await audio(packet);
++        if(packet.sequence%9===0) await new Promise(resolve=>setTimeout(resolve,24));
++      };
++    }
++    const stock=location.search.includes("mark");
++    if (stock || self.directTest?.includes("observe")) {
++      const canvas=document.querySelector(stock?"#screen":"#direct");
++      const track=canvas.captureStream().getVideoTracks()[0];
++      state.raf=[];
++      const sample=new OffscreenCanvas(128,16).getContext("2d",{willReadFrequently:true});
++      function poll(){
++        sample.drawImage(canvas,0,0);
++        const bytes=sample.getImageData(0,8,128,1).data;
++        let id=0;
++        for(let i=0;i<8;i++) id|=Number(bytes[4*(16*i+8)]>127)<<i;
++        state.raf.push([id,performance.now()]);
++        requestAnimationFrame(poll);
++      }
++      requestAnimationFrame(poll);
+@@ -309,0 +330,4 @@
++        if(stock) for(let i=0;i<8;i++) {
++          ctx.fillStyle=(packet.sequence>>i)&1?"white":"black";
++          ctx.fillRect(16*i,0,16,16);
++        }
+@@ -371,0 +396 @@
++              event.sampleMs=packet.started-event.start;
+@@ -386,0 +412,4 @@
++        // A size change can invalidate an already submitted #445 prefix.
++        // The final software image is an additional write in that case.
++        if (packet.direct && packet.stats.reason==="software" && packet.stats.dirty)
++          packet.stats.extraUpload=4*packet.width*(packet.stats.softwareRows??packet.height);
+@@ -435 +464,3 @@
+-  await page.waitForFunction(warmup => playbackMeasurement.fields() >= warmup-40 || document.getElementById("error").textContent, warmup, {timeout:Math.max(240000,warmup*1000/15)});
++  // Arm the in-page boundary callback before fast unpaced runs can
++  // overtake a round trip through Playwright's animation-frame polling.
++  if (!values.unpaced) await page.waitForFunction(warmup => playbackMeasurement.fields() >= warmup-40 || document.getElementById("error").textContent, warmup, {timeout:Math.max(240000,warmup*1000/15)});
+@@ -473,0 +505,3 @@
++      if (f.updated!==undefined && (!Number.isInteger(f.updated) || f.updated<0 ||
++          f.updated>f.height || f.retained!==f.height-f.updated))
++        throw Error("invalid final source retention");
+@@ -476 +510 @@
+-      if (f.completed && f.dirty && (!f.dispatch || f.upload!==1576*f.dirty || f.copies || f.transfers))
++      if (f.completed && f.dirty && (!f.dispatch || f.upload!==1576*f.dirty+128*(f.wide??0)+(f.extraUpload??0) || f.copies || f.transfers))
+@@ -485 +519,2 @@
+-    return { metrics, direct:(s.direct??0)-before.direct,
++    const generations=frames.map(f=>[f.sequence,f.sourceId,f.outputId,f.depth,f.dirty,f.gpuRows,f.composed,f.motion,f.odd,f.height,f.updated,f.retained]);
++    return { generations, metrics, direct:(s.direct??0)-before.direct,
+@@ -492 +527 @@
+-      totals:Object.fromEntries(["commands","completed","render","early","overlap","transport","alloc","uniform","crtCheck","dirty","retained","capture","dispatch","waits","transfers","copies","reuse","upload","writes","read","restored","replayMs","output","wait","pass","pack","uploadMs","submit","bitmap","map"].map(k=>[k,frames.reduce((n,f)=>n+(f[k]??0),0)])),
++      totals:Object.fromEntries(["sampled","identical","created","resolved","gpuRows","rgbaRows","composed","fallback","rotation","nonRGB","split","fences","validated","notified","motion","reference","odd","rawCheck","preparing","materialize","critical","admission","softwareRows","commands","completed","render","early","overlap","transport","alloc","uniform","crtCheck","dirty","updated","retained","capture","dispatch","waits","transfers","copies","reuse","upload","writes","read","restored","replayMs","output","wait","pass","pack","uploadMs","submit","bitmap","map"].map(k=>[k,frames.reduce((n,f)=>n+(f[k]??0),0)])),
+@@ -494,2 +529,3 @@
+-      full:frames.filter(f=>f.dirty===224).length,
+-      partial:frames.filter(f=>f.dirty>0 && f.dirty<224).length, adapter:frames.find(f=>f.adapter)?.adapter,
++      unchanged:frames.filter(f=>f.updated===0).length,
++      full:frames.filter(f=>(f.updated??f.dirty)===(f.height??224)).length,
++      partial:frames.filter(f=>(f.updated??f.dirty)>0 && (f.updated??f.dirty)<(f.height??224)).length, adapter:frames.find(f=>f.adapter)?.adapter,
+@@ -522 +558 @@
+-    return {inputs:s.inputs,fault:s.fault,observed:s.observed, sequences:s.observed.length?s.frames.map(f=>f.sequence):[],
++    return {inputs:s.inputs,fault:s.fault,observed:s.observed, raf:s.raf, sequences:s.observed.length?s.frames.map(f=>f.sequence):[],

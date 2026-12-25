@@ -10265,7 +10265,6 @@ retail routes are compared once a field, not once a slice.
 Not measured: the web player and a phone with this change. The
 comparison with Ymir is of one input route on one host.
 
-
 ## Whole DMAC units from High Work RAM (#453)
 
 The larger part of the bus share that #451 left is the master's on-chip
