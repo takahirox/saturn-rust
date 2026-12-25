@@ -600,6 +600,11 @@ pub struct Bus {
     dmac_terminal_words: u64,
     #[cfg(test)]
     skip_blocked_local_dma_write: bool,
+    /// A running digest of the arbiter at the end of every relaxed slice,
+    /// kept when a test sets it (see `fold_slice_digest`).
+    #[cfg(test)]
+    #[serde(skip)]
+    slice_digest: Option<u64>,
     #[cfg(test)]
     skipped_blocked_local_dma_writes: u64,
     #[cfg(test)]
@@ -876,6 +881,8 @@ impl Default for Bus {
             dmac_terminal_words: 0,
             #[cfg(test)]
             skip_blocked_local_dma_write: false,
+            #[cfg(test)]
+            slice_digest: None,
             #[cfg(test)]
             skipped_blocked_local_dma_writes: 0,
             #[cfg(test)]
@@ -1926,6 +1933,8 @@ impl Bus {
         if let Some(completed @ (0x0E | 0x0F)) = command {
             self.change_system_clock(completed == 0x0E);
         }
+        #[cfg(test)]
+        self.fold_slice_digest();
         Ok(command)
     }
     fn advance_fixed_fast(&mut self, clocks: u32) -> Result<Option<u8>, ScuError> {

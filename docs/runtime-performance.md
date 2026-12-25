@@ -10129,3 +10129,138 @@ in board state, replayed VRAM or pictures. Its limits:
   agree with each other and differ from single beats in the DMAC's
   timing in a few of the random cases. It exists without this change
   and was not analysed; #375 records such a drift of single beats.
+
+## SCU spans beside a standing SH-2 DMAC (#451)
+
+After #441 a Fighting Vipers fight has the guest pace of the reference
+(249 changes of the VDP1 command table in 250 fields, as Ymir v0.3.3 on
+the same input route) and about 1.7 times its host cost. Lean tier,
+native on an M4 Max that was busy with other work, both programs at the
+same time, CPU time of one field of a fight from a sampling profile of
+each:
+
+| Part | ours (`a6f0951`) | Ymir v0.3.3, single thread |
+| --- | --- | --- |
+| All threads | 12.3 ms | 7.1 ms |
+| VDP2 composition | 5.3 ms | about 3.3 ms |
+| SH-2 | 1.9 ms | about 1.9 ms |
+| Bus arbitration, SCU DMA and SH-2 DMAC | 2.4 ms | not visible |
+| VDP1 | 1.4 ms | about 0.6 ms |
+| Sound | 0.8 ms | about 0.6 ms |
+
+The picture is 704 by 480 interlaced with RBG0 and three normal screens.
+Ymir's shares are those of its `sample` top-of-stack symbols, grouped by
+name; they are not an ablation. In the web player in Chrome on the same
+machine the playback Worker is busy for 0.68 to 0.86 of a fight and the
+video Worker for 0.52 to 0.69, with 56 to 60 fields a second presented;
+at a CPU slowdown of 2 the player presents 24 to 31.
+
+The bus share is the one a reference does not pay. A count of the
+completed bus transactions of a fight gives, per field:
+
+- about 580 indirect SCU level-0 transfers of 30 bytes, one VDP1 command
+  table each, from High Work RAM into VDP1 VRAM: 5,800 longword reads,
+  three of each transfer for its table entry, 8,100 halfword writes and
+  1,150 byte reads and writes;
+- 896 sixteen-byte units of the master's DMAC from High Work RAM into
+  VDP2 VRAM (CHCR `5E01H`) and 1,024 longword units into VDP1 VRAM (CHCR
+  `5A01H`): 4,600 longword reads and 9,200 halfword writes.
+
+`fast_scu_words` took none of the SCU longwords: it asked for a bus free
+of everything else, and whenever one of these transfers is pending a
+DMAC block is in progress. The DMAC cannot move meanwhile. Its next unit
+waits for an external beat, or its last write waits in the buffer for
+the bus, and `allocate_bus_transaction` grants a pending SCU cycle
+before a DMAC that does not own the bus; the allocator passes such a
+DMAC by without preparing or accepting anything. `Bus::dmac_stands`
+names that state from the allocator's own conditions and
+`Bus::scu_precedes_dmac` lets `fast_scu_words` take its longwords beside
+it. The spans into VDP2 VRAM and from the CD data port still ask for a
+free bus.
+
+Per field of a fight the SCU's halfword writes through the arbiter fall
+from 8,100 to 1,720 and its longword reads from 5,800 to 2,600. Board
+time a field over 6,000 fields of the route, both builds at the same
+time, the lower mean of three runs each:
+
+| Fields | main | this change |
+| --- | --- | --- |
+| 2,000–3,899 (first fight) | 9.46 ms | 8.96 ms (−5.3%) |
+| 5,500–5,999 (second fight) | 8.74 ms | 8.30 ms (−5.0%) |
+| 4,050–5,049 (between fights) | 4.04 ms | 4.11 ms (+1.7%) |
+| 1,700–1,899 (loading) | 4.87 ms | 4.98 ms (+2.1%) |
+
+Five such comparisons of three runs each, on slightly different forms
+of the predicate, gave −4.5 to −6.2% in the fights and +1.4 to +2.8%
+outside them. Outside a fight `fast_scu_words` is entered about 30 times
+a field, against 6,000 in one, so the change adds no work there; the
+difference was not traced further and may be the placement of the code
+around it. The runs include the harness's own per-field digest. No
+browser measurement of the change was taken.
+
+### Compatibility
+
+Nine local retail routes give the same per-field digest of CPU
+instruction counts, CPU registers, framebuffer and PCM, the same picture
+hash and the same hash of the VDP1 command table as `main` in every
+field: Fighting Vipers (6,000 fields), Machi (9,100), Chaos Seed
+(6,000), Virtua Fighter 2 (3,300 and a 5,000-field fight route), Code R
+(8,200), Shining Force III (9,700) and Panzer Dragoon (6,000 fields into
+the game and 9,000 of the opening movie).
+
+### Evidence and limits
+
+`relaxed_scu_upload_passes_a_standing_dmac` runs twenty-two set-ups
+with the new path and with a test-only flag that makes
+`scu_precedes_dmac` refuse, which is `main`. A DMAC copies sixteen-byte,
+longword, word and byte units from High or Low Work RAM into VDP2 or
+VDP1 VRAM, in cycle-steal or burst mode, on the master, the slave or
+both, or from and to the free-running timer, while SCU transfers of 30
+to 64 bytes into VDP1 VRAM follow each other, direct or through an
+indirect table of one or two entries. Each set-up runs in two runtimes:
+as a build without tests arbitrates, where a DMAC whose last write waits in
+the buffer is passed by, and with that switched off, as the bus tests
+have it by default. A digest of the arbiter, both on-chip units, the SCU
+and the clocks is compared at every step, and the whole serialised bus
+at every sixteenth and at every start. Spans are taken beside the DMAC
+in every set-up as a shipped build arbitrates; with the switch off none
+is taken beside a DMAC that reads the timer, whose on-chip beat needs no
+external bus and does not stand. In seven set-ups the DMAC is cancelled
+and started again in the middle of every third transfer. A relaxed guest
+cannot do that, because both CPUs are held while an SCU transfer is
+pending; those set-ups only reach more states of the arbiter.
+`relaxed_scu_upload_passes_a_standing_dmac_under_a_running_cpu` repeats
+the comparison on a whole machine in both tiers, arbitrating as a
+shipped build: an original guest loop starts its DMAC again whenever its
+block has ended and stores to High Work RAM and to the B-bus meanwhile,
+and an SCU transfer, direct or indirect, starts at every H-blank. The
+same digest is folded at the end of every relaxed slice
+(`Bus::fold_slice_digest`) and compared after every field with the
+CPUs and the whole bus. The guest does not rewrite its DMAC inside a
+block: that stops relaxed playback on `main` as well (#454).
+
+Twenty faults were injected into the two predicates, one at a time,
+against these tests. Six fail one: a buffered DMAC write taken as
+standing without its retained wait, or never taken as standing; a DMAC
+with an internal request; an idle DMAC journal taken as standing
+whatever else; and the loss of the active grant or of the refresh
+request, which both tests catch. Fourteen pass: an owning DMAC, a DMAC
+in reset, a waiting on-chip beat and a write not yet accepted; the
+other DMAC, a CPU's buffered write on either processor and the need for
+any standing DMAC; an on-chip cycle in flight, a CPU group, the reset
+owner and drains, and a CPU's pending write, waiting request or vector
+fetch. Each of the fourteen only widens the span, and neither the
+set-ups above nor the guest loop reach a state where it decides: the
+allocator grants an owning DMAC and starts an on-chip beat before a span
+is asked for, and it serves a pending SCU transfer before any CPU. They
+are the allocator's and `fast_bus_free`'s own conditions and are kept
+for that reason; that each is needed is not shown.
+
+An independent review compared the two paths over about 440 random
+programs of both DMACs and the SCU at the bus level, in both runtimes,
+and over 21 machine runs with a per-slice digest, and found no
+difference; its findings on the tests are the ones closed above. The
+retail routes are compared once a field, not once a slice.
+
+Not measured: the web player and a phone with this change. The
+comparison with Ymir is of one input route on one host.
