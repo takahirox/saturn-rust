@@ -5,12 +5,17 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import { chromium } from "playwright";
 
+import { helpers, instrument, packageName } from "./policies.mjs";
+
 const read = (file) => readFile("experiments/hybrid/" + file);
 const assets = new Map();
 for (const [key, dir] of [
   ["base", "target/base"],
+  ["opt", "target/opt/web"],
+  ["look", "target/look/web"],
   ["test", "target/lab/web"],
 ]) {
+  await helpers(assets, key, "/" + key);
   const names = [
     "playback-client",
     "playback-worker",
@@ -30,25 +35,18 @@ for (const [key, dir] of [
   assets.set("/" + key + "/check.js", await read("check.js"));
   assets.set("/" + key + "/", Buffer.from("<!doctype html><title>SH-2 comparison</title>"));
 }
-assets.set("/test/helper.js", await read("helper.js"));
 const server = createServer((req, res) => {
   const { pathname, searchParams } = new URL(req.url, "http://localhost");
   let asset = assets.get(pathname);
   if (!asset || req.method !== "GET") return res.writeHead(404).end();
   if (pathname.endsWith("playback-worker.js")) {
     const policy = Number(searchParams.get("policy"));
-    let js = asset.toString();
-    if (policy)
-      js = js.replace(
-        "machine = new Emulator();",
-        `machine = new Emulator(); self.link = await (await import("./helper.js")).attach(machine,${policy});`,
-      );
-    asset = Buffer.from(
-      js.replace(
-        "coreHashes: machine.",
-        "worker:self.link?.stats, counts:machine.hybrid_stats?.(), regions:machine.region_stats(), coreHashes: machine.",
-      ),
-    );
+    const js = instrument(asset.toString(), policy);
+    asset = Buffer.from(js.replace("coreHashes: machine.", `
+      worker:self.samplePolicy(), regions:machine.region_stats(),
+      dma:${searchParams.has("dma") ? `[0x0601c000, 0x0601c100].map(base =>
+        Array.from({length:15}, (_, i) => machine.read_long(base + 4*i)))` : "null"},
+      coreHashes: machine.`));
   }
   res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
   res.setHeader("Cross-Origin-Embedder-Policy", "require-corp");
@@ -72,11 +70,11 @@ async function trial(guest, policy, { mode = "lean", fault = "", warm = 0, field
   try {
     const errors = [];
     page.on("pageerror", (e) => errors.push(e.message));
-    await page.goto(origin + (policy ? "/test/" : "/base/"));
+    await page.goto(origin + "/" + packageName(policy) + "/");
     const encoded = (await readFile("target/guests/" + guest + ".bin")).toString("base64");
     const result = await page.evaluate(
       async (options) => {
-        const { encoded, policy, warm, fields, mode } = options;
+        const { encoded, policy, warm, fields, mode, guest } = options;
         const rom = Uint8Array.from(atob(encoded), (c) => c.charCodeAt(0));
         if (!fields)
           return new Promise((resolve, reject) => {
@@ -91,7 +89,7 @@ async function trial(guest, policy, { mode = "lean", fault = "", warm = 0, field
         const Host = Worker;
         self.Worker = class extends Host {
           constructor(url, opts) {
-            super(url + "?policy=" + policy, opts);
+            super(url + "?policy=" + policy + (guest === "dmac-bus" && !warm ? "&dma" : ""), opts);
           }
         };
         const times = [],
@@ -101,13 +99,13 @@ async function trial(guest, policy, { mode = "lean", fault = "", warm = 0, field
         const stream = [];
         const accept = (pcm) => {
           audio += pcm.length / 2;
-          if (!warm) stream.push(...pcm);
+          if (!warm && fields === 4) stream.push(...pcm);
         };
         const client = new PlaybackClient({
           directPresentation: true,
           onFrame: (f) => {
             times.push(performance.now());
-            if (!warm) hashes.push([f.fields, f.clocks, hash(f.pixels)]);
+            if (!warm && fields === 4) hashes.push([f.fields, f.clocks, hash(f.pixels)]);
           },
           onAudio: (f) => {
             packets++;
@@ -142,12 +140,12 @@ async function trial(guest, policy, { mode = "lean", fault = "", warm = 0, field
           const after = await client.inspect();
           await settle();
           const elapsed = performance.now() - start;
-          if (!warm) hashes.push([packets, hash(stream)]);
+          if (!warm && fields === 4) hashes.push([packets, hash(stream)]);
           const gaps = times
             .slice(warm)
             .map((t, i) => t - (i ? times[warm + i - 1] : start))
             .sort((a, b) => a - b);
-          const { worker, counts, regions, soundTransport, peakPendingFrames, ...state } = after;
+          const { worker, regions, soundTransport, peakPendingFrames, ...state } = after;
           return {
             state,
             hashes,
@@ -160,7 +158,11 @@ async function trial(guest, policy, { mode = "lean", fault = "", warm = 0, field
             prior: before.worker,
             regions: Array.from(regions),
             soundJobs: soundTransport.jobs,
-            counts: counts && Array.from(counts, (x, i) => x - before.counts[i]),
+            start: [before.frames, before.clocks, before.instructions, before.slaveInstructions],
+            end: [state.frames, state.clocks, state.instructions, state.slaveInstructions],
+            irq: [state.exceptions - before.exceptions, state.slaveExceptions - before.slaveExceptions],
+            initialDma: before.dma,
+            counts: worker?.counts.map((x, i) => policy >= 6 ? x : x - before.worker.counts[i]),
           };
         } finally {
           client.close();
@@ -188,9 +190,14 @@ const guests = [
   "dmac-bus",
   "slave-raster",
 ];
+const golden = (await readFile("tests/fixtures/dmac-bus.tsv", "utf8"))
+  .trim()
+  .split(/\s+/)
+  .map((x) => parseInt(x, 16));
 try {
   if (process.argv[2] === "bench") {
     for (const guest of [
+      "dma-active",
       "cpu-single",
       "cpu-dual",
       "dual-poll",
@@ -201,12 +208,15 @@ try {
       "timed",
       "resident",
     ]) {
-      const mode = guest === "timed" ? "timed" : "lean";
-      const warm = guest === "resident" ? 72 : 8,
-        fields = 32;
-      const input = guest === "timed" ? "cpu-dual" : guest;
+      const active = guest === "dma-active";
+      const mode = active || guest === "timed" ? "timed" : "lean";
+      const warm = active ? 0 : guest === "resident" ? 72 : 8,
+        fields = active ? 1 : 32;
+      const input = active ? "dmac-bus" : guest === "timed" ? "cpu-dual" : guest;
       const order = [0, 1, 2, 3];
       if (["phases", "cpu-dual", "conflict"].includes(guest)) order.push(4);
+      order.push(5);
+      if (mode === "timed" || guest === "resident") order.push(6, 7);
       let baseline;
       for (const policy of [...order, ...order.reverse()]) {
         const { state, hashes, ...r } = await trial(input, policy, { mode, warm, fields });
@@ -218,17 +228,20 @@ try {
           assert(r.counts.slice(0, 3).every((n) => n > 0));
           assert(r.counts[3] > 3 && r.counts[6] > 0 && r.counts[13] > 0);
         }
-        if (policy && guest === "cpu-dual") assert(r.counts[5] > 0 && r.worker.early > r.prior.early);
-        baseline ??= [state, r.pcm];
-        assert.deepEqual([state, r.pcm], baseline, guest);
+        if (policy > 0 && policy < 5 && guest === "cpu-dual") assert(r.counts[5] > 0 && r.worker.early > r.prior.early);
+        if (active) {
+          assert.deepEqual(r.initialDma, [Array(15).fill(0), Array(15).fill(0)]);
+          assert.deepEqual(state.dma, [golden, golden]);
+          assert.deepEqual(r.irq, [8, 8]);
+        }
+        assert.equal(r.start[0], warm);
+        assert.equal(r.end[0], warm + fields);
+        baseline ??= [state, r.pcm, r.start];
+        assert.deepEqual([state, r.pcm, r.start], baseline, guest);
         print({ guest, policy, warm, fields, ...r });
       }
     }
   } else {
-    const golden = (await readFile("tests/fixtures/dmac-bus.tsv", "utf8"))
-      .trim()
-      .split(/\s+/)
-      .map((x) => parseInt(x, 16));
     for (const guest of guests) {
       for (const mode of ["lean", "timed", "exact"]) {
         const reference = await trial(guest, 0, { mode });
