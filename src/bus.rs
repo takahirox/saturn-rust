@@ -240,6 +240,12 @@ pub trait Memory {
     fn relaxed_hold(&self, _address: u32, _width: u32, _write: bool) -> bool {
         false
     }
+    /// Relaxed playback: an armed break comparison may match this data
+    /// access. The instruction declines, and the ordinary step makes the
+    /// access with the comparison.
+    fn relaxed_watched(&self, _address: u32, _write: bool) -> bool {
+        false
+    }
     /// Two aligned MAC.L reads already checked by `relaxed_memory`. A miss leaves
     /// both replacement updates to the normal, ordered bus accesses.
     fn relaxed_mac_pair(&self, _a: u32, _b: u32) -> Option<[i64; 2]> {
@@ -636,6 +642,11 @@ pub struct Bus {
     lean_debt: [Cell<u32>; 2],
     /// The CPU whose relaxed run is issuing accesses.
     fast_issuer: Cell<Processor>,
+    /// The break comparisons each CPU's direct tier last ran under, which
+    /// its operands can meet. Every run of the tier arms it anew from the
+    /// UBC, so it is no state.
+    #[serde(skip)]
+    fast_watch: [Cell<crate::onchip::ubc::DataWatch>; 2],
     /// Lines the master's pace map has refilled.
     lean_refills: Cell<u64>,
     /// Relaxed playback: a write strobed the slave's input capture and the
@@ -894,6 +905,7 @@ impl Default for Bus {
             })),
             lean_debt: Default::default(),
             fast_issuer: Cell::new(Processor::Master),
+            fast_watch: Default::default(),
             lean_refills: Cell::new(0),
             lean_units: false,
             slave_strobed: false,
@@ -1303,6 +1315,28 @@ impl Bus {
     /// can observe its issue, so fetches skip the UBC.
     pub(crate) fn relaxed_tier_allowed(&self, processor: Processor) -> bool {
         self.onchip[processor as usize].relaxed_tier_allowed()
+    }
+    /// Arm the direct tier for a run of this CPU. `None`: a break
+    /// comparison observes every instruction and the tier cannot run.
+    /// Otherwise it can: each operand that meets an armed data comparison
+    /// declines (see `Memory::relaxed_watched`). `Some(true)`: the
+    /// comparisons differ from those of the CPU's last run, so iterations
+    /// learned under them may hold an operand that now declines.
+    pub(crate) fn arm_direct_tier(&self, processor: Processor) -> Option<bool> {
+        let watch = self.onchip[processor as usize].direct_tier_watch()?;
+        Some(self.fast_watch[processor as usize].replace(watch) != watch)
+    }
+    /// Lean playback can issue both CPUs from its tier. While a comparison
+    /// observes every instruction of one, each takes the ordinary step,
+    /// whose fetches the bypassed caches would all send to the bus.
+    pub(crate) fn lean_tier_available(&self) -> bool {
+        !self.onchip.iter().any(OnChip::break_observes_instructions)
+    }
+    /// The direct tier can run this CPU under the comparisons of its last
+    /// run, so iterations learned then still decline nowhere.
+    pub(crate) fn direct_tier_armed(&self, processor: Processor) -> bool {
+        self.onchip[processor as usize].direct_tier_watch()
+            == Some(self.fast_watch[processor as usize].get())
     }
     pub(crate) fn set_fast_video(&mut self, enabled: bool) {
         if self.fast_video == enabled {
@@ -3863,6 +3897,12 @@ impl Memory for CpuBus<'_> {
     #[inline(always)]
     fn relaxed_issue(&self) {
         self.bus.onchip[self.processor as usize].count_cached_instructions(1);
+    }
+    #[inline(always)]
+    fn relaxed_watched(&self, address: u32, write: bool) -> bool {
+        self.bus.fast_watch[self.processor as usize]
+            .get()
+            .meets(address, write)
     }
     #[inline(always)]
     fn relaxed_hold(&self, address: u32, width: u32, write: bool) -> bool {

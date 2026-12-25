@@ -197,13 +197,15 @@ impl Cpu {
             return Some(Ok((self.last_clocks, false)));
         }
         let aligned = |address: u32, width: u32, write| {
-            address & (width - 1) == 0 && bus.relaxed_memory(address, write)
+            address & (width - 1) == 0
+                && bus.relaxed_memory(address, write)
+                && !bus.relaxed_watched(address, write)
         };
         // A MOV operand outside RAM and BIOS goes through the ordinary
         // memory operations. Operands the ordinary step latches as address
         // errors, and the SDRAM mode register, decline.
         let route = |address: u32, width: u32, write, pc_relative| {
-            if address & (width - 1) != 0 {
+            if address & (width - 1) != 0 || bus.relaxed_watched(address, write) {
                 return None;
             }
             if bus.relaxed_memory(address, write) {

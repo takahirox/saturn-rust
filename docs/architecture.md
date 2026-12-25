@@ -94,6 +94,10 @@ original values. A retry after hardware reaches CPU readiness completes one
 instruction under the same field-boundary contract as ordinary stepping.
 Independent device work runs at its original acquisition/sample/interrupt edges
 within each device. Bus masters and live user breaks retain detailed scheduling.
+An armed user-break comparison of data accesses leaves the direct tiers running:
+an operand that its address, mask and direction can match takes the ordinary
+step. A comparison of instruction fetches and a pending break keep every
+instruction there.
 Debugger stepping and `run_steps` retain the reference path.
 
 A bounded exception admits uncached word/longword reads of passive VDP1
