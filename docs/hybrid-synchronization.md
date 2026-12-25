@@ -3,7 +3,7 @@
 **Reject this prototype.** It avoided almost all bad predictions on
 alternating workloads but could not recover the cost of synchronizing
 every productive slice. Even with no rollback, the independent dual
-guest ran at about half the throughput of main. In the paced player the
+guest ran at about 40% of main's throughput. In the paced player the
 mixed guest missed both video and unity-rate audio deadlines. No runtime
 code or deployment change is proposed.
 
@@ -30,24 +30,40 @@ instructions have exclusively private inputs. As in the
 the synchronization interval matters. Widening the board's existing
 interval would change guest timing and invalidate the comparison.
 
-At the frozen revision #408, #410, #411 and #412 were open with no fixed
-SH-2 synchronization implementation in main. The two fixed controls use
-the same code and mailbox as the adaptive run. They isolate the conservative
-and optimistic alternatives for this dependence domain. No conclusion
-about every possible implementation of those issues follows.
+Main at the frozen revision had no fixed parallel SH-2 policy. Two
+controls in the hybrid package isolate the effect of switching while
+holding the mailbox and register projection constant. We also rebuilt
+two independent prototypes on that same main revision.
+
+- [#415, optimistic batches](https://github.com/takahirox/saturn-rust/blob/d8e4ce872a22197ed473ab714cd84c1e3d697139/docs/optimistic-sh2.md)
+  implements #412. It can commit whole slave slices with cache state
+  and guarded memory effects. It pipelines batches of up to 16 slices
+  and backs off after repeated failures. It keeps the optimistic
+  algorithm throughout. Every scenario includes this alternative.
+- [#414, conservative lookahead](https://github.com/takahirox/saturn-rust/blob/9714af75dca04764f1528be5141226f9a97cda44/docs/sh2-lookahead.md)
+  implements #408. Both CPUs must be in closed cache-resident scalar
+  loops with no pending bus or device hazard. We tested both the fixed
+  single slice and the cost-sensitive planner (up to six proven slices)
+  on timed CPU and DMA, resident and long RGB playback. The other
+  windows end by field 60. The lean tier cannot hand over before 64
+  resident fields and #408 explicitly declines all lean slices.
+  Forcing timed mode there would change the reference work.
+
+The original comparison used four policies. The conservative projection
+uses the private dependency horizon discussed in #411.
 
 - **Main** runs the unmodified package. In the experimental package a
   serial decision publishes nothing. The master can still use generated
   code. The existing tier selection, lookahead in Sound (#388/#390), video
   journal and device ownership remain in force.
-- **Conservative** (#408/#411) proves a private functional prefix as it
+- **Conservative projection** proves a private functional prefix as it
   executes. Starting from copied registers, SR, delayed target, PC and a
   256-byte immutable ROM window, the helper can evaluate scalar operations
   and follow BRA, BT and BF. The first data access, unsupported instruction,
   invalid slot or exit from the image ends lookahead. It makes no
   assumption that the board will issue the entire prefix. Even a proven
   private result can be unnecessary at a deadline or interrupt.
-- **Optimistic** (#412) can cross ordinary `MOV.L @Rm,Rn` by predicting
+- **Optimistic projection** can cross ordinary `MOV.L @Rm,Rn` by predicting
   the old destination value. The actual board performs the read in order
   and compares its value. On failure it keeps the real load, discards the
   remaining trace, and executes from the last committed state. Rollback
@@ -92,15 +108,18 @@ occur in a timed window.
 
 ## Controls and reproducibility
 
-The worktree at `02b26baab8e4ca1ed86a503ec4b76c3452ed54de` had no file
-differences from remote main `d4a8996facada3b8ef334ad263c76330f93449cd`
-when checked on 2026-12-25. Both packages used `scripts/build-web.sh`,
+The comparison used main `d4a8996facada3b8ef334ad263c76330f93449cd`
+on 2026-12-25. The production source matched this revision.
+All four packages used `scripts/build-web.sh`,
 Rust 1.100.1 (20ddd0171), wasm-bindgen 0.2.129 and Binaryen 127. This
 compiler does not select the 1.100.0 branch profile. The packaged Wasm
 variants and JS, guest ROMs, helper and patch have a
 [SHA-256 manifest](../experiments/hybrid/SHA256SUMS). One experimental
-binary serves all nonzero policies. A Clippy annotation added after
-compilation preserves the measured two-byte ROM copy loop. Host was
+binary serves policies 1–4. Each independent prototype uses its own
+archived implementation, including the Worker and mailbox.
+The accelerated Wasm hashes match the original runs for main, hybrid,
+#414 and #415. The rebuilt #415 compatible fallback hash differs from
+its archive. This comparison uses Chrome's tail-call path. Host was
 arm64 macOS 27.2.1 (26B131), Apple M4 Max, 16 CPU cores and 64 GiB,
 Node 26.12.1 and Playwright 1.58.2. No phone, thermal or power data.
 
@@ -132,8 +151,8 @@ rules for production tiers were changed.
 - The ten guests were cpu-single, cpu-dual, mixed-dual, phases, conflict,
   dual-poll (device polling with shared RAM traffic), dual-sh2 (capture
   handshakes and slave restart), cache, dmac-bus and slave-raster.
-  In a separate four-field PlaybackClient run each fixed policy and the
-  hybrid were checked against main with real video and Sound transports.
+  A separate four-field PlaybackClient run checked both fixed projections
+  and the hybrid against main with real video and Sound transports.
   This checks field clocks, frame hashes, CPU and Sound snapshots, PCM
   length and ordered sample hash. Packet boundaries alone differed in
   preliminary tests because delivery is asynchronous. The check settles
@@ -146,7 +165,7 @@ rules for production tiers were changed.
   discarded rows and no applied results. An unavailable helper submitted
   zero jobs. All these first-field observations came from runs checked
   through restore and reset. On the first lean phase field the controller
-  switched 163 times, reused 152,950 ALU results and discarded 666 rows
+  switched 131 times, reused 187,749 ALU results and discarded 666 rows
   on three conflicts.
 
 ### Repository checks
@@ -175,66 +194,113 @@ the pinned shell. These local results do not establish hosted CI status.
 
 ## Fixed-work capacity
 
-Each row ran main, conservative, optimistic, hybrid, then the reverse
-order, inserting short hybrid last in the forward order where shown.
+Each row ran in column order and then in reverse, skipping dashes.
+C and O are the fixed projections, H is hybrid, and the two #408
+columns are single-slice (F) and adaptive lookahead (A).
 Each launch used a fresh browser context. The uncapped harness drives
 the real PlaybackClient in batches of eight with direct presentation
-receipts, video replay, Sound and PCM delivery. It times 32 fields after
-eight warm-up fields (72 for resident), including final inspection and
-settlement. There is no wall-clock audio consumer in this capacity test.
-Final snapshots and PCM counts must match main. The table gives the
-two fields/s observations in chronological order within each cell.
+receipts, video replay, Sound and PCM delivery. Except for the cold DMA
+control, it times 32 fields after eight warm-up fields (72 for resident),
+including final inspection and settlement. There is no wall-clock audio
+consumer in this capacity test.
+Final snapshots and PCM counts matched main in all 118 trials. Each
+cell gives two fields/s observations in chronological order.
 
-| Guest | Main | Conservative | Optimistic | Hybrid | Short hybrid |
-| --- | ---: | ---: | ---: | ---: | ---: |
-| cpu-single | 107.3 / 110.4 | 99.7 / 98.5 | 94.7 / 105.9 | 100.4 / 108.8 | — |
-| cpu-dual | 57.2 / 60.4 | 30.8 / 31.4 | 25.4 / 28.0 | 29.9 / 29.9 | 34.6 / 30.3 |
-| dual-poll | 145.8 / 155.3 | 52.2 / 58.4 | 65.8 / 52.8 | 123.1 / 123.1 | — |
-| phases | 90.4 / 93.1 | 34.4 / 30.1 | 23.6 / 22.5 | 38.3 / 34.2 | 42.3 / 37.7 |
-| conflict | 95.1 / 75.6 | 34.9 / 25.9 | 25.5 / 26.0 | 53.7 / 75.7 | 68.3 / 77.4 |
-| mixed-dual | 52.3 / 56.6 | 32.5 / 27.6 | 29.8 / 28.1 | 25.5 / 26.0 | — |
-| dmac-bus | 1017.2 / 1077.6 | 592.3 / 704.0 | 645.1 / 689.7 | 646.4 / 651.5 | — |
-| timed | 119.8 / 133.8 | 32.7 / 34.5 | 30.9 / 32.4 | 31.6 / 31.2 | — |
-| resident | 193.9 / 175.5 | 43.4 / 34.6 | 34.1 / 33.2 | 31.3 / 35.3 | — |
+| Guest | Main | C | O | H | Short H | #412 | #408 F | #408 A |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| dma-active | 60.9 / 61.9 | 53.6 / 59.6 | 56.7 / 58.6 | 62.7 / 61.8 | — | 55.2 / 53.9 | 59.3 / 59.0 | 57.9 / 58.7 |
+| cpu-single | 118.8 / 145.8 | 107.3 / 129.9 | 102.9 / 125.4 | 116.8 / 116.9 | — | 126.9 / 120.2 | — | — |
+| cpu-dual | 71.8 / 70.7 | 30.7 / 32.3 | 29.5 / 28.4 | 28.2 / 29.3 | 32.1 / 35.5 | 116.3 / 113.3 | — | — |
+| dual-poll | 146.7 / 135.9 | 49.1 / 47.5 | 45.2 / 45.1 | 111.0 / 89.8 | — | 126.9 / 108.5 | — | — |
+| phases | 88.8 / 95.1 | 35.1 / 31.1 | 29.5 / 27.6 | 40.5 / 40.8 | 42.0 / 45.8 | 81.6 / 85.6 | — | — |
+| conflict | 95.9 / 59.4 | 34.9 / 32.0 | 28.9 / 26.8 | 78.5 / 76.5 | 75.4 / 65.7 | 91.1 / 82.6 | — | — |
+| mixed-dual | 58.1 / 58.0 | 33.2 / 21.5 | 26.1 / 18.7 | 27.0 / 28.2 | — | 114.6 / 100.4 | — | — |
+| dmac-bus | 923.5 / 807.1 | 726.3 / 510.6 | 632.3 / 606.2 | 772.4 / 591.8 | — | 767.6 / 762.6 | — | — |
+| timed | 84.8 / 105.5 | 25.1 / 25.3 | 30.1 / 26.2 | 30.5 / 33.7 | — | 175.8 / 126.7 | 35.6 / 27.6 | 109.3 / 113.5 |
+| resident | 133.5 / 181.1 | 36.7 / 37.6 | 25.6 / 32.3 | 27.3 / 31.4 | — | 146.1 / 154.8 | 158.1 / 149.4 | 147.7 / 149.9 |
 
 **Independent compute still paid for synchronization.** Both cpu-dual hybrid runs
 used 56,151 optimistic windows, matching 224 rows per job and applying
 12,215,962 scalar results, with zero conflicts. The mailbox moved
-385,869,672 bytes per 32 fields. Only 5,080–5,401 replies
-were ready when the master finished. Publishing took 76–79 ms,
-collection 429–437 ms (321–333 ms waiting), and policy bookkeeping
-13 ms. Helper computation took about 145 ms, including 9–11 ms on the
-already-ready replies. All the local fetch, timing and guard work still
-had to run. The shorter cap helped more in the forward
-ordering. Both orders remained well below main.
+385,869,672 bytes per 32 fields. 3,047–16,021 replies
+were ready when the master finished. Publishing took 73–91 ms,
+collection 400–452 ms (282–341 ms waiting), and policy bookkeeping
+13–15 ms. Helper computation took 152–164 ms, including 6–35 ms on
+already-ready replies. The shorter cap helped in both orders.
 
-**The faster the master, the less work overlapped.** The timed row
-keeps the relaxed cache and bus model on the same guest. Only 21–74
-hybrid replies arrived early. In the resident row the master executed
-10.9–11.7 million generated instructions cumulatively, with asynchronous
-compilation and identical final guest observations. Just 28–34 hybrid
-replies were early, and collection cost 562–646 ms. In mixed playback
-7,926–7,927 were early but collection still cost 496–504 ms. Sound and
-rendering did not provide a longer CPU dependency horizon.
+**#412 changes the comparison.** On cpu-dual its 3,552 batches
+committed all 56,151 slices and 13,975,360 slave instructions, moving
+11,987,200 bytes. Send and receive timers together totaled about 11 ms.
+Unlike the projection, these commits also avoided repeating the slave's
+issue loop locally. With Sound and video running on mixed-dual, 3,968
+batches still committed every slice, with 14,433,280 bytes of payload.
+The hybrid collected for 489–532 ms there. Both orders put #412 far
+ahead of both main and hybrid on these guests. However, on phases,
+conflict and dual-poll, #412 failed validation on all 608 attempts
+in each trial. Its backoff avoided most transport costs even where it
+committed nothing. The changing shared longword and polling loops are
+poor matches for whole private slices. The results rule out selecting
+the hybrid on the strength of a win over the two fixed projections.
+
+**The available horizon depends on Sound and the CPU tier.** With
+the cache and bus model forced on cpu-dual (timed), only 43 / 28
+hybrid replies arrived early. #408 F committed 56,151 slice pairs
+each time but spent 565 / 680 ms collecting. #408 A sent nothing.
+Its planner stops at one slice when Sound transport is enabled but
+ownership is local. All 56,151 safe plans fell below its minimum of
+two, at 53 / 52 ms planning cost. Its higher throughput here comes
+from declining work. The spread on main cautions against attributing
+small gains to the planner. On resident, neither #408 mode found safe
+work and #412 committed no slices. The master loop includes stores.
+The hybrid recorded 11.68 million generated instructions cumulatively,
+with asynchronous compilation and identical final guest observations.
+Only 62 / 45 replies were early and collection cost 734 / 645 ms.
 
 **Coupling justified backoff.** On phases, fixed optimistic lost
 6,197,514 rows to 28,131 conflicts (50.1% of jobs) each run. Hybrid
 spent about 47% of visits serial, 4% conservative and 49% optimistic.
-It switched 4,230–4,233 times, reused 5.93 million scalar results and
+It switched 4,230 times, reused 5.94 million scalar results and
 lost 19,868 rows to 90 conflicts (0.30% of jobs). Selection and feedback
-cost 11–13 ms, collection 323–351 ms. The short policy improved the
-forward run but its reverse result overlaps the longer policy.
+cost 10–11 ms, collection 288–293 ms. The short policy improved both
+orders slightly.
 Continuous conflict invalidated all 56,151 fixed optimistic jobs,
-discarding 12,465,522 rows. The helper spent 155–157 ms computing those
+discarding 12,465,522 rows. The helper spent 142–150 ms computing those
 jobs, for one applied scalar per job. Hybrid never promoted there.
 On dual-poll all 4,319 hybrid probes were empty. Existing idle handling
 can do better than repeatedly asking a Worker whether a device poll
-is private. The DMA/IRQ diagnostic finished its active transfers during
-warm-up. Its measured window tests idle overhead only. Even without
-a job the instrumented controller cost 8–9 ms in that window. The
-cold differential and golden oracle cover the actual transfers.
+is private.
+
+**Active DMA differs from the sleeping tail.** The timed dma-active
+window starts at reset and ends at field one (449,280 reference clocks,
+737 master and 701 slave instructions). Both initially zero mailboxes
+had to match all 15 independent [golden words](../tests/fixtures/dmac-bus.tsv)
+after the field, including overlapping transfers, the peer handshake and
+eight DMAC IRQ acknowledgments per CPU. Each CPU also took eight
+exceptions within the window. The two hybrid trials each made two
+empty conservative probes, switched four times and ran 1,753 visits
+serially. Collection took 0.120 / 0.135 ms, with no optimistic work or
+rollback. C and O each launched 15 jobs and reused four scalar results.
+O discarded 1,124 rows across eight conflicts. #412 rejected all 19
+attempts and neither #408 mode dispatched. Most of this field is already
+asleep. Its 15.95 / 16.18 ms hybrid and 16.41 / 16.15 ms main times include
+cold execution and inspection, so there is no basis for a sustained DMA
+speedup claim. The warmed dmac-bus row isolates the subsequent idle cost.
 
 ## Paced production player
+
+The rerun replaces the original polling-based warm-up measurements.
+Sampling now occurs in the presentation callbacks for the exact start
+and end fields. The corresponding packets carry Worker counters and CPU
+work at those boundaries. The harness stops issuing fields at the end
+of the window, then Pause drains the owners. The reducer checks both
+field numbers, clocks, master and slave instruction counts and settled
+snapshots across all policies and orders. All 54 trials passed. Separate
+negative controls shifted a field, a clock, an instruction count or a
+visit count in a copy of a single-CPU result. Each failed reduction.
+All mixed single runs started at field
+12 (5,390,592 clocks) and ended at 60 (26,952,448 clocks). The six
+projection and hybrid observations now have 84,226 serial visits each,
+resolving the previous one-visit discrepancy.
 
 Headless Chrome 159.0.8154.113 used the same forward and reverse orders
 in separate launches. Clean Canvas and RGB CRT (ANGLE Metal on M4 Max)
@@ -249,36 +315,50 @@ and can straddle a window. The 3× overload row uses the existing
 benchmark's page throttle and Worker export delays on phases, without
 active guest synthesis. It is a desktop stress control.
 
-| Scenario (warm + measured) | Main | Conservative | Optimistic | Hybrid |
-| --- | ---: | ---: | ---: | ---: |
-| Mixed single, clean, unity (12 + 48) | 59.94 / 59.85 | 59.94 / 59.74 | 59.85 / 59.84 | 59.73 / 59.91 |
-| Mixed dual, clean, unity (12 + 48) | 60.00 / 61.42 | 31.76 / 28.79 | 28.83 / 27.44 | 32.30 / 24.18 |
-| Mixed dual, RGB, unity (72 + 96) | 59.92 / 59.90 | 33.69 / 23.88 | 26.46 / 24.68 | 24.93 / 28.12 |
-| Mixed dual, RGB, normal (12 + 48) | 50.46 / 59.79 | 23.71 / 21.25 | 25.18 / 23.36 | 26.75 / 22.10 |
-| Overload, RGB, unity (12 + 48) | 28.11 / 25.90 | 9.19 / 8.45 | 7.55 / 6.58 | 12.63 / 11.34 |
+| Scenario (warm + measured) | Main | C | O | H | #412 | #408 F | #408 A |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Mixed single, clean, unity (12 + 48) | 60.0 / 59.8 | 59.8 / 59.8 | 59.8 / 59.8 | 59.9 / 59.7 | 61.8 / 59.9 | — | — |
+| Mixed dual, clean, unity (12 + 48) | 60.4 / 59.1 | 39.1 / 31.3 | 30.8 / 27.6 | 31.2 / 25.5 | 59.8 / 60.1 | — | — |
+| Mixed dual, RGB, unity (72 + 96) | 59.9 / 59.9 | 29.0 / 34.3 | 23.9 / 27.5 | 27.0 / 27.5 | 61.5 / 59.9 | 19.8 / 25.4 | 62.1 / 49.0 |
+| Mixed dual, RGB, normal (12 + 48) | 59.9 / 48.5 | 27.6 / 17.0 | 27.9 / 21.8 | 23.6 / 25.5 | 60.0 / 59.8 | — | — |
+| Overload, RGB, unity (12 + 48) | 30.2 / 32.9 | 10.4 / 10.5 | 9.7 / 9.2 | 13.5 / 12.7 | 28.8 / 29.0 | — | — |
 
 Short paced windows include scheduling jitter and can briefly exceed
-60 fields/s. The longer RGB comparison shows the cost directly.
+60 fields/s. All long RGB runs spanned clocks 32,342,784–75,466,496
+and retired 41,925,831 instructions on each SH-2. With Sound running
+remotely, #408 A could commit 123,353 / 123,255 slice pairs in
+24,768 / 24,735 batches. The reverse run still missed audio deadlines.
+#408 F sent all 168,452 slices separately and both runs underflowed.
+#412 committed the same number of slices in 11,904 batches each time.
+It kept pace with main in both orders with no evidence of a consistent
+presentation gain. Its uncapped advantage over hybrid carried through.
 
 | RGB unity trial | Gap p50 / p95 / p99 ms | Board to draw p50 / p95 / p99 ms | Gaps over 33.4 ms | Underflow | First draw ms |
 | --- | --- | --- | ---: | ---: | ---: |
-| Main forward | 16.6 / 17.8 / 18.9 | 7.8 / 9.1 / 9.2 | 0 | 0 | 349 |
-| Hybrid forward | 36.3 / 63.2 / 67.1 | 38.8 / 65.1 / 70.6 | 63 | 99,218 | 499 |
-| Hybrid reverse | 35.0 / 40.7 / 43.2 | 37.4 / 43.0 / 45.5 | 73 | 80,438 | 671 |
-| Main reverse | 16.7 / 17.6 / 18.4 | 8.0 / 9.4 / 10.8 | 0 | 0 | 534 |
+| Main forward | 16.6 / 18.0 / 18.7 | 8.5 / 9.8 / 10.3 | 0 | 0 | 448 |
+| Hybrid forward | 36.8 / 41.5 / 85.6 | 39.2 / 43.4 / 45.8 | 80 | 86,449 | 442 |
+| #412 forward | 16.7 / 19.3 / 24.2 | 15.6 / 18.7 / 21.0 | 0 | 0 | 410 |
+| #408 F forward | 51.8 / 79.3 / 134.7 | 55.4 / 79.5 / 107.4 | 79 | 141,971 | 523 |
+| #408 A forward | 16.7 / 22.4 / 26.1 | 13.1 / 23.5 / 25.4 | 0 | 0 | 661 |
+| #408 A reverse | 19.0 / 27.1 / 100.5 | 23.0 / 29.0 / 33.4 | 1 | 15,717 | 634 |
+| #408 F reverse | 38.2 / 44.5 / 96.8 | 40.7 / 47.9 / 48.7 | 95 | 95,658 | 441 |
+| #412 reverse | 16.8 / 17.2 / 18.2 | 9.8 / 11.4 / 11.8 | 0 | 0 | 441 |
+| Hybrid reverse | 35.1 / 43.7 / 90.3 | 37.4 / 46.1 / 50.7 | 74 | 83,572 | 617 |
+| Main reverse | 16.7 / 17.1 / 21.1 | 9.5 / 10.7 / 15.0 | 0 | 0 | 484 |
 
-Playback Worker Wasm occupancy rose from 40–41% to 98–99% in these
-windows. Video fell from 13% to 7% and Sound from 5% to 3% as fewer
-fields arrived. The helper took 17–18 ms to start. Sampled linear
+Playback Worker Wasm occupancy rose from 42–45% on main to 98–99%
+on hybrid in these windows. Video fell from 14–15% to about 8% and
+Sound from 5–6% to 3% as fewer fields arrived. The hybrid helper
+took 16–21 ms to start. Sampled linear
 memory totaled 25.69 MB on main and 40.37 MB on hybrid. Only 1.90 MB
 was the helper's initial memory. Main and renderer memories also grew
 in the slower runs, which had two Sound handoffs versus one. Wall-time
 checkpoint scheduling remained enabled. These measurements cannot
 attribute all growth to a single cause. In the clean mixed-dual case
 the corresponding totals were 25.69 and 27.66 MB. Normal stretching
-avoided underflow in both hybrid runs but still left 33 and 48 long
+avoided underflow in both hybrid runs but still left 47 and 44 long
 gaps. Under overload every hybrid gap exceeded 33.4 ms and the worse
-p99 reached 179 ms.
+p99 reached 170 ms.
 
 ## Decision and limits
 
@@ -288,7 +368,11 @@ cache and event work on the board. Polling already has fast local
 handling, and generated master code further reduces the time available
 to hide synchronization. The hybrid often beats always requesting
 a helper on coupled inputs. It cannot reliably beat even the simpler
-fixed helper on compute, and falls far short of the sequential owner.
+fixed projection on compute, and falls far short of both the sequential
+owner and #412 on independent and mixed work. The results support
+rejecting this hybrid. Adoption of either independent prototype is
+outside the scope of this experiment.
+
 The slower runs also show what underflow protection can hide if only
 audio glitches are counted.
 
