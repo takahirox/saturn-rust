@@ -6,7 +6,7 @@ shift 3
 mkdir -p "$results"
 if [ "$#" = 0 ]; then
   set -- cpu-dual/free mixed-dual/free cpu-single/free producer/free consumer/free \
-    dual-poll/free cpu-dual/timed mixed-dual/canvas mixed-dual/crt jit-dual/jit
+    dual-poll/free shared-poll/free cpu-dual/timed mixed-dual/canvas mixed-dual/crt jit-dual/jit
 fi
 for spec do
   guest=${spec%/*}

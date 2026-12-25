@@ -80,12 +80,29 @@ before the second slave turn. It compares serialized machines after the
 first commit and after serial recovery. Cases include a changed operand
 (RAW), an earlier read of the last committed store followed by another
 write on the page (WAR plus conservative invalidation), WAW, overwritten
-instruction, cache purge, same-turn outstanding bus clocks at a different
-address, SCU DMA start, unmasked HBlank, and manual reset. For the negative
-control the test substitutes a fresh page guard while keeping the old
+instruction, cache purge, two uncached reads of distinct WRAM lines at the
+same issue clock, SCU DMA start, unmasked HBlank, and manual reset.
+For the negative control the test substitutes a fresh page guard while keeping the old
 prediction. The slave then loads the wrong R4 and the independent register
 comparison detects it. The test also checks that discarded clocks are
 positive for each forced rollback.
+
+The grant case checks the external owner and outstanding clocks for each
+CPU before rejecting the predicted suffix. A second test runs the actual
+timed field scheduler with both CPUs ready at clock zero. Each loads a
+different uncached longword (`0x26003000` and `0x26004000`) and sleeps. With the
+instruction line warm, the last data owner must be the slave. The Worker
+declines the timed access, and both values, issue clocks and serialized
+machines agree with serial execution. Reversing CPU order in a disposable
+build left the master as owner and failed the test. This checks the
+relaxed scheduler's functional grants, without claiming exact bus phases.
+
+The native port now drops both channel ends on failure. The timeout test
+withholds a real prediction for the two-second receive deadline, then
+re-enables speculation on a fresh machine at the same deadline with a
+changed operand. The old reply cannot be sent, and the replacement Worker
+commits R4 = 0x4444 with serial-equivalent state. Removing channel retirement
+reproduced R4 = 0 in the test.
 
 The native example compares scheduler on/off in one binary over six fields
 per guest and tier. It compares both CPU states, clocks, rendered pixels,
@@ -174,7 +191,7 @@ compiled-loop guest stays interpreted here.
 | Mixed 68k, SCSP and VDP | 57.7 | 90.7 | 90.1 | 57.8 | 13,975,111 |
 | Master stores, slave loads | 94.4 | 87.3 | 87.2 | 94.5 | 0 |
 | Slave stores, master loads | 96.8 | 141.6 | 139.1 | 95.6 | 9,582,933 |
-| Dual polling | 157.3 | 159.0 | 158.5 | 166.4 | 0 |
+| On-chip polling | 157.3 | 159.0 | 158.5 | 166.4 | 0 |
 | Inactive slave | 140.2 | 138.2 | 138.3 | 139.4 | 0 |
 | Resident master | 101.1 | 127.0 | 132.4 | 104.9 | 13,975,111 |
 
@@ -197,7 +214,7 @@ region compilation during measurement. Use the player rows for JIT effects.
 | Mixed | 54.53 | 76.05 | 73.72 | 54.33 |
 | Master stores | 83.66 | 78.12 | 77.37 | 84.08 |
 | Slave stores | 82.63 | 120.04 | 117.41 | 90.22 |
-| Dual polling | 152.19 | 140.56 | 136.88 | 154.79 |
+| On-chip polling | 152.19 | 140.56 | 136.88 | 154.79 |
 | Inactive slave | 125.21 | 128.95 | 124.94 | 115.05 |
 | Resident master | 94.77 | 103.07 | 92.48 | 93.71 |
 
@@ -219,7 +236,7 @@ presentation can be limited by host display and queue backpressure.
 | Resident master, free | 59.91 | 59.91 | 59.92 | 58.63 | 122,830 | 0 |
 | Master stores, free | 68.88 | 71.87 | 68.65 | 67.15 | 0 | 1,406 |
 | Slave stores, free | 67.36 | 63.02 | 64.23 | 67.18 | 128,093 | 0 |
-| Dual polling, free | 61.47 | 61.08 | 61.80 | 60.23 | 0 | 1,387 |
+| On-chip polling, free | 61.47 | 61.08 | 61.80 | 60.23 | 0 | 1,387 |
 | Inactive slave, free | 61.80 | 62.75 | 62.32 | 68.34 | 0 | 0 |
 
 All 40 measured windows rendered audio, with zero reported underflow,
@@ -266,6 +283,62 @@ committed 10,780,843 instructions but sent the updated page every slice.
 The inactive slave skipped all 64,924 turns and sent no jobs. It still
 incurs Worker creation in the experiment.
 
+### Shared-memory polling follow-up
+
+The original `dual-poll` slave polls an on-chip register. The master
+updates unrelated RAM. The [new guest](../experiments/issue-412/guests.py)
+`shared-poll` uses one high WRAM longword at `0x06002020`. Only the master
+can turn zero into one, and only the slave can turn one back into zero.
+Both disable caching for peer visibility in timed mode. Each of ten
+unrolled probes branches on the value it just read. This keeps the spin
+loop beyond the short-branch cutoff while allowing either CPU to leave
+as soon as it observes the handoff. R11 counts reads and R12 counts turns.
+
+The [native comparison](../experiments/issue-412/shared-poll/native.txt)
+checks that both CPUs advance each field and that the master leads by
+at most one turn. Across six fields they took 9,940 and 9,939 turns in
+lean mode and 9,936 each in timed mode. Both tiers
+sent 95 jobs and recovered serially 95 times. Lean discarded 385,024
+predicted clocks. Timed produced no complete prediction.
+
+The follow-up rebuilt the same main revision with the revised patch on
+the same host and toolchain. It targeted 12 warm-up fields and measured
+32. The baseline hashes matched.
+The [rebuilt candidate hashes](../experiments/issue-412/shared-poll/candidate-sha256.json)
+replace only the two Wasm entries in B for this follow-up. Both the
+[tail-call](../experiments/issue-412/shared-poll/oracle.jsonl) and
+[compatible](../experiments/issue-412/shared-poll/compatible-oracle.jsonl)
+browser comparisons passed all 26 guest/tier pairs and the three fault
+controls. Shared polling recorded 57 rollbacks and no commits or transport
+errors per tier in each differential.
+
+| Shared polling, fields/s | A1 | B1 | B2 | A2 |
+|---|---:|---:|---:|---:|
+| [Uncapped tail-call](../experiments/issue-412/shared-poll/capacity.jsonl) | 85.67 | 72.84 | 71.65 | 73.63 |
+| [Uncapped compatible](../experiments/issue-412/shared-poll/compatible.jsonl) | 46.51 | 40.19 | 39.31 | 50.16 |
+| Player, free | 67.603 | 47.614 | 47.193 | 65.746 |
+| Player, timed | 62.140 | 59.922 | 60.628 | 59.931 |
+| Player, Canvas | 58.146 | 59.715 | 59.715 | 59.737 |
+| Player, RGB CRT | 60.255 | 59.766 | 59.985 | 59.964 |
+
+Each CPU made 2,639,050 reads and took 56,150 turns per capacity trial.
+Outputs, final state and slave retirement matched across arms.
+Each B trial sent 608 jobs, predicted 9,728 complete slices and committed
+zero. All 608 attempts encountered a write conflict and replayed serially.
+Backoff skipped the other 55,542 slices. Each B trial discarded
+2,490,368 predicted clocks. On each build both B runs were slower than
+either A run. The wide A spread limits the precision of the slowdown estimate.
+
+The [player samples](../experiments/issue-412/shared-poll/player.csv)
+show 646–703 jobs per B window, all rolled back, with zero commits or
+transport failures. In free B1 and B2 the owner waited for 699 of 703
+and 664 of 665 replies respectively. Receive time totaled 50.28 and
+47.92 ms. AudioWorklet reported 3,662 and 5,330 underflow frames in those
+windows. The other 14 windows reported none. All 16 presented every
+field with no audio drops or gaps above 33.4 ms. This guest exercises
+CPU contention with silent audio and no remote Sound jobs. Paced Canvas
+and CRT stayed near 60 fields/s. The results reinforce rejection.
+
 ### Longer paced check and adoption
 
 A [128-field repeat](../experiments/issue-412/long.csv) crossed the lean
@@ -288,7 +361,7 @@ The useful case is sustained resident work with little interaction. Even
 in that case faster retirement often leaves presentation unchanged. Timed
 independent execution had a small positive signal, but on the slave-store
 guest both B launches presented fewer fields/s than either A launch.
-The uncapped master-store and polling cases regressed in both pairs on the
+The uncapped master-store and on-chip polling cases regressed in both pairs on the
 tail-call build. One failed dependency check can cost a whole batch, and even
 a clean end to a Sound interval can throw away the next batch. A further
 attempt would need cheaper cancellation at host returns and a predictor
@@ -301,6 +374,12 @@ new cycle-accuracy, hardware-completion or retail compatibility evidence.
 No deployment or post-merge verification is needed for this archive.
 
 ## Local validation
+
+* The revised archive passed formatting, native Clippy including tests
+  and the example, Wasm Clippy, all three optimistic unit tests and all
+  24 native guest/tier comparisons. The follow-up above covers the two
+  rebuilt web packages. The remaining checks below describe the original
+  experiment.
 
 * On the original runtime, `sh scripts/check-fixtures.sh`, formatting,
   locked native build, native all-target Clippy and Wasm Clippy with
@@ -348,9 +427,9 @@ python3 "$exp/guests.py" target/guests
 git apply --check "$exp/prototype.patch"
 git apply "$exp/prototype.patch"
 cargo fmt --check
-cargo test --locked --lib earliest_conflict
+cargo test --locked --lib fast::optimistic
 cargo run --locked --profile test --example optimistic -- target/guests
-cargo clippy --locked --lib --example optimistic --features sound-worker -- -D warnings
+cargo clippy --locked --lib --tests --example optimistic --features sound-worker -- -D warnings
 cargo clippy --locked --target wasm32-unknown-unknown --features sound-worker -- -D warnings
 sh scripts/build-web.sh
 node "$exp/verify.mjs" target/base web target/guests
@@ -359,12 +438,18 @@ sh "$exp/compare.sh" target/base web target/results
 python3 "$exp/summarize.py" target/results
 FIELDS=128 sh "$exp/compare.sh" target/base web target/long mixed-dual/canvas mixed-dual/crt
 python3 "$exp/summarize.py" target/long
+
+# Isolate the shared-memory follow-up.
+node "$exp/verify.mjs" target/base web target/guests --capacity --shared-poll
+sh "$exp/compare.sh" target/base web target/shared shared-poll/free shared-poll/timed shared-poll/canvas shared-poll/crt
+python3 "$exp/summarize.py" target/shared
 ```
 
 For the compatible comparison use copies of both packages with
 `saturn_rust_compatible_bg.wasm` copied over `saturn_rust_bg.wasm` and
-repeat both verify commands. The measured compatible packages used the
+repeat the verify commands. The shared-poll follow-up used this method
+with the production selector. The original compatible packages used the
 same optimized Wasm files with the single-variant glue and region helper,
-before the tail-call selector was installed. The recorded runs built the
+before the tail-call selector was installed. The original runs built the
 candidate in a separate archive of the same tree. Relative checkout paths,
 toolchain changes and test-only edits can affect artifact hashes.
