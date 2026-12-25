@@ -558,6 +558,12 @@ pub(super) struct Transactions {
     single_dma_beat: bool,
     #[cfg(test)]
     fast_dma_clocks: u64,
+    /// The reference of a test: an SCU span declines beside any DMAC.
+    #[cfg(test)]
+    scu_waits_for_dmac: bool,
+    /// Longwords of SCU spans taken beside a standing DMAC.
+    #[cfg(test)]
+    scu_beside_dmac: u64,
     #[cfg(test)]
     scu_vram_words: u64,
     #[cfg(test)]
@@ -2307,6 +2313,65 @@ impl Bus {
     pub(crate) fn fast_bus_quiet(&self) -> bool {
         !self.scu.dma_pending() && self.fast_bus_free()
     }
+    /// An SH-2 DMAC that cannot move while the SCU has the bus. Its unit
+    /// waits for an external beat, or its last write for the bus, and the
+    /// arbiter gives a pending SCU transfer the bus first: the allocator
+    /// passes this DMAC by without preparing or accepting anything.
+    fn dmac_stands(&self, processor: Processor) -> bool {
+        let i = processor as usize;
+        if self.transactions.dmac_owner.is_some() || self.onchip[i].reset_active() {
+            return false;
+        }
+        if let Some(write) = &self.transactions.writes[i] {
+            if !write.dmac {
+                return false;
+            }
+            if self.retained_dmac_write_wait(processor) {
+                return true;
+            }
+        }
+        let journal = self.transactions.journals[i + 2].borrow();
+        match journal.waiting {
+            Some(transfer) => transfer.address < 0xFFFF_FE00,
+            None => {
+                journal.pending_write.is_none()
+                    && !self.onchip[i]
+                        .dma
+                        .internal_request(self.onchip[i].serial_dma_requests())
+            }
+        }
+    }
+    /// The bus is free for a pending SCU transfer but for an SH-2 DMAC
+    /// that stands between two of its beats, which the transfer precedes.
+    fn scu_precedes_dmac(&self) -> bool {
+        #[cfg(test)]
+        if self.transactions.scu_waits_for_dmac {
+            return false;
+        }
+        let stands = [Processor::Master, Processor::Slave]
+            .map(|p| !self.dmac_quiescent(p) && self.dmac_stands(p));
+        // The rest is `fast_bus_free` without its DMAC conditions.
+        (stands[0] || stands[1])
+            && self.transactions.active.is_none()
+            && self.transactions.internal.iter().all(Option::is_none)
+            && self.transactions.cpu_group.is_none()
+            && self.transactions.reset_owner.is_none()
+            && self
+                .transactions
+                .reset_drains
+                .iter()
+                .all(VecDeque::is_empty)
+            && !self.onchip[0].refresh_pending()
+            && [Processor::Master, Processor::Slave].into_iter().all(|p| {
+                let journal = self.transactions.journals[p as usize].borrow();
+                journal.pending_write.is_none()
+                    && journal.waiting.is_none()
+                    && journal.vector_waiting.is_none()
+                    && (stands[p as usize]
+                        || (self.dmac_quiescent(p)
+                            && self.transactions.writes[p as usize].is_none()))
+            })
+    }
     /// No active grant or pending request outside the SCU.
     fn fast_bus_free(&self) -> bool {
         self.transactions.active.is_none()
@@ -2727,9 +2792,11 @@ impl Bus {
     /// credited high RAM read occupies one clock and the two VDP1 writes
     /// occupy one each (scu_read_ahead). At a tie devices go first.
     fn fast_scu_words(&mut self, limit: u32) -> Option<u32> {
-        if limit <= 3
-            || !self.fast_running
-            || !self.fast_bus_free()
+        if limit <= 3 || !self.fast_running {
+            return None;
+        }
+        let alone = self.fast_bus_free();
+        if !(alone || self.scu_precedes_dmac())
             || self.transactions.lock.is_some()
             || self.onchip[0].inhibits_external_bus()
             || self.onchip[0].external_bus_width(HIGH_WRAM) != 4
@@ -2772,6 +2839,7 @@ impl Bus {
         #[cfg(test)]
         {
             self.transactions.fast_dma_clocks += u64::from(words * 3);
+            self.transactions.scu_beside_dmac += u64::from(words) * u64::from(!alone);
         }
         Some(words * 3)
     }
@@ -5937,6 +6005,338 @@ mod settled_dmac_grant_tests {
             assert_eq!(candidate.read32(SCU + 0xa4).unwrap() & 0xa00, 0xa00);
             assert_eq!(candidate.transactions.fast_dma_clocks > 0, eligible);
         }
+    }
+    /// Everything serialised, without the counters of the tests, and the
+    /// longwords that SCU spans took beside a DMAC since the last call.
+    fn comparable(bus: &mut Bus) -> (Vec<u8>, u64) {
+        let t = &mut bus.transactions;
+        t.fast_dma_clocks = 0;
+        let taken = std::mem::take(&mut t.scu_beside_dmac);
+        let waits = std::mem::take(&mut t.scu_waits_for_dmac);
+        t.dmac_prefixes = Default::default();
+        t.dmac_units = 0;
+        t.dmac_write_wait_counts = Default::default();
+        t.local_journal_counts = Default::default();
+        bus.dmac_read_tails = Default::default();
+        bus.dmac_block_read_words = Default::default();
+        bus.dmac_block_write_words = Default::default();
+        bus.dmac_queued_reads_reused = Default::default();
+        bus.dmac_terminal_blocks = Default::default();
+        bus.dmac_direct_word_reads = Default::default();
+        bus.dmac_terminal_words = Default::default();
+        bus.skipped_blocked_local_dma_writes = Default::default();
+        bus.dmac_terminal_reads = Default::default();
+        bus.dmac_settled_grant_uses = Default::default();
+        let bytes = bincode::serialize(&*bus).unwrap();
+        bus.transactions.scu_waits_for_dmac = waits;
+        (bytes, taken)
+    }
+    /// An upload of VDP1 commands takes whole longwords beside an SH-2
+    /// DMAC that stands between two of its beats, as it does alone: the
+    /// arbiter gives the pending SCU transfer the bus before the DMAC's
+    /// next beat. Fighting Vipers sends each command of a field in an SCU
+    /// transfer of its own while its master's DMAC copies a screen. A
+    /// DMAC that a CPU starts again in the middle of a transfer has a unit
+    /// to prepare first, and the span waits for it.
+    #[test]
+    fn relaxed_scu_upload_passes_a_standing_dmac() {
+        use crate::onchip::{DMAC, FRT};
+        const HIGH: u32 = HIGH_WRAM + 0xC_0000;
+        const LOW: u32 = LOW_WRAM + 0x1000;
+        // CS3 as the BIOS leaves it; the slave's DMAC; both DMACs; a DMAC
+        // started again during every third transfer.
+        const RETAIL: u8 = 1;
+        const SLAVE: u8 = 2;
+        const BOTH: u8 = 4;
+        const AGAIN: u8 = 8;
+        let mut beside = 0;
+        // (DMAC control, source, destination, units, bytes of an SCU
+        // transfer, steps between two transfers, set-up)
+        for (control, source, destination, units, bytes, gap, with) in [
+            // Sixteen-byte units into VDP2 VRAM, longwords into VDP1 VRAM.
+            (0x5E01, HIGH, 0x25E4_0000, 0x300, 30, 3, RETAIL),
+            (0x5A01, HIGH, 0x25C7_0000, 0x400, 30, 5, RETAIL),
+            (0x5E01, HIGH, 0x05E4_0000, 0x200, 32, 1, 0),
+            (0x5E01, LOW, 0x05E4_0000, 0x300, 30, 2, RETAIL),
+            (0x5E01, LOW, 0x05C7_0000, 0x200, 64, 4, 0),
+            // Burst mode, and word units.
+            (0x5E11, HIGH, 0x25E4_0000, 0x100, 30, 3, RETAIL),
+            (0x5601, HIGH, 0x25C7_0000, 0x300, 30, 2, 0),
+            (0x5E01, HIGH, 0x25E4_0000, 0x40, 30, 3, RETAIL | AGAIN),
+            (0x5A01, HIGH, 0x25C7_0000, 0x20, 30, 0, AGAIN),
+            (0x5E11, LOW, 0x05E4_0000, 0x40, 62, 1, RETAIL | AGAIN),
+            (0x5E01, HIGH, 0x25E4_0000, 0x300, 30, 3, RETAIL | SLAVE),
+            (0x5E01, HIGH, 0x25E4_0000, 0x200, 30, 2, RETAIL | BOTH),
+            (0x5A01, LOW, 0x05C7_0000, 0x40, 30, 1, BOTH | AGAIN),
+            // Bytes from and to the free-running timer: an on-chip beat
+            // needs no external bus and goes on beside the SCU's.
+            (0x4201, FRT + 2, LOW_WRAM + 0x8000, 0x300, 30, 2, RETAIL),
+            (0x4201, FRT + 2, LOW_WRAM + 0x8000, 0x40, 30, 1, AGAIN),
+            (0x1201, HIGH, FRT + 4, 0x300, 30, 2, 0),
+            (0x1201, LOW, FRT + 4, 0x40, 62, 3, RETAIL | BOTH | AGAIN),
+        ] {
+            let chips = match with & (SLAVE | BOTH) {
+                0 => 0..1,
+                SLAVE => 1..2,
+                _ => 0..2,
+            };
+            let program = |bus: &mut Bus| {
+                for i in chips.clone() {
+                    let lane = |address: u32| address + 0x2000 * u32::from(i == 1 && address < FRT);
+                    for (register, value) in [
+                        (12, 0),
+                        (0, lane(source)),
+                        (4, lane(destination)),
+                        (8, units),
+                        (12, control),
+                        (0x30, 1),
+                    ] {
+                        bus.onchip[i].write32(DMAC + register, value).unwrap();
+                    }
+                }
+            };
+            let make = |waits| {
+                let mut bus = Bus {
+                    slave_enabled: with & (SLAVE | BOTH) != 0,
+                    ..Bus::default()
+                };
+                bus.set_fast_running(true);
+                bus.transactions.scu_waits_for_dmac = waits;
+                for chip in &mut bus.onchip {
+                    chip.write32(BSC + 4, 0xA55A_00FC).unwrap();
+                }
+                if with & RETAIL != 0 {
+                    for (register, value) in [
+                        (0, 0x03F1),
+                        (8, 0x5555),
+                        (12, 0x0078),
+                        (24, 0x36),
+                        (20, 0),
+                        (16, 0x08),
+                    ] {
+                        bus.onchip[0]
+                            .write32(BSC + register, 0xA55A_0000 | value)
+                            .unwrap();
+                    }
+                }
+                for k in 0..0x4000 {
+                    bus.write32(HIGH_WRAM + 4 * k, 0x5a00_b100 + 0x10001 * k)
+                        .unwrap();
+                    if source < FRT {
+                        bus.write32(source + 4 * k, 0x1300_0d00 + 0x10003 * k)
+                            .unwrap();
+                    }
+                }
+                program(&mut bus);
+                bus
+            };
+            let (mut candidate, mut reference) = (make(false), make(true));
+            let (mut transfers, mut wait, mut since, mut taken) = (0u32, 0, 0, 0);
+            for step in 0..60_000 {
+                let clocks = [1, 3, 4, 11, 17, 2, 64, 5][step % 8];
+                let start = !reference.scu.dma_pending() && {
+                    wait += 1;
+                    wait > gap
+                };
+                since += 1;
+                // A CPU stops its DMAC and starts it from the beginning.
+                let again = with & AGAIN != 0
+                    && transfers < 36
+                    && transfers % 3 == 2
+                    && since == 2 + transfers % 5
+                    && reference.scu.dma_pending();
+                for bus in [&mut candidate, &mut reference] {
+                    if start {
+                        // One command table, in a transfer of its own.
+                        for (register, value) in [
+                            (0, HIGH_WRAM + 0x100 * (transfers & 0xFF)),
+                            (4, vdp1::VRAM + 0x20 * (transfers & 0x3FF)),
+                            (8, bytes),
+                            (12, 0x101),
+                            (20, 7),
+                            (16, 0x101),
+                        ] {
+                            bus.write32(SCU + register, value).unwrap();
+                        }
+                    }
+                    if again {
+                        // As standby does before a guest starts it again.
+                        for p in [Processor::Master, Processor::Slave] {
+                            if chips.contains(&(p as usize)) {
+                                bus.cancel_dmac_transaction(p);
+                            }
+                        }
+                        program(bus);
+                    }
+                    bus.fast_advance(if with & AGAIN != 0 {
+                        clocks.min(4)
+                    } else {
+                        clocks
+                    })
+                    .unwrap();
+                }
+                if start {
+                    transfers += 1;
+                    (wait, since) = (0, 0);
+                }
+                assert_eq!(candidate.main_clocks, reference.main_clocks, "{step}");
+                assert_eq!(
+                    candidate.transactions.scu_read_ahead,
+                    reference.transactions.scu_read_ahead
+                );
+                assert_eq!(
+                    candidate.sound_rendezvous.next_id,
+                    reference.sound_rendezvous.next_id
+                );
+                assert!(candidate.transactions.active == reference.transactions.active);
+                if step % 4 == 0 || start || again {
+                    let (ours, spans) = comparable(&mut candidate);
+                    let (theirs, _) = comparable(&mut reference);
+                    assert!(
+                        ours == theirs,
+                        "{control:#x} {source:#x} {with} {step} {transfers}"
+                    );
+                    taken += spans;
+                }
+                // Reading the end flag is part of the state.
+                let ended = chips.clone().all(|i| {
+                    let [ours, theirs] =
+                        [&candidate, &reference].map(|bus| bus.onchip[i].read32(DMAC + 12));
+                    assert_eq!(ours, theirs);
+                    ours.unwrap() & 2 != 0
+                });
+                if ended && !reference.scu.dma_pending() && wait == gap && transfers > 40 {
+                    break;
+                }
+            }
+            assert!(
+                candidate.onchip[chips.start].read32(DMAC + 12).unwrap() & 2 != 0,
+                "{control:#x} {source:#x} {with}"
+            );
+            // A DMAC that reads on-chip has a beat of its own to take.
+            assert_eq!(taken > 0, source < FRT, "{control:#x} {source:#x} {with}");
+            beside += taken;
+        }
+        assert!(beside > 4_000, "{beside}");
+    }
+    /// The same under a running CPU. An original guest loop starts its
+    /// DMAC again and again, also in the middle of a block, and stores to
+    /// High Work RAM and through the B-bus, while a raster edge starts an
+    /// SCU transfer of one command table on every line.
+    #[test]
+    fn relaxed_scu_upload_passes_a_standing_dmac_under_a_running_cpu() {
+        let make = |waits, lean, (control, destination, count, retail): (u32, u32, u32, bool)| {
+            let mut m = crate::Machine::new();
+            m.set_fast_mode(true);
+            m.set_lean_cpu(lean);
+            let mut rom = vec![0; crate::bus::BIOS_SIZE];
+            rom[0..4].copy_from_slice(&0x0000_0200u32.to_be_bytes());
+            rom[4..8].copy_from_slice(&(HIGH_WRAM + 0x10000).to_be_bytes());
+            let program: [u16; 24] = [
+                0xD10B, // mov.l dmac, r1
+                0xD20C, // mov.l source, r2
+                0xD30C, // mov.l destination, r3
+                0xD40D, // mov.l count, r4
+                0xD50D, // mov.l control, r5
+                0xD70E, // mov.l work, r7
+                0xE000, // mov #0, r0
+                0x5613, // block: mov.l @(12,r1), r6
+                0x1103, // mov.l r0, @(12,r1)
+                0x2122, // mov.l r2, @r1
+                0x1131, // mov.l r3, @(4,r1)
+                0x1142, // mov.l r4, @(8,r1)
+                0x1153, // mov.l r5, @(12,r1)
+                0xE601, // mov #1, r6
+                0x116C, // mov.l r6, @(48,r1)
+                0xE840, // mov #64, r8
+                0x6672, // work: mov.l @r7, r6
+                0x7601, // add #1, r6
+                0x2762, // mov.l r6, @r7
+                0x2361, // mov.w r6, @r3
+                0x4810, // dt r8
+                0x8BF9, // bf work
+                0xAFEF, // bra block
+                0x0009, // nop
+            ];
+            for (k, word) in program.iter().enumerate() {
+                rom[0x200 + 2 * k..0x202 + 2 * k].copy_from_slice(&word.to_be_bytes());
+            }
+            for (k, long) in [
+                crate::onchip::DMAC,
+                HIGH_WRAM + 0xC_0000,
+                destination,
+                count,
+                control,
+                HIGH_WRAM + 0x8_0000,
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                rom[0x230 + 4 * k..0x234 + 4 * k].copy_from_slice(&long.to_be_bytes());
+            }
+            m.reset(crate::Boot::ExternalBios(&rom)).unwrap();
+            let bus = &mut m.bus;
+            bus.transactions.scu_waits_for_dmac = waits;
+            bus.onchip[0].write32(BSC + 4, 0xA55A_00FC).unwrap();
+            if retail {
+                for (register, value) in [
+                    (0, 0x03F1),
+                    (8, 0x5555),
+                    (12, 0x0078),
+                    (24, 0x36),
+                    (20, 0),
+                    (16, 0x08),
+                ] {
+                    bus.onchip[0]
+                        .write32(BSC + register, 0xA55A_0000 | value)
+                        .unwrap();
+                }
+            }
+            for k in 0..0x1000 {
+                bus.write32(HIGH_WRAM + 0x2_0000 + 4 * k, 0x5a00_b100 + 0x10001 * k)
+                    .unwrap();
+                bus.write32(HIGH_WRAM + 0xC_0000 + 4 * k, 0x1300_0d00 + 0x10003 * k)
+                    .unwrap();
+            }
+            // Thirty bytes into VDP1 VRAM at every H-blank.
+            for (register, value) in [
+                (0, HIGH_WRAM + 0x2_0000),
+                (4, vdp1::VRAM + 0x400),
+                (8, 30),
+                (12, 0x101),
+                (20, 2),
+                (16, 0x100),
+            ] {
+                bus.write32(SCU + register, value).unwrap();
+            }
+            m
+        };
+        let mut beside = 0;
+        for lean in [true, false] {
+            for case in [
+                (0x5E01, 0x25E4_0000, 0x400, true),
+                (0x5A01, 0x25C7_0000, 0x40, true),
+                (0x5E01, 0x05E4_0000, 0x20, false),
+            ] {
+                let (mut candidate, mut reference) =
+                    (make(false, lean, case), make(true, lean, case));
+                let mut taken = 0;
+                for field in 0..24 {
+                    candidate.advance_frame().unwrap();
+                    reference.advance_frame().unwrap();
+                    assert!(candidate.cpu == reference.cpu, "{lean} {case:x?} {field}");
+                    assert_eq!(candidate.clocks, reference.clocks);
+                    let (ours, spans) = comparable(&mut candidate.bus);
+                    let (theirs, _) = comparable(&mut reference.bus);
+                    assert!(ours == theirs, "{lean} {case:x?} {field}");
+                    taken += spans;
+                }
+                assert!(candidate.cpu.state().instructions > 100_000);
+                assert!(taken > 0, "{lean} {case:x?}");
+                beside += taken;
+            }
+        }
+        assert!(beside > 2_000, "{beside}");
     }
     // Cycle pattern words of banks A0 and B0, one half of VRAM each:
     // E is a CPU timing, 4 and 0 are reads of the displayed bitmap.
