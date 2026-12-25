@@ -6808,6 +6808,14 @@ the window and normal mixed Canvas and CRT playback showed no repeatable
 gain. The prototype and measurements are archived outside the production
 build. Related to #138 and #288.
 
+## Ordered WRAM versions (#422)
+
+The [versioned WRAM experiment](versioned-wram.md) recovered parallel
+work on disjoint writes and overlapping stores. A simpler byte-level
+control achieved similar capacity. Occasional dependencies repeatedly
+discarded predicted turns and starved audio in the player. Keep the
+existing runtime and deployment. Related to #138 and #288.
+
 ## Rejected slave SH-2 Worker projection
 
 The [Issue #281 experiment](sh2-worker-experiment.md) evaluated parallel slave
