@@ -10158,9 +10158,10 @@ at a CPU slowdown of 2 the player presents 24 to 31.
 The bus share is the one a reference does not pay. A count of the
 completed bus transactions of a fight gives, per field:
 
-- about 580 direct SCU level-0 transfers of 30 bytes, one VDP1 command
+- about 580 indirect SCU level-0 transfers of 30 bytes, one VDP1 command
   table each, from High Work RAM into VDP1 VRAM: 5,800 longword reads,
-  8,100 halfword writes and 1,150 byte reads and writes;
+  three of each transfer for its table entry, 8,100 halfword writes and
+  1,150 byte reads and writes;
 - 896 sixteen-byte units of the master's DMAC from High Work RAM into
   VDP2 VRAM (CHCR `5E01H`) and 1,024 longword units into VDP1 VRAM (CHCR
   `5A01H`): 4,600 longword reads and 9,200 halfword writes.
@@ -10209,30 +10210,42 @@ the game and 9,000 of the opening movie).
 
 ### Evidence and limits
 
-`relaxed_scu_upload_passes_a_standing_dmac` runs seventeen set-ups twice,
-once with the new path and once with a test-only flag that makes
+`relaxed_scu_upload_passes_a_standing_dmac` runs twenty-two set-ups
+with the new path and with a test-only flag that makes
 `scu_precedes_dmac` refuse, which is `main`. A DMAC copies sixteen-byte,
 longword, word and byte units from High or Low Work RAM into VDP2 or
 VDP1 VRAM, in cycle-steal or burst mode, on the master, the slave or
 both, or from and to the free-running timer, while SCU transfers of 30
-to 64 bytes into VDP1 VRAM follow each other; in six set-ups the DMAC is
-cancelled and started again in the middle of every third transfer. The
-main clock, the read-ahead credit, the grant count and the active grant
-are compared at every step and the whole serialised bus at every fourth
-and at every start. Spans are taken beside the DMAC in every set-up but
-the two whose DMAC reads the timer: its on-chip beat needs no external
-bus, so it does not stand.
+to 64 bytes into VDP1 VRAM follow each other, direct or through an
+indirect table of one or two entries. Each set-up runs in two runtimes:
+as a build without tests arbitrates, where a DMAC whose last write waits in
+the buffer is passed by, and with that switched off, as the bus tests
+have it by default. A digest of the arbiter, both on-chip units, the SCU
+and the clocks is compared at every step, and the whole serialised bus
+at every sixteenth and at every start. Spans are taken beside the DMAC
+in every set-up as a shipped build arbitrates; with the switch off none
+is taken beside a DMAC that reads the timer, whose on-chip beat needs no
+external bus and does not stand. In seven set-ups the DMAC is cancelled
+and started again in the middle of every third transfer. A relaxed guest
+cannot do that, because both CPUs are held while an SCU transfer is
+pending; those set-ups only reach more states of the arbiter.
 `relaxed_scu_upload_passes_a_standing_dmac_under_a_running_cpu` repeats
-the comparison on a whole machine in both tiers, with an original guest
-loop that restarts its DMAC inside a block and stores to High Work RAM
-and to the B-bus, and an SCU transfer at every H-blank.
+the comparison on a whole machine in both tiers, arbitrating as a
+shipped build: an original guest loop starts its DMAC again whenever its
+block has ended and stores to High Work RAM and to the B-bus meanwhile,
+and an SCU transfer, direct or indirect, starts at every H-blank. The
+same digest is folded at the end of every relaxed slice
+(`Bus::fold_slice_digest`) and compared after every field with the
+CPUs and the whole bus. The guest does not rewrite its DMAC inside a
+block: that stops relaxed playback on `main` as well (#454).
 
-Nineteen faults were injected into the two predicates, one at a time,
-against these tests. Five fail one: a buffered DMAC write taken as
-standing without its retained wait, a DMAC with an internal request, an
-idle DMAC journal taken as standing whatever else, and the loss of the
-active grant or of the refresh request. Fourteen pass: an owning DMAC, a
-DMAC in reset, a waiting on-chip beat and a write not yet accepted; the
+Twenty faults were injected into the two predicates, one at a time,
+against these tests. Six fail one: a buffered DMAC write taken as
+standing without its retained wait, or never taken as standing; a DMAC
+with an internal request; an idle DMAC journal taken as standing
+whatever else; and the loss of the active grant or of the refresh
+request, which both tests catch. Fourteen pass: an owning DMAC, a DMAC
+in reset, a waiting on-chip beat and a write not yet accepted; the
 other DMAC, a CPU's buffered write on either processor and the need for
 any standing DMAC; an on-chip cycle in flight, a CPU group, the reset
 owner and drains, and a CPU's pending write, waiting request or vector
@@ -10242,6 +10255,12 @@ allocator grants an owning DMAC and starts an on-chip beat before a span
 is asked for, and it serves a pending SCU transfer before any CPU. They
 are the allocator's and `fast_bus_free`'s own conditions and are kept
 for that reason; that each is needed is not shown.
+
+An independent review compared the two paths over about 440 random
+programs of both DMACs and the SCU at the bus level, in both runtimes,
+and over 21 machine runs with a per-slice digest, and found no
+difference; its findings on the tests are the ones closed above. The
+retail routes are compared once a field, not once a slice.
 
 Not measured: the web player and a phone with this change. The
 comparison with Ymir is of one input route on one host.
