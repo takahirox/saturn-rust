@@ -10,9 +10,36 @@ const ready = page => page.waitForFunction(() => {
 });
 const visible = (page, expected) => page.waitForFunction(expected => document.getElementById("crt-screen").hidden === !expected, expected);
 
-async function enterFullscreen(page) {
+async function enterFullscreen(page, fallback = false) {
+  if (fallback) {
+    await page.evaluate(() => Object.defineProperty(document, "fullscreenEnabled", { configurable: true, value: false }));
+    await page.locator("#fullscreen").click();
+    await page.locator("#player-shell.full-window").waitFor();
+    await page.evaluate(() => delete document.fullscreenEnabled);
+    return;
+  }
   await page.locator("#fullscreen").click();
   await page.waitForFunction(() => document.fullscreenElement?.id === "player-shell" && document.activeElement.id === "screen");
+}
+
+async function exitFullscreen(page) {
+  await page.locator("#exit-fullscreen").click();
+  await page.waitForFunction(() => !document.fullscreenElement && document.activeElement.id === "fullscreen");
+}
+
+async function checkPictureFocus(page, playing) {
+  const screen = page.locator("#screen");
+  const before = await screen.boundingBox();
+  assert(await screen.evaluate(node => node === document.activeElement), "Player acquired display focus");
+  await page.keyboard.press("z");
+  assert(await screen.evaluate(node => node.matches(":focus-visible")), "Gameplay key retains keyboard-visible focus");
+  const outlines = await page.locator("#screen, #crt-screen").evaluateAll(nodes => nodes.map(node => {
+    const { outlineStyle, outlineWidth, outlineColor } = getComputedStyle(node);
+    return outlineStyle === "none" ? "none" : `${outlineWidth} ${outlineStyle} ${outlineColor}`;
+  }));
+  const expected = playing ? "none" : "3px solid rgb(159, 185, 255)";
+  assert.deepEqual(outlines, [expected, expected], "Only the paused picture shows a keyboard focus ring");
+  assert.deepEqual(await screen.boundingBox(), before, "Keyboard focus preserves the picture rectangle");
 }
 
 async function fullscreenFallbackStatus(page, expected) {
@@ -338,12 +365,7 @@ async function checkPlayer(page) {
     await matchSurface();
     await notificationLayout(page);
     for (const fallback of [false, true]) {
-      if (fallback) {
-        await page.evaluate(() => Object.defineProperty(document, "fullscreenEnabled", { configurable: true, value: false }));
-        await page.locator("#fullscreen").click();
-        await page.locator("#player-shell.full-window").waitFor();
-        await page.evaluate(() => delete document.fullscreenEnabled);
-      } else await enterFullscreen(page);
+      await enterFullscreen(page, fallback);
       await matchSurface();
       await notificationLayout(page);
       for (const shown of [true, false]) {
@@ -353,8 +375,7 @@ async function checkPlayer(page) {
         await matchSurface();
         if (shown) await notificationLayout(page);
       }
-      await page.locator("#exit-fullscreen").click();
-      await page.waitForFunction(() => !document.fullscreenElement && document.activeElement.id === "fullscreen");
+      await exitFullscreen(page);
     }
   }
   await page.setViewportSize({ width: 820, height: 750 });
@@ -408,8 +429,7 @@ async function checkPlayer(page) {
   await visible(page, true);
   await matchSurface();
   assert.equal(await page.locator("#display-filter-status").textContent(), "");
-  await page.locator("#exit-fullscreen").click();
-  await page.waitForFunction(() => !document.fullscreenElement && document.activeElement.id === "fullscreen");
+  await exitFullscreen(page);
   await page.locator("#view-debug").click();
   await ready(page);
   await visible(page, true);
@@ -423,6 +443,35 @@ async function checkPlayer(page) {
   await page.locator("#view-play").click();
   await ready(page);
   assert.equal(await page.locator("#play").textContent(), "Resume");
+  for (const preset of ["clean", "rgb"]) {
+    await selectCompact(preset);
+    await visible(page, preset !== "clean");
+    await page.keyboard.press("Shift+Tab");
+    await checkPictureFocus(page, false);
+    await page.locator("#play").click();
+    await ready(page);
+    assert.equal(await page.locator("#play").textContent(), "Pause");
+    await checkPictureFocus(page, true);
+    await page.keyboard.press("Tab");
+    assert(await page.locator("#play").evaluate(node =>
+      node.matches(":focus-visible") && getComputedStyle(node).outlineStyle === "solid"), "Tab shows focus on Pause");
+    await page.keyboard.press("Shift+Tab");
+    await checkPictureFocus(page, true);
+    for (const fallback of [false, true]) {
+      await enterFullscreen(page, fallback);
+      await visible(page, preset !== "clean");
+      if (preset !== "clean") await matchSurface();
+      await checkPictureFocus(page, true);
+      await exitFullscreen(page);
+    }
+    await page.locator("#more").click();
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => document.activeElement.id === "screen");
+    await checkPictureFocus(page, true);
+    await page.locator("#play").click();
+    await ready(page);
+    assert.equal(await page.locator("#play").textContent(), "Resume");
+  }
   assert.equal(await page.locator("#error").textContent(), "");
   console.log("CRT player passed at DPR 2, including context loss and restoration in fullscreen.");
 }

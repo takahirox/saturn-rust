@@ -873,10 +873,15 @@ for (const [i, device] of saveFiles.entries()) {
   $("recovery-files").append(button);
 }
 
+function setPlaying(active) {
+  playing = active;
+  screen.classList.toggle("playing", active);
+}
+
 async function pause({ checkpoint: persist = playing, intent = false } = {}) {
   visibilityPause = null;
   pauseRevision++;
-  playing = false;
+  setPlaying(false);
   queuedAudio = [];
   audio.setPaused(true);
   releaseButtons();
@@ -941,7 +946,7 @@ function revealPlayerStage() {
 }
 async function startPlaying() {
   visibilityPause = null;
-  playing = true;
+  setPlaying(true);
   queuedAudio = [];
   audio.setPaused(true);
   screen.focus({ preventScroll: true });
@@ -1336,7 +1341,7 @@ async function reset({ clearMedia = false } = {}) {
   liveDiscError = "";
   const current = () => generation === bootGeneration;
   cancelBackupReadForBoot();
-  playing = false;
+  setPlaying(false);
   queuedAudio = [];
   audio.setPaused(true);
   releaseButtons();
