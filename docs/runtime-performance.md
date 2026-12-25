@@ -6786,6 +6786,15 @@ dual-CPU guest fell from 59.81 to 19.97 presented fields/s on desktop Chrome.
 The findings, differential controls and reproduction patch are archived with
 the report. Related to #138 and #17.
 
+## Adaptive dual-SH-2 lookahead (#408)
+
+The [conservative lookahead experiment](sh2-lookahead.md) ran proven
+cache-resident loops concurrently and published both CPU states at the
+existing 256-clock boundaries. Adaptive batching reduced synchronization,
+but the uncapped dual-CPU Chrome workload still lost throughput against
+main. The report archives the measured costs, fallback cases and
+reproduction source. No experimental path is enabled.
+
 ## Phone-class playback (#288)
 
 ### Approximating a Pixel 7
