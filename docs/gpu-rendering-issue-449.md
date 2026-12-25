@@ -95,6 +95,13 @@ separate browser runs after the native and browser suites finished.
 Host variability is large. The measurements do not justify ranking
 small differences.
 
+The review reruns used the same four Wasm packages, verified by hash.
+They cover cached 1× Prism, the 144-field stress comparison, the size
+and software-only controls (Lab and loop), Worker pixel checks and
+marker observations. The other windows retain their original timings.
+Compare variants within a matched group. The revised display instrumentation
+also visits row IDs to measure retention.
+
 ### Normal speed
 
 Median field-start to application presentation callback, in ms.
@@ -105,7 +112,7 @@ and pagerows on mixed.
 | Guest | Software | #445 | Whole field | Grouped 64 |
 | --- | ---: | ---: | ---: | ---: |
 | sparse | 1.4 / 1.0 | 2.0 / 1.8 | 2.4 / 1.9 | 2.1 / 2.2 |
-| stress | 3.0 / 5.8 | 1.7 / 1.6 | 1.8 / 2.5 | 1.5 / 1.7 |
+| stress | 2.8 / 2.6 | 1.6 / 1.3 | 1.8 / 1.9 | 1.5 / 1.4 |
 | mixed | 2.7 / 3.0 | 3.6 / 4.3 | 1.8 / 1.6 | 1.5 / 1.6 |
 
 The candidate expanded mixed composition from 36 to 144 fields,
@@ -133,10 +140,10 @@ sparse. Median application latency in ms follows.
 | sparse | 1.6 / 1.5 | 1.7 / 2.0 | 1.9 / 1.6 | 1.7 / 2.2 |
 | stress | 4.0 / 3.7 | 2.2 / 2.1 | 5.9 / 5.1 | 2.0 / 2.3 |
 | mixed | 4.6 / 6.2 | 1.9 / 2.8 | 4.0 / 5.1 | 1.8 / 2.6 |
-| size | 4.1 / 4.3 | 2.3 / 2.1 | 5.5 / 6.0 | 2.6 / 2.2 |
+| size | 2.7 / 3.1 | 1.8 / 1.7 | 2.9 / 3.1 | 1.6 / 2.0 |
 | parity | 5.3 / 5.8 | 1.9 / 2.0 | 4.7 / 4.6 | 1.9 / 3.1 |
-| lab | 4.2 / 4.6 | 4.2 / 5.5 | 5.6 / 6.8 | 5.2 / 5.1 |
-| loop | 3.1 / 3.3 | 4.4 / 2.9 | 3.9 / 3.5 | 4.1 / 3.2 |
+| lab | 2.9 / 3.0 | 3.1 / 3.3 | 3.1 / 3.0 | 3.0 / 3.1 |
+| loop | 2.2 / 2.3 | 2.3 / 2.3 | 2.1 / 2.3 | 2.5 / 2.5 |
 
 In these 64 shorter windows there were no dropped sample frames or
 gaps over 33.4 ms. One sparse S-video candidate window underflowed
@@ -147,6 +154,30 @@ throttling and Worker Wasm busy waits. Sparse medians varied from
 3.7 to 25.4 ms on software against 4.4 to 4.5 grouped. Mixed was
 11.2 / 27.7 against 6.9 / 5.5. This spread precludes a mobile
 performance conclusion.
+
+### Cached Prism at 1×
+
+The separate `cached1x` phase uses the ordinary AudioWorklet ring and
+340 warmup fields. Each row covers 64 consecutive callbacks, sequences
+340–403. Within each filter the order was software, grouped 64,
+grouped 64, software. Latency and callback gaps are p50 / p95 / p99
+in ms. Underflow counts are sample frames.
+
+| Filter | Run | Fields/s | Latency | Gap | Underflow |
+| --- | --- | ---: | ---: | ---: | ---: |
+| Clean | Software 0 | 59.7 | 1.1 / 1.2 / 1.2 | 16.7 / 20.6 / 21.6 | 0 |
+| Clean | Grouped 1 | 60.0 | 0.7 / 0.8 / 1.4 | 16.8 / 19.0 / 20.3 | 0 |
+| Clean | Grouped 2 | 59.8 | 1.2 / 2.9 / 3.3 | 16.6 / 18.3 / 19.3 | 0 |
+| Clean | Software 3 | 59.9 | 0.8 / 1.1 / 1.2 | 16.7 / 17.8 / 18.2 | 0 |
+| S-video | Software 0 | 59.8 | 1.1 / 1.2 / 1.2 | 16.6 / 20.8 / 21.9 | 0 |
+| S-video | Grouped 1 | 59.9 | 1.0 / 1.1 / 1.6 | 16.4 / 18.8 / 19.6 | 0 |
+| S-video | Grouped 2 | 59.8 | 0.9 / 1.8 / 2.9 | 16.4 / 20.4 / 21.4 | 56 |
+| S-video | Software 3 | 59.9 | 0.9 / 1.3 / 1.4 | 16.4 / 21.9 / 22.3 | 13 |
+
+No window dropped audio or had a gap over 33.4 ms. All four candidate
+windows reused every output and retained all 14,336 source rows each.
+Even with no new submissions the early Prism latency advantage did
+not hold consistently once software reuse was warm.
 
 ### Input, startup and audio
 
@@ -160,12 +191,12 @@ use separate time origins. The archive retains differences down to
 −0.1001 ms for immediate input application. Sampling uses the
 timestamp just after input application at the field boundary.
 
-Across the 24 longer runs, page readiness took 90–239 ms and first
+Across the 24 longer runs, page readiness took 88–239 ms and first
 presentation took 82–262 ms after Play. No main-thread long task
 was recorded inside these measurement windows. In the mixed trials
 the sampled Video Worker Wasm busy fraction fell from 10.8–11.4%
 to 2.5%. Playback and Sound stayed near 5.3% and 3.2%. The longer
-runs recorded no dropped audio but 9,443 sample frames of underflow
+runs recorded no dropped audio but 8,573 sample frames of underflow
 across all variants. Each stress and mixed window had one long gap.
 The paired mixed windows lost 579 / 299 sample frames to underflow
 on software and 299 / 299 grouped. These data do not isolate a
@@ -183,10 +214,10 @@ current runtime inputs.
 | sparse | 803.0 / 1400.4 | 825.8 / 1120.8 | 749.4 / 780.5 | 745.9 / 888.9 | 1009.5 / 1314.2 | 1300.8 / 1406.6 | 1254.9 / 1250.0 |
 | stress | 230.9 / 219.2 | 487.1 / 498.8 | 469.6 / 613.6 | 556.5 / 566.9 | 521.6 / 496.1 | 617.2 / 483.0 | 545.1 / 486.3 |
 | mixed | 403.8 / 246.2 | 231.5 / 181.9 | 218.1 / 229.1 | 275.7 / 242.6 | 250.5 / 200.4 | 630.5 / 644.5 | 761.9 / 757.4 |
-| size | 254.9 / 304.2 | 211.4 / 243.0 | 172.2 / 230.9 | 269.8 / 261.5 | 226.4 / 188.0 | 531.6 / 465.1 | 516.5 / 470.2 |
+| size | 486.3 / 474.8 | 355.0 / 356.3 | 369.1 / 356.7 | 432.7 / 427.8 | 363.2 / 353.4 | 831.2 / 839.9 | 944.0 / 934.3 |
 | parity | 406.3 / 261.7 | 220.5 / 222.6 | 216.7 / 223.9 | 296.4 / 259.0 | 205.9 / 262.7 | 605.5 / 578.7 | 793.1 / 746.8 |
-| lab | 274.8 / 243.6 | 247.9 / 256.8 | 264.9 / 255.5 | 288.3 / 273.3 | 185.7 / 186.9 | 184.5 / 213.4 | 283.6 / 327.4 |
-| loop | 212.1 / 469.9 | 221.2 / 482.7 | 221.0 / 487.4 | 216.9 / 481.2 | 290.5 / 462.8 | 449.4 / 453.3 | 486.0 / 470.9 |
+| lab | 619.0 / 592.6 | 562.9 / 576.6 | 601.5 / 566.9 | 548.9 / 564.9 | 346.9 / 321.8 | 347.3 / 350.5 | 504.3 / 514.5 |
+| loop | 458.8 / 459.8 | 481.9 / 482.7 | 478.3 / 471.3 | 471.3 / 479.8 | 459.4 / 422.4 | 456.2 / 459.4 | 442.3 / 467.2 |
 
 The separate warm Prism comparison after 340 fields reached
 772.9 / 914.3 fields/s stock versus 781.4 / 782.4 grouped.
@@ -232,8 +263,16 @@ Hardware Lab each reused all 64 outputs with no new draw. Raw row
 changes and final draw reuse are separate metrics. For example, a
 change of size can select a previously populated source and require
 a draw even with zero new records.
-The candidate invalidated all 224 records on every stress field.
-The size sequence still materialized historical rows at beam flushes.
+
+Both grouped stress repeats submitted 32,384 records for 32,256
+distinct field/row destinations. Sequence 180 wrote 352 records to
+224 rows. Both repeats had 144 full updates and zero retained rows.
+In each 64-field grouped size window, eight 240-line fields included a
+prefix write to another texture. Each submitted 241 records and updated
+240 rows of the selected texture. Each window had 16 full, 24 partial
+and 24 unchanged sources, retaining 11,008 rows. The size sequence still
+materialized historical rows at beam flushes.
+
 In Hardware Lab all 14,336 visible line samples carried rotation
 enable bits. The software presentation was stable, so the span cache
 avoided uploads but still paid for software composition, extraction
@@ -342,10 +381,21 @@ The error path cancels outstanding presentation waits even if replay
 has already returned. No per-field recovery copies are taken.
 Separate serialized device and validation injections exercise software
 recovery while the exact renderer is still available. Absent adapter
-and absent context use software from startup. These results demonstrate
-a stopped path for signalled failures. They do not establish seamless
-live recovery, silent port disappearance detection or recovery of an
-arbitrary interrupted manual save.
+and absent context use software from startup.
+
+The duplicate transferable tests a synchronous exception. In a separate
+probe, Chrome 159 and Chromium 145 both returned normally from the send
+after the page closed the receiving port. A diagnostic channel held
+field 24's real completion until closure and confirmed that field 25
+was waiting for admission. A five-second timer on each outstanding
+Machine field now fails the renderer through the independent playback
+channel. This rejects replay and presentation waits even when replay
+has already finished. Both browsers recorded callbacks and credits
+only for 0–23, zero pending fields in both queues, and an identical
+32 KiB backup RAM export. The diagnostic channel supplies no recovery
+data. The timer bounds a stall while the Worker is scheduled and can
+also stop exceptionally slow audio or GPU work. It cannot diagnose
+the cause, guarantee seamless recovery or restore an interrupted save.
 
 The [isolated pinned trials](../experiments/issue-449/shell.csv)
 reproduced both Prism S-video crashes with the retained ImageBitmap
@@ -374,12 +424,13 @@ Clean canvas. The delayed arm holds every ninth PCM admission for
 24 ms after normal acceptance.
 
 All windows delivered 120 consecutive application receipts. In the
-two ordinary sparse candidate runs the stream missed two and four
-IDs that the animation-frame probe saw. The two probes both missed
-9 and 29 IDs respectively, versus 5 and 10 on software. Under the
-added delay both missed 21 and 23 on the candidate and 31 and 25 on
-software. An ID present only in the second probe establishes a stream
-observation miss for a canvas-accessible field. Joint gaps cannot
+two ordinary sparse candidate reruns the stream saw one ID per run
+that the animation-frame probe missed. Both probes missed 7 and 6
+IDs respectively, versus 6 and 0 on software. Under the added delay
+both missed 14 and 19 on the candidate and 16 and 14 on software.
+The original ordinary sparse runs had shown the opposite discrepancy,
+with two and four IDs seen only by the animation-frame probe. Either
+probe can miss a canvas-accessible field. Joint gaps cannot
 distinguish two missed samples from compositor coalescing. Readback,
 host load and the marker itself perturb scheduling. Neither probe
 observes physical scanout. This leaves a material adoption risk.
@@ -394,7 +445,7 @@ shared and 44 scenario groups). Candidate formatting, 15 targeted
 native tests and Wasm Clippy with sound-worker also passed.
 Reapplying the overlays to clean exports reproduced the tested source
 trees. The [archive check](../experiments/issue-449/results.py)
-validated 357 windows covering 25,344 measured fields, including
+validated 365 windows covering 25,856 measured fields, including
 the completed pinned trials. The two historical crashes are recorded
 separately.
 
@@ -435,11 +486,12 @@ shasum -a 256 -c "$e/SHA256SUMS"
   cargo clippy --locked --target wasm32-unknown-unknown --features sound-worker -- -D warnings)
 node "$e/differential.mjs"
 node "$e/join-order.mjs"
+node "$e/controls.mjs" disconnect
 SHELL145=1 node "$e/controls.mjs"
 node "$e/shell.mjs" >target/shell.csv
 node "$e/run.mjs" verify fault gpu ui states
 node "$e/run.mjs" markers delayed
-for phase in capacity ablate cached paced clean inputs timed slow join repeat; do
+for phase in capacity ablate cached cached1x paced clean inputs timed slow join repeat; do
   node "$e/run.mjs" "$phase"
 done
 node "$e/replay.mjs" >target/replay.csv
@@ -494,10 +546,22 @@ index and within-run p50, p95 and p99 in milliseconds. The
 include the served SHA-256 maps, per-window distributions and generations.
 Each generation tuple records sequence, private source revision, output
 draw serial, pending draw count, dirty records, captured source rows,
-newly composed rows, motion pass and fresh parity. These are application
-identities. A prefix may update a private texture that the final field
-does not select. An unchanged source can receive a new output serial.
-Missing samples are null. Legacy modes lack the new counters.
+newly composed rows, motion pass and fresh parity. The review reruns
+append final source height, unique updated rows and retained rows.
+`dirty` counts every submitted record, including repeated destinations
+and prefixes for a different private texture. `updated` counts distinct
+destination rows only on the selected source, including tagged RGBA
+records, or the rows written by the software texture upload path.
+`full`, `partial` and `unchanged` classify that source independently of
+final drawing. An unchanged source can receive a new output serial.
+These are application identities. The unchanged older candidate windows
+use only 320-wide resident sources. For those windows the CSV rebuilds
+the two counts from the original record totals and the motion flag
+(448 lines with motion, 224 otherwise), cross-checking the retained
+total and full and partial counts. The verifier restricts this logic
+to the original display script hash and rejects the affected windows.
+Software baselines and #445 controls leave the new CSV columns empty.
+Missing samples are null.
 
 `gpuRows` includes historical records. `composed` counts actual new
 compute records and excludes `rgbaRows`. `created` counts new immutable

@@ -81,22 +81,35 @@ diff --git a/web/display.js b/web/display.js
 +    packet.stats.odd=fresh;
 +    return rgb.shown;
 +  }
-@@ -84 +129,2 @@
+@@ -84 +129,5 @@
 -  function compose(encoder, bytes, s) {
++  // Prefix and final passes share stats. Count each destination once,
++  // separately for every private texture touched by this field.
++  const writes=new WeakMap();
 +  function compose(encoder, bytes, s, rgb) {
 +    const stride=4*rgb.w+296;
-@@ -86 +132 @@
+@@ -86 +135,11 @@
 -    if (!Number.isInteger(count) || count>224 || !count) throw Error("bad row count");
 +    if (!Number.isInteger(count) || count>rgb.h || !count) throw Error("bad row count");
-@@ -92,0 +139 @@
++    if (!writes.has(s)) writes.set(s,new Map());
++    const textures=writes.get(s);
++    if (!textures.has(rgb)) textures.set(rgb,new Set());
++    const rows=textures.get(rgb);
++    const records=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
++    for (let offset=0;offset<bytes.length;offset+=stride) {
++      const y=records.getUint16(offset,true); // Same low 16 bits as WGSL.
++      if (y>=rgb.h) throw Error("bad destination row");
++      rows.add(y);
++    }
+@@ -92,0 +152 @@
 +    if (rgb.w===352) add(s,"wide",count);
-@@ -95,2 +142,3 @@
+@@ -95,2 +155,3 @@
 -    pass.setBindGroup(0,rows);
 -    pass.dispatchWorkgroups(20,count);
 +    pass.setBindGroup(0,rgb.rows);
 +    pass.dispatchWorkgroups(rgb.w/16,count);
 +    rgb.generation=++generation;
-@@ -103 +151,7 @@
+@@ -103 +164,7 @@
 -  function submit(encoder,s) {
 +  const grouped=!mode.includes("each");
 +  let open=false;
@@ -105,7 +118,7 @@ diff --git a/web/display.js b/web/display.js
 +    open=true;
 +  }
 +  function submit(encoder,s,early=false) {
-@@ -107,0 +162,7 @@
+@@ -107,0 +175,7 @@
 +    if (early && grouped) return;
 +    return fence(s);
 +  }
@@ -113,63 +126,67 @@ diff --git a/web/display.js b/web/display.js
 +    if (!open) return;
 +    open=false;
 +    add(s,"fences");
-@@ -109,0 +171 @@
+@@ -109,0 +184 @@
 +      add(s,"validated");
-@@ -113 +175 @@
+@@ -113 +188 @@
 -    const done=queue.onSubmittedWorkDone().then(()=>add(s,"completion",now()-at));
 +    const done=queue.onSubmittedWorkDone().then(()=>{add(s,"notified");add(s,"completion",now()-at)});
-@@ -120 +182 @@
+@@ -120 +195 @@
 -    device.pushErrorScope("validation");
 +    begin();
-@@ -122 +184 @@
+@@ -122 +197 @@
 -    compose(encoder,bytes,s);
 +    compose(encoder,bytes,s,target(320,224,s));
-@@ -124 +186,2 @@
+@@ -124 +199,2 @@
 -    return submit(encoder,s).then(()=>s.firstDone ??= performance.timeOrigin+now())
 +    add(s,"early");
 +    return submit(encoder,s,true)?.then(()=>s.firstDone ??= performance.timeOrigin+now())
-@@ -158,0 +222,4 @@
+@@ -158,0 +235,4 @@
 +    const rgb=raw && target(w,h,s);
 +    s.sourceId=rgb?.generation??last?.generation??0;
 +    s.outputId=output;
 +    s.textureBytes=allocated;
-@@ -160 +227 @@
+@@ -160 +240 @@
 -    if (!redraw && config===key && (residentReuse || packet.ranges?.length===0 && last===sources.get(w+"x"+h)) &&
 +    if (!redraw && marker<0 && !s.commands && config===key && (residentReuse || packet.ranges?.length===0 && last===sources.get(w+"x"+h)) &&
-@@ -163 +230 @@
+@@ -163 +243,2 @@
 -      if (residentReuse) s.retained=224;
-+      if (residentReuse) s.retained=h;
-@@ -171 +238 @@
++      s.height=s.retained=h;
++      s.updated=0;
+@@ -171 +252 @@
 -    device.pushErrorScope("validation");
 +    begin();
-@@ -175,3 +242,3 @@
+@@ -175,3 +256,2 @@
 -        if (raw.length) compose(encoder,raw,s);
 -        s.retained=224-(s.dirty??0);
 -        last=rgb;
 +        if (raw.length) compose(encoder,raw,s,rgb);
-+        s.retained=h-(s.dirty??0);
 +        last=presentRows(encoder,rgb,packet);
-@@ -199,0 +267 @@
+@@ -199,0 +280 @@
 +        if(pixels.length) software.generation=++generation;
-@@ -212,0 +281 @@
+@@ -201,0 +283,3 @@
++      s.height=h;
++      s.updated=raw ? (writes.get(s)?.get(rgb)?.size??0) : (s.softwareRows??h);
++      s.retained=h-s.updated;
+@@ -212,0 +297 @@
 +    if (mode==="stopcontext" && sequence===24) context.unconfigure();
-@@ -221 +290,4 @@
+@@ -221 +306,4 @@
 -    const reads=packet.oracle ? [observe(encoder,last.texture),observe(encoder,texture)] : [];
 +    s.sourceId=(rgb||last).generation;
 +    s.outputId=++output;
 +    s.textureBytes=allocated;
 +    const reads=packet.oracle ? [observe(encoder,last.texture),observe(encoder,texture),...(packet.woven?[observe(encoder,rgb.texture)]:[])] : [];
-@@ -231,0 +304,2 @@
+@@ -231,0 +320,2 @@
 +      if (mode==="observeDelay64" && sequence%9===0)
 +        await new Promise(resolve=>setTimeout(resolve,24));
-@@ -241 +315,5 @@
+@@ -241 +331,5 @@
 -        const [rgba,output]=await Promise.all(reads.map(read=>read()));
 +        const [rgba,output,woven]=await Promise.all(reads.map(read=>read()));
 +        if (woven) {
 +          if (woven.some((v,i)=>v!==packet.woven[i])) throw Error("woven mismatch "+sequence);
 +          s.rawCheck=1;
 +        }
-@@ -249 +327 @@
+@@ -249 +343 @@
 -  return {prefix,frame,redraw:view=>last && frame({stats:{}},view,true)};
 +  return {prefix,frame,fence,redraw:view=>last && frame({stats:{}},view,true)};
 diff --git a/web/resident.js b/web/resident.js
@@ -471,7 +488,17 @@ diff --git a/web/playback-worker.js b/web/playback-worker.js
 -  const presented = new Promise(resolve => { acknowledge = resolve; });
 +  const {promise:presented,resolve:acknowledge,reject:cancel}=Promise.withResolvers();
 +  presented.catch(()=>{});
-@@ -179 +185 @@
+@@ -171 +177,8 @@
+-  done.catch(error => {
++  // A disconnected MessagePort can silently discard both a completed
++  // frame and the next admission. Bound the entire pending field, even
++  // after replay has retired, independently of that presentation port.
++  const presentationTimer = directPresentation && self.directTest && setTimeout(() => {
++    video.fail(new Error("Presentation timeout at field " + id));
++  }, 5000);
++  done.then(() => clearTimeout(presentationTimer), error => {
++    clearTimeout(presentationTimer);
+@@ -179 +192 @@
 -  pending.set(id, { epoch: fieldEpoch, acknowledge, done, presented: false });
 +  pending.set(id, { epoch: fieldEpoch, acknowledge, cancel, done, presented: false });
 diff --git a/web/video-render-client.js b/web/video-render-client.js

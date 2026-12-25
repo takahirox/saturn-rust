@@ -46,21 +46,26 @@ diff --git a/scripts/benchmark-player.mjs b/scripts/benchmark-player.mjs
 +  // Arm the in-page boundary callback before fast unpaced runs can
 +  // overtake a round trip through Playwright's animation-frame polling.
 +  if (!values.unpaced) await page.waitForFunction(warmup => playbackMeasurement.fields() >= warmup-40 || document.getElementById("error").textContent, warmup, {timeout:Math.max(240000,warmup*1000/15)});
-@@ -476 +507 @@
+@@ -473,0 +505,3 @@
++      if (f.updated!==undefined && (!Number.isInteger(f.updated) || f.updated<0 ||
++          f.updated>f.height || f.retained!==f.height-f.updated))
++        throw Error("invalid final source retention");
+@@ -476 +510 @@
 -      if (f.completed && f.dirty && (!f.dispatch || f.upload!==1576*f.dirty || f.copies || f.transfers))
 +      if (f.completed && f.dirty && (!f.dispatch || f.upload!==1576*f.dirty+128*(f.wide??0)+(f.extraUpload??0) || f.copies || f.transfers))
-@@ -485 +516,2 @@
+@@ -485 +519,2 @@
 -    return { metrics, direct:(s.direct??0)-before.direct,
-+    const generations=frames.map(f=>[f.sequence,f.sourceId,f.outputId,f.depth,f.dirty,f.gpuRows,f.composed,f.motion,f.odd]);
++    const generations=frames.map(f=>[f.sequence,f.sourceId,f.outputId,f.depth,f.dirty,f.gpuRows,f.composed,f.motion,f.odd,f.height,f.updated,f.retained]);
 +    return { generations, metrics, direct:(s.direct??0)-before.direct,
-@@ -492 +524 @@
+@@ -492 +527 @@
 -      totals:Object.fromEntries(["commands","completed","render","early","overlap","transport","alloc","uniform","crtCheck","dirty","retained","capture","dispatch","waits","transfers","copies","reuse","upload","writes","read","restored","replayMs","output","wait","pass","pack","uploadMs","submit","bitmap","map"].map(k=>[k,frames.reduce((n,f)=>n+(f[k]??0),0)])),
-+      totals:Object.fromEntries(["sampled","identical","created","resolved","gpuRows","rgbaRows","composed","fallback","rotation","nonRGB","split","fences","validated","notified","motion","reference","odd","rawCheck","preparing","materialize","critical","admission","softwareRows","commands","completed","render","early","overlap","transport","alloc","uniform","crtCheck","dirty","retained","capture","dispatch","waits","transfers","copies","reuse","upload","writes","read","restored","replayMs","output","wait","pass","pack","uploadMs","submit","bitmap","map"].map(k=>[k,frames.reduce((n,f)=>n+(f[k]??0),0)])),
-@@ -494,2 +526,2 @@
++      totals:Object.fromEntries(["sampled","identical","created","resolved","gpuRows","rgbaRows","composed","fallback","rotation","nonRGB","split","fences","validated","notified","motion","reference","odd","rawCheck","preparing","materialize","critical","admission","softwareRows","commands","completed","render","early","overlap","transport","alloc","uniform","crtCheck","dirty","updated","retained","capture","dispatch","waits","transfers","copies","reuse","upload","writes","read","restored","replayMs","output","wait","pass","pack","uploadMs","submit","bitmap","map"].map(k=>[k,frames.reduce((n,f)=>n+(f[k]??0),0)])),
+@@ -494,2 +529,3 @@
 -      full:frames.filter(f=>f.dirty===224).length,
 -      partial:frames.filter(f=>f.dirty>0 && f.dirty<224).length, adapter:frames.find(f=>f.adapter)?.adapter,
-+      full:frames.filter(f=>f.dirty===(f.height??224)).length,
-+      partial:frames.filter(f=>f.dirty>0 && f.dirty<(f.height??224)).length, adapter:frames.find(f=>f.adapter)?.adapter,
-@@ -522 +554 @@
++      unchanged:frames.filter(f=>f.updated===0).length,
++      full:frames.filter(f=>(f.updated??f.dirty)===(f.height??224)).length,
++      partial:frames.filter(f=>(f.updated??f.dirty)>0 && (f.updated??f.dirty)<(f.height??224)).length, adapter:frames.find(f=>f.adapter)?.adapter,
+@@ -522 +558 @@
 -    return {inputs:s.inputs,fault:s.fault,observed:s.observed, sequences:s.observed.length?s.frames.map(f=>f.sequence):[],
 +    return {inputs:s.inputs,fault:s.fault,observed:s.observed, raf:s.raf, sequences:s.observed.length?s.frames.map(f=>f.sequence):[],

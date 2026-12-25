@@ -48,6 +48,36 @@ def trials():
                 yield path.stem, json.loads(path.read_text())
 
 
+def check_retention(name, w, hashes):
+    t = w["totals"]
+    generations = w["generations"]
+    assert sum(g[4] or 0 for g in generations) == t["dirty"], name
+    if hashes["display.js"] == "02b6d9a33a6861d49d2f08d6ee5850983aa49f7e00a873092ccae9b833dce9a9":
+        # Only unaffected 320-wide resident windows keep the original schema.
+        # The motion pass identifies 448-line sources in those recordings.
+        assert w["active"] == w["fields"] and "updated" not in t, name
+        assert name.split("-")[1] in ("mixed", "parity", "prism", "sparse", "stress"), name
+        assert not name.startswith(("markers-", "delayed-", "repeat-stress-")), name
+        rows = [(448 if g[7] else 224, g[4] or 0) for g in generations]
+        assert set(rows) <= {(224, 0), (224, 8), (224, 224), (448, 224), (448, 448)}, name
+    else:
+        rows = [(g[9], g[10]) for g in generations]
+        assert all(g[11] == g[9] - g[10] for g in generations), name
+        assert sum(u for _, u in rows) == t["updated"], name
+        assert sum(u == 0 for _, u in rows) == w["unchanged"], name
+        if w["active"] == w["fields"]:
+            assert all(g[10] <= (g[4] or 0) for g in generations), name
+    assert all(isinstance(u, int) and 0 <= u <= h and h > 0 for h, u in rows), name
+    assert sum(h - u for h, u in rows) == t["retained"] >= 0, name
+    assert sum(u == h for h, u in rows) == w["full"], name
+    assert sum(0 < u < h for h, u in rows) == w["partial"], name
+    unchanged = sum(u == 0 for _, u in rows)
+    assert unchanged + w["full"] + w["partial"] == w["fields"], name
+    if name.startswith("repeat-stress-"):
+        assert w["full"] == 144 and t["retained"] == 0, name
+    return sum(u for _, u in rows), unchanged
+
+
 for name, d in trials():
     w, = d["windows"]
     t, f = w["totals"], d["final"]
@@ -58,11 +88,16 @@ for name, d in trials():
         assert lo == d["warmup"], name
     assert hi - lo == w["fields"] == n == w["direct"] + w["draws"], name
     assert [g[0] for g in w["generations"]] == list(range(lo, hi)), name
+    if name.startswith("cached1x-"):
+        assert d["paced"] and lo == 340 and n == 64 and d["cpuThrottle"] == 1, name
+        assert w["audioAfter"]["rendered"] > w["audioBefore"]["rendered"], name
+        assert name == f'cached1x-prism-{d["displayFilter"]}-{mode}-{name[-1]}', name
     package = Path(".") if mode == "off" else Path(d["tree"])
     for file in ["saturn_rust.js", "saturn_rust_bg.wasm"]:
         assert sha(package / "target/409/pkg" / file) == d["hashes"][file], name
     peak = f["display"]["peakPendingFrames"]
     assert peak <= 2, name
+    updated = unchanged = None
     if name.startswith("verify-"):
         assert w["checked"] == n and w["checkedReuse"] == t["reuse"]
         assert w["maxError"] <= (0 if d["displayFilter"] == "clean" else 1)
@@ -85,6 +120,7 @@ for name, d in trials():
             assert t["fences"] == (t["commands"] if "each" in mode else t["completed"])
             assert all((g[3] or 0) <= 2 for g in w["generations"])
             assert t["composed"] + t["rgbaRows"] == t["dirty"]
+            updated, unchanged = check_retention(name, w, d["hashes"])
     row = dict(run=name, browser=d["browser"], paced=int(d["paced"]), warm=lo,
                fields=n, fps=w["fps"], ready=d["ready"], first=w["firstMs"], peak=peak,
                status="/".join(reason.splitlines()[0] for reason in w["reasons"]),
@@ -101,6 +137,8 @@ for name, d in trials():
     for k in ["rendered", "received", "underflow", "dropped"]:
         row[k] = w["audioAfter"][k] - w["audioBefore"][k]
     row.update(t)
+    row["updated"] = updated
+    row["unchanged"] = unchanged
     for worker in ["playback", "video", "sound"]:
         key = "/" + worker + "-worker.js"
         row[worker+"Bytes"] = w["memory"].get(key)
@@ -136,7 +174,10 @@ if complete:
     for inputs in (v for k,v in observations.items() if k.startswith("inputs-")):
         assert all(0 <= e["sampleMs"] <= e["delay"] for e in inputs if e["status"] == "presented")
     counts = Counter(r["run"].split("-")[0] for r in rows)
-    assert counts == dict(ablate=40, cached=4, capacity=112, clean=32, delayed=8,
+    assert {r["run"] for r in rows if r["run"].startswith("cached1x-")} == {
+        f"cached1x-prism-{preset}-{mode}-{i}" for preset in ("clean", "s-video")
+        for i, mode in enumerate(("off", "rows64", "rows64", "off"))}
+    assert counts == dict(ablate=40, cached=4, cached1x=8, capacity=112, clean=32, delayed=8,
                           fault=4, gpu=3, inputs=4, join=16, markers=8, paced=32,
                           repeat=24, shell=len(expected), slow=8, states=1, timed=4, ui=1, verify=40), counts
     assert sum(r["checked"] for r in rows) == 960

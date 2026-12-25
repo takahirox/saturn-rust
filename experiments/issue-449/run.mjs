@@ -29,9 +29,9 @@ async function run(test,guest,mode,i=0,filter="s-video"){
     loop:[],
   }[guest]??["--disc","target/409/"+guest+".iso"];
   const marker=["markers","delayed"].includes(test);
-  const warm=marker?80:shell||guest==="sparse"||test==="cached"?340:80;
+  const warm=marker?80:shell||guest==="sparse"||test==="cached"||test==="cached1x"?340:80;
   const n=shell||test==="repeat"?144:test==="verify"?24:marker?120:test==="probe"?32:64;
-  const paced=test==="repeat"||marker||["paced","clean","markers","inputs","slow","timed","ui","states"].includes(test);
+  const paced=test==="repeat"||marker||["paced","clean","cached1x","inputs","slow","timed","ui","states"].includes(test);
   for (const [name,value] of Object.entries({CAPACITY409:true,INPUT445:test==="inputs",
       MARK449:marker && mode==="off",DELAY449:test==="delayed",UI445:test==="ui",DPR:test==="ui"?2:0})){
     if(value) process.env[name]=String(Number(value)); else delete process.env[name];
@@ -55,6 +55,7 @@ async function run(test,guest,mode,i=0,filter="s-video"){
   log(label,w.fps.toFixed(1),w.metrics.latency.map(x=>x.toFixed(2)),w.active,w.direct,
     t.composed,t.rgbaRows,t.fences,w.maxError,w.reasons);
   assert.deepEqual(w.range,[warm,warm+n]);
+  if(test==="cached1x") assert(data.AudioWorklet && data.paced && warm===340);
   writeFileSync(out+"/"+label+".json",JSON.stringify(data));
   assert(data.final.display.peakPendingFrames<=2);
   if(mode.includes("check")){
@@ -72,6 +73,8 @@ async function run(test,guest,mode,i=0,filter="s-video"){
     assert.equal(w.adapter[2],false);
     assert.equal(t.completed+t.reuse,n);
     if(!reference){
+      assert.equal(w.unchanged+w.full+w.partial,n);
+      assert(t.retained>=0 && t.updated>=0);
       assert.equal(t.fences,t.validated);
       assert.equal(t.fences,t.notified);
       assert.equal(t.fences,mode.includes("each")?t.commands:t.completed);
@@ -80,6 +83,7 @@ async function run(test,guest,mode,i=0,filter="s-video"){
   }
 }
 const all=["mixed","size","parity","sparse","prism","stress","lab","loop"];
+const selected=guest=>!process.env.GUESTS449 || process.env.GUESTS449.split(",").includes(guest);
 const pair=async(test,guest,modes,filter)=>{
   for(const [i,mode] of [...modes,...modes.toReversed()].entries()) await run(test,guest,mode,i,filter);
 };
@@ -87,15 +91,17 @@ try{
   if(args[0]==="one") await run(...args.slice(1));
   else for (const test of args) {
     if(test==="repeat"){
-      for(const guest of ["sparse","mixed","stress"])
+      for(const guest of ["sparse","mixed","stress"].filter(selected))
         await pair(test,guest,["off",guest==="mixed"?"pagerows":"batch64","field","rows64"]);
+    } else if(test==="cached1x") {
+      for(const filter of ["clean","s-video"]) await pair(test,"prism",["off","rows64"],filter);
     } else if(test==="join") {
       for(const guest of ["sparse","stress","mixed","prism"]){
         await run("verify",guest,"pagejoincheck");
         await pair(test,guest,["pageround","pagejoin"]);
       }
     } else if(test==="verify") {
-      for(const guest of [...all,"cycle"])
+      for(const guest of [...all,"cycle"].filter(selected))
         for(const filter of ["clean","s-video","composite","rgb"])
           await run(test,guest,"rowscheck64",0,filter);
     } else if(test==="fault"){
@@ -111,8 +117,7 @@ try{
       for(const guest of ["sparse","stress","mixed"]) await run(test,guest,"timestamps");
     } else {
       const guests={cached:["prism"],inputs:["sparse"],timed:["stress"],slow:["sparse","mixed"]}[test]??all;
-      for(const guest of guests) {
-        if(process.env.GUESTS449 && !process.env.GUESTS449.split(",").includes(guest)) continue;
+      for(const guest of guests.filter(selected)) {
         const variants=test==="capacity"?["off","oldrows","rows","pagerows","batch64","field","rows64"]:
           ["off","rows64"];
         await pair(test,guest,variants,test==="clean"?"clean":"s-video");
