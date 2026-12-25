@@ -188,6 +188,17 @@ Use **More → Media** to reach them directly. See the
   The speaker shows **Start sound** while waiting and **Mute** once ready.
   Mute preserves the selected 0–100% volume. Use the speaker to retry and
   check **More** for problems or **Advanced** for audio diagnostics.
+- **More → Keep screen awake while playing** uses the
+  [Screen Wake Lock API](https://developer.mozilla.org/en-US/docs/Web/API/Screen_Wake_Lock_API)
+  in secure contexts. It defaults to on and applies immediately. A browser or
+  battery policy can revoke the lock. The status in More reflects the current
+  request. [WebKit added Home Screen web app support in iOS and iPadOS 18.4](https://webkit.org/blog/16574/webkit-features-in-safari-18-4/).
+  The browser tests use mock locks. They cannot verify physical display
+  timeouts. To check on a supported Android or iOS device, set a short display
+  timeout and let a muted game run without input past that interval. Repeat
+  in the browser and installed app, in both orientations and fullscreen.
+  Check that Pause, backgrounding and switching the option off each allow
+  the screen to sleep again.
 - **Fullscreen** sizes the picture to the available space with a separate
   **Exit fullscreen** action. Touch buttons remain available with safe-area
   padding. Exit returns focus to the toolbar button. **Display filter** can
@@ -308,7 +319,7 @@ initialization. It checks fixture results, controls, invalid run counts,
 missing/invalid BIOS, synthetic reset vectors, visible execution faults,
 reset/mode transitions, offline execution and the absence of requests carrying
 BIOS/disc data. Run `npm run test:browser -- --group=pwa` for the focused
-installability, offline guest and release update checks. The `biosLibrary`
+installability, offline guest, wake lock lifecycle and release update checks. The `biosLibrary`
 group checks keyboard and mobile picker
 behavior, deduplication, guest execution after BIOS restore, clear and removal,
 and recovery from missing data and failed writes. The `discLibrary` group

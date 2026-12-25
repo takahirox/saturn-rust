@@ -175,6 +175,9 @@ button.primary:hover:not(:disabled) { background: #24407d; }
 #player-options :is(.display-filter, .audio-controls) { flex-wrap: wrap; }
 #player-options :is(#volume, select) { flex: 1; }
 #player-options #volume { min-width: 64px; }
+.wake-lock label { display: flex; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; }
+#keep-awake { margin: 0; min-height: 0; width: 18px; height: 18px; flex-shrink: 0; accent-color: var(--accent); }
+#wake-lock-status { margin-left: 26px; font-size: .85rem; color: var(--muted); }
 #player-options label:not(.visually-hidden) { font-size: .9rem; color: var(--muted); }
 .slide-setting { display: flex; align-items: center; gap: 6px; }
 .audio-controls, .display-filter { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; }

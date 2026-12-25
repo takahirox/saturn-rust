@@ -132,6 +132,10 @@
               <p id="filter-details"></p>
             </div>
             <button id="states" type="button" aria-haspopup="dialog" disabled>Save state</button>
+            <div class="wake-lock">
+              <label><input type="checkbox" id="keep-awake" checked aria-describedby="wake-lock-status"> Keep screen awake while playing</label>
+              <div id="wake-lock-status" role="status"></div>
+            </div>
             <button id="toggle-pads" type="button" aria-controls="touch-controls">Hide touch pads</button>
             <label for="direction">Direction control</label>
             <select id="direction">
@@ -364,6 +368,7 @@
       <h3>Controls</h3>
       <p>Focus the display to use the keyboard. Player 1 uses the arrows for directions, Z/X/C for A/B/C, A/S/D for X/Y/Z, Q/W for L/R and Enter for Start. Keys use physical positions. Player 2 uses I/K/J/L for up/down/left/right, U/O/P for A/B/C and Right Shift for Start.</p>
       <p>Choose Insert Disc or Select BIOS in the empty picture, then Play. In landscape, Play and More are on the left. Mute and Fullscreen are on the right. In portrait, look below the picture and pads. More includes volume when space is tight, plus Reset and the display filter on small screens.</p>
+      <p>Keep screen awake while playing is on by default in More. This browser remembers your choice when local preferences are available. Your browser or device can decline or release the lock.</p>
       <p>Fullscreen uses the whole browser window when native fullscreen is unavailable. Choose Exit to return. More → Media opens the disc, BIOS and cartridge slots. Media, Advanced and Debug return to the page. Help, Advanced and Debug pause playback.</p>
       <p>Fixed joystick starts at the center by default. In More, you can switch to D-pad or Floating joystick (starts under your thumb). Both sticks send eight digital directions. Hide touch pads to make room for the picture and use Show touch pads to bring them back. Connecting a controller leaves the layout unchanged.</p>
       <p>Slide input is on by default. Slide between X/Y/Z and A/B/C to switch buttons. Slide into a gap to release, then back to press again. Use several fingers to hold several buttons. Turn off Slide input in More to hold the first button until you lift your finger.</p>

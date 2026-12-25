@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { digitalInput } from "./digital-input.mjs";
 import { mobilePlayer } from "./mobile-player.mjs";
+import { mockWakeLock } from "./wake-lock.mjs";
 import { waitForGuest } from "./browser-transport.mjs";
 
 const waitForActions = page => page.waitForFunction(() => document.getElementById("main").getAttribute("aria-busy") === "false");
@@ -50,6 +51,7 @@ export async function playUi(browser, url) {
   try {
     const page = await context.newPage();
     const requests = [], errors = [];
+    await page.addInitScript(mockWakeLock);
     page.on("request", r => requests.push({url:r.url(), method:r.method(), body:r.postData()}));
     page.on("pageerror", error => errors.push(error.message));
     await page.goto(url);
@@ -109,6 +111,7 @@ export async function playUi(browser, url) {
     await page.locator("#sync-startup").uncheck();
     await page.locator("#settings > summary").click();
     await automaticBootSelections(page, firmware, iso);
+    await page.evaluate(() => { wake.requests.length = 0; });
     await context.setOffline(true);
     await page.locator("#bios").setInputFiles(firmware);
     await ready();
@@ -121,6 +124,8 @@ export async function playUi(browser, url) {
       frames:(await window.biosMachine.frames()), mode:(await window.biosMachine.mode()),
     }));
     const play = page.locator("#play");
+    const playingScreen = page.locator("#screen.playing");
+    const locks = () => page.evaluate(() => [wake.requests.length, wake.held]);
     const booted = {count:"0", counter:0, frames:"0", mode:"User-provided BIOS"};
     const visibilityCycle = async () => {
       await setPageHidden(page, true);
@@ -130,6 +135,7 @@ export async function playUi(browser, url) {
     await visibilityCycle();
     assert.equal(await play.textContent(), "Play");
     assert.deepEqual(await state(), booted);
+    assert.deepEqual(await locks(), [0, 0]);
     assert.equal(await page.locator("#audio-status").textContent(), audioStatus);
 
     await play.click();
@@ -141,6 +147,7 @@ export async function playUi(browser, url) {
       return !audio.paused && audio.stats.rendered > 0;
     });
     // Blur releases input, but only a visibility change suspends playback.
+    assert.deepEqual(await locks(), [1, 1], "BIOS playback without a disc");
     await page.evaluate(() => window.dispatchEvent(new Event("blur")));
     assert.equal(await play.textContent(), "Pause");
     await page.keyboard.down("ArrowRight");
@@ -157,6 +164,8 @@ export async function playUi(browser, url) {
     });
     assert((await audioState()).paused);
     const hidden = await state();
+    assert.deepEqual(await locks(), [1, 0]);
+    assert.equal(await playingScreen.count(), 0);
     await page.waitForTimeout(50);
     assert.deepEqual(await state(), hidden, "The hidden tab stops advancing the guest");
     const rendered = (await audioState()).rendered;
@@ -171,6 +180,8 @@ export async function playUi(browser, url) {
     }, { ...hidden, rendered });
     assert.equal(await epoch(), runningEpoch, "Tab return does not reset or replace the guest");
     assert.equal((await state()).mode, hidden.mode);
+    assert.deepEqual(await locks(), [2, 1]);
+    assert.equal(await playingScreen.count(), 1);
 
     await ready();
     await play.focus();
@@ -178,6 +189,7 @@ export async function playUi(browser, url) {
     await waitForActions(page);
     assert.equal(await play.textContent(), "Resume");
     assert.equal(await page.evaluate(() => document.activeElement.id), "play", "Keyboard Pause keeps Resume focused");
+    assert.equal(await playingScreen.count(), 0);
     const paused = await state();
     assert(Number(paused.count) > 100);
     assert(Number(paused.frames) > 0);
@@ -186,6 +198,7 @@ export async function playUi(browser, url) {
     await visibilityCycle();
     assert.equal(await play.textContent(), "Resume");
     assert.deepEqual(await state(), paused, "An explicitly paused guest stays paused");
+    assert.deepEqual(await locks(), [2, 0]);
     await play.focus();
     await page.keyboard.press("Enter");
     await waitForGuest(page, async count => Number((await window.biosMachine.instruction_count())) > Number(count), paused.count);
@@ -200,10 +213,13 @@ export async function playUi(browser, url) {
     await visibilityCycle();
     assert.equal(await play.textContent(), "Resume");
     assert.deepEqual(await state(), advanced, "Opening Advanced explicitly pauses the guest");
+    assert.deepEqual(await locks(), [3, 0]);
     // Observe the completed Worker reset at the boundary before playback resumes.
     const restarted = await restartRecord(page, 0x06001000);
     assert.deepEqual(restarted, ["0",0,"0"]);
     await waitForGuest(page, async () => (await window.biosMachine.read_long(0x06001000)) > 0);
+    await page.waitForFunction(() => wake.held === 1);
+    assert.equal(await playingScreen.count(), 1, "Restart restores playback focus styling");
     await page.locator("#view-debug").click();
     await waitForActions(page);
     assert(Number(await page.locator("#instructions").textContent()) > 100);
@@ -218,6 +234,8 @@ export async function playUi(browser, url) {
     assert.equal((await state()).count, "1");
     await page.locator("#frame").click();
     assert(Number((await state()).frames) > 0);
+    assert.deepEqual(await locks(), [4, 0], "Restart ran once, single stepping stays inactive");
+    assert.equal(await playingScreen.count(), 0);
     assert.equal(await page.locator("#disc").evaluate(input => input.files.length), 0);
     assert.equal(await page.locator("#disc-selection").textContent(), "No disc selected.");
     // #105/#109/#111: BIOS-only Start/Restart executes documented pre-write,
@@ -262,6 +280,7 @@ export async function playUi(browser, url) {
     await ready();
     await page.locator("#play").click();
     await page.waitForFunction(() => document.getElementById("status").textContent.startsWith("Sleeping"));
+    assert.equal(await page.evaluate(() => wake.held), 0);
     assert.match(await page.locator("#player-status").textContent(), /Sleeping/);
     assert(await page.locator("#play").isEnabled());
     await page.locator("#play").click();
@@ -277,6 +296,7 @@ export async function playUi(browser, url) {
     await ready();
     await page.locator("#play").click();
     await failed("Unsupported Saturn device/register");
+    assert.equal(await page.evaluate(() => wake.held), 0);
     assert.match(await page.locator("#status").textContent(), /Faulted/);
     await visibilityCycle();
     assert(await page.locator("#play").isDisabled());

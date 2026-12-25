@@ -1,4 +1,5 @@
 import { saveStates } from "./save-states.mjs";
+import { wakeLockPlayback } from "./wake-lock.mjs";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { appendFile, copyFile, cp, readFile, rename, symlink } from "node:fs/promises";
@@ -83,6 +84,7 @@ async function bootOffline(context, url, count) {
   assert.equal(await page.locator("#disc-selection").textContent(), "local.iso");
   assert.equal(await page.locator("#cartridge").inputValue(), "1");
   assert.equal(await page.locator("#direction").inputValue(), "floating");
+  assert.equal(await page.locator("#keep-awake").isChecked(), false, "Off survives offline relaunch");
   assert(await page.locator("#dpad").isVisible(), "Explicit pad choice survives offline reopen");
   assert.equal(await page.evaluate(async () => (await import("./app.js")).emulator.fast_mode()), !url.includes("timing=exact"));
   assert.equal(await page.evaluate(async () => (await import("./app.js")).emulator.lean_cpu()), !url.includes("cpu=timed"));
@@ -104,6 +106,7 @@ async function shell(page, base, assets) {
 }
 
 export async function pwa(browser, base, mount, assets) {
+  await wakeLockPlayback(browser, base);
   await saveStates(browser, base);
   const context = await browser.newContext({ serviceWorkers: "allow" });
   const errors = [];
@@ -120,6 +123,7 @@ export async function pwa(browser, base, mount, assets) {
     assert.equal(await online.evaluate(async () => (await navigator.serviceWorker.ready).scope), base);
     await installation(online, base);
     await online.locator("#more").click();
+    await online.locator("#keep-awake").uncheck();
     await online.locator("#direction").selectOption("floating");
     await online.locator("#toggle-pads").click();
     const file = (name, buffer) => ({ name, buffer, mimeType: "application/octet-stream" });

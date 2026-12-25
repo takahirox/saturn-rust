@@ -93,8 +93,13 @@ Volume moves into **More** when space is tight. **Help**, **Advanced** and
 mute is off. **Mute** preserves the volume setting. Fullscreen fills the
 browser window when native fullscreen is unavailable. Choose **Exit** to return.
 
-When local preferences are available, the player remembers volume, mute,
-display filter, direction control and your choice to hide or show the pads.
+**More → Keep screen awake while playing** is on by default. During visible
+playback, even when muted, the player requests a screen wake lock. Pause,
+switch apps or turn the option off to release it. Check the status under
+the option. Your browser or device can decline or revoke the request.
+
+When local preferences are available, the player remembers this choice, volume,
+mute, display filter, direction control and your choice to hide or show the pads.
 
 Choose **More → Save state** on touch and smaller screens or **Save state**
 on the desktop toolbar. Playback pauses while you choose a target. Select

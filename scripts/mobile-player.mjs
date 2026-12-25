@@ -17,6 +17,7 @@ export async function mobilePlayer(browser, url) {
         Object.defineProperty(navigator, "storage", { value: undefined });
       } else if (mode === "unsupported") {
         navigator.storage.persisted = navigator.storage.persist = undefined;
+        Object.defineProperty(navigator, "wakeLock", { value: undefined });
       } else {
         navigator.storage.persisted = async () => {
           window.permissionCalls.push("check");
@@ -159,9 +160,11 @@ export async function mobilePlayer(browser, url) {
     await page.evaluate(() => localStorage.setItem("saturn-rust-player", JSON.stringify({
       muted: "false", volume: -1, filter: "invalid", padsVisible: 1, direction: "analog", slideInput: "false", syncClock: "false",
     })));
+    await page.evaluate(async () => (await import("./player-settings.js")).savePreferences({ keepAwake: "false" }));
     await load("granted");
     assert.deepEqual(await settings(), defaults);
     assert(await page.locator("#sync-startup").isChecked(), "Only boolean false opts out");
+    assert(await page.locator("#keep-awake").isChecked(), "Only boolean false disables the wake lock");
     await importDisc();
     assert.deepEqual(await calls(), ["check"], "Already granted");
     await page.evaluate(() => localStorage.setItem("saturn-rust-player", "{"));
@@ -174,6 +177,7 @@ export async function mobilePlayer(browser, url) {
     await load("unsupported");
     assert.deepEqual(await settings(), [1, false, "s-video", "dpad", true, false]);
     assert.equal(await play.textContent(), "Resume");
+    assert.match(await page.locator("#wake-lock-status").textContent(), /unavailable/);
     await importDisc();
     await playAndSave();
     assert.deepEqual(await calls(), []);
