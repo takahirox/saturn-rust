@@ -9791,3 +9791,12 @@ The rest of the board and the renderer are within 1% in each window.
 On a phone the Sound owner has its own core, where it was busy for
 10–11 ms of a 16.7 ms field: this shortens its work and the wait of a
 read that the owner had not run ahead to, but it was not measured there.
+
+## Scheduling sealed raster and Sound events (#411)
+
+The [dependency graph experiment](event-graph-experiment.md) released
+ordered Sound batches and immutable raster prefixes alongside subsequent
+board execution. In mixed AV playback it increased measured same-field
+overlap from 0.20 to 1.18 ms per field. In longer paced runs the number
+of presentation gaps over 20 ms rose from 40 to 60 per 600 fields.
+The experiment was rejected. The production scheduler is unchanged.
