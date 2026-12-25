@@ -6808,6 +6808,16 @@ the window and normal mixed Canvas and CRT playback showed no repeatable
 gain. The prototype and measurements are archived outside the production
 build. Related to #138 and #288.
 
+## Predicting and forwarding SH-2 loads (#424)
+
+[The communication experiment](sh2-value-communication.md) recovered
+changed-value commits on bidirectional WRAM polling and improved uncapped
+throughput there. One-turn forwarding also committed unpredictable inputs,
+but the checkpoint traffic and waits cut paced random-input playback to
+24–25 fields/s with severe audio starvation. Reject production adoption.
+The prototype requires isolation unavailable on the normal Pages path.
+Related to #138 and #288.
+
 ## Rejected slave SH-2 Worker projection
 
 The [Issue #281 experiment](sh2-worker-experiment.md) evaluated parallel slave
