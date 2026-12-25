@@ -4748,6 +4748,37 @@ Locally the title then runs 14,000 fields with each of twelve character
 selections. Retail evidence exists for the polygon alone; what the hardware
 does with the bit on a normal sprite is not established, and the references'
 behaviour is used. The other prohibited draw modes (color calculation 5, color modes
-6 and 7, undefined zoom points) and undefined command codes still fail the
-machine; what the hardware draws for them is not established here. The
-remaining Issue #17 criteria are unchanged.
+6 and 7, undefined zoom points) and undefined command codes failed the
+machine until the next section. The remaining Issue #17 criteria are unchanged.
+
+## Retail playback: command tables outside the manual's definitions (2026-12-25)
+
+Related to #406 and #17. The model failed the machine on every command table
+the VDP1 manual prohibits. Retail titles hold such tables, as the section above
+found, and reference emulators list titles that run garbage as commands. The
+machine now draws on. What it draws is taken from Mednafen/Beetle Saturn
+(`DoDrawing`, `SpriteBase`, `TexFetch`, `PlotPixel`) and Ymir
+(`VDP1ProcessCommand`, the software renderer), read as source. No hardware was
+measured here: each row is the references' behaviour, not an established fact
+about the chip.
+
+| Table contents | Manual | Implementation | References |
+| --- | --- | --- | --- |
+| Command codes 3, 7, 11 | [§6.1 table 6.1](https://www.infochunk.com/saturn/segahtml_en/hard/vdp1/hon/p06_10.htm): setting prohibited | Drawn as the distorted sprite, the polyline and user clipping | Both agree |
+| Command codes 12 to 15 | The same | Drawing stops at that table: no END is fetched, CEF stays clear, no draw-end interrupt; COPR names the table. The skip bit passes over it | Mednafen stops; Ymir stays on the table to the next frame, which a guest sees the same way |
+| `CMDLINK` with low bits set | [§6.2](https://www.infochunk.com/saturn/segahtml_en/hard/vdp1/hon/p06_20.htm): tables lie on 20H boundaries, so the two low bits are 0 | The two low bits are not used | Both agree |
+| A call inside a subroutine | §6.1: prohibited, one level | Jumps and keeps the first return address; a return with no call open goes on to the next table (as before) | Both agree |
+| Scaled sprite zoom point with one zero field (1, 2, 3, 4, 8, 12) | §6.1: prohibited, drawing not guaranteed | Each field alone: a zero field takes its axis from vertices A and C, the other from the zoom point and display size | Both agree |
+| Color modes 6 and 7 | [§6.3, color mode](https://www.infochunk.com/saturn/segahtml_en/hard/vdp1/hon/p06_36.htm): setting prohibited | Every dot decodes the first word of VRAM as an RGB dot; commands without a character ignore the field | Mednafen; Ymir leaves the dot undefined |
+| Color calculation 5 (Gouraud bit with shadow) | [§6.3, color calculation](https://www.infochunk.com/saturn/segahtml_en/hard/vdp1/hon/p06_37.htm): setting prohibited | Reads the background as shadow does and writes 0 | Mednafen; Ymir draws a plain shadow |
+
+Where the two references differ the model follows Mednafen, whose VDP1 this
+model already follows for dot decoding and anti-aliasing. `Vdp1::command` and
+`Vdp1::draw_command` ([vdp1.rs](../src/vdp1.rs)) hold the rules;
+[undefined_command_tests.rs](../src/vdp1/undefined_command_tests.rs) has a
+vector for each row, comparing a prohibited table with the defined table that
+draws the same picture where there is one. Five retail titles run 3,000 to
+4,400 fields with identical processors, pictures and sound before and after,
+since their tables are defined ones. A command table address that a restored
+state places off a boundary still fails, and so do prohibited values written
+to the VDP1 registers. The remaining Issue #17 criteria are unchanged.

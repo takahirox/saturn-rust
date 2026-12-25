@@ -139,7 +139,11 @@ impl Drawing {
         let offset = match mode {
             0 | 1 => pixel / 2,
             2..=4 => pixel,
-            _ => pixel * 2,
+            5 => pixel * 2,
+            // Colour modes 6 and 7 are prohibited (§6.3, colour mode). The
+            // reference VDP1 reads the first word of VRAM for every dot and
+            // decodes it as an RGB dot (Mednafen/Beetle Saturn `TexFetch`).
+            _ => return Some(0),
         };
         Some((usize::from(self.command[4]) * 8 + offset) & (VRAM_SIZE - 2))
     }
@@ -1612,27 +1616,44 @@ impl Vdp1 {
             self.running = false;
             return Ok(true);
         }
+        // The manual defines command codes 0-2, 4-6 and 8-10 and prohibits
+        // the others (§6.1 table 6.1), puts tables at 20H boundaries (§6.2)
+        // and prohibits a call inside a subroutine (§6.1). Retail command
+        // lists hold such values, some of them garbage, and the machine
+        // draws on. What it does then is taken from the reference
+        // emulators, which agree (Mednafen/Beetle Saturn `DoDrawing`, Ymir
+        // `VDP1ProcessCommand`); see docs/hardware-conformance.md.
         if c[0] & 0x4000 == 0 {
             match c[0] & 15 {
-                0..=2 | 4..=6 => self.draw_command(&c)?,
-                8 => self.user = [Self::point(&c, 6), Self::point(&c, 10)],
+                // 3 draws as the distorted sprite and 7 as the polyline.
+                0..=7 => self.draw_command(&c),
+                // 11 sets the user clipping area as 8 does.
+                8 | 11 => self.user = [Self::point(&c, 6), Self::point(&c, 10)],
                 9 => self.system = Self::point(&c, 10),
                 10 => self.local = Self::point(&c, 6),
-                _ => return self.invalid(),
+                // 12-15 stop drawing where they are: no END is fetched,
+                // CEF stays clear and no draw-end interrupt is raised.
+                _ => {
+                    self.running = false;
+                    return Ok(false);
+                }
             }
         }
         // ST-013 §2: command-table reads wrap at the end of VRAM.
         let next = (self.pc + 32) & (VRAM_SIZE - 1);
+        // CMDLINK is the address divided by 8; its two low bits are not
+        // used, so a jump always reaches a 20H boundary.
+        let link = (usize::from(c[1]) * 8) & !31;
         self.pc = match c[0] >> 12 & 3 {
             0 => next,
-            1 => usize::from(c[1]) * 8,
+            1 => link,
             2 => {
-                if self.return_address.is_some() {
-                    return self.invalid();
-                }
-                self.return_address = Some(next);
-                usize::from(c[1]) * 8
+                // A call inside a subroutine jumps and keeps the first
+                // return address.
+                self.return_address.get_or_insert(next);
+                link
             }
+            // A return without a call goes on to the next table.
             _ => self.return_address.take().unwrap_or(next),
         };
         Ok(false)
@@ -1649,20 +1670,24 @@ impl Vdp1 {
             y: i32::from((c[index + 1] << 3) as i16 >> 3),
         }
     }
-    fn draw_command(&mut self, c: &[u16; 16]) -> Result<(), BusError> {
+    fn draw_command(&mut self, c: &[u16; 16]) {
+        // The retained command names the defined code its alias draws as.
+        let mut command = *c;
+        let kind = match c[0] & 15 {
+            3 => 2,
+            7 => 5,
+            kind => kind,
+        };
+        command[0] = c[0] & !15 | kind;
         let mode = c[2];
-        let kind = c[0] & 15;
-        if mode & 7 == 5 || mode >> 3 & 7 > 5 {
-            return self.invalid();
-        }
         // §6.3.1: HSS is valid only for scaled and distorted sprites, and
         // other commands fix it to 0. Retail titles set it on polygons. It
         // is given no function there, neither the halved source nor the
         // end-code rule, as the reference emulators draw such commands.
-        let mut command = *c;
         if !matches!(kind, 1 | 2) {
             command[2] &= !0x1000;
         }
+        let c = &command;
         let textured = kind <= 2;
         let width = i32::from(c[5] >> 8 & 63) * 8;
         let height = i32::from(c[5] & 255);
@@ -1673,7 +1698,7 @@ impl Vdp1 {
             Self::point(c, 12),
         ];
         if textured && (width == 0 || height == 0) {
-            return Ok(());
+            return;
         }
         if kind == 0 {
             p[2] = Point {
@@ -1681,20 +1706,24 @@ impl Vdp1 {
                 y: p[0].y + height - 1,
             };
         }
-        if kind == 1 && c[0] >> 8 & 15 != 0 {
+        if kind == 1 {
             let zoom = c[0] >> 8 & 15;
-            if !matches!(zoom, 5..=7 | 9..=11 | 13..=15) {
-                return self.invalid();
-            }
             // The 1997 VDP1 manual, §6.1 Fig. 6.2, rounds centered offsets
             // down. A negative extent reverses raster traversal independently
             // of the character read direction programmed in CMDCTRL.
-            p[0].x -= (p[1].x * (i32::from(zoom & 3) - 1)).div_euclid(2);
-            p[0].y -= (p[1].y * (i32::from(zoom >> 2) - 1)).div_euclid(2);
-            p[2] = Point {
-                x: p[0].x + p[1].x,
-                y: p[0].y + p[1].y,
-            };
+            // §6.1 defines the zoom points whose two fields are both
+            // nonzero, and 0 for two coordinates, and prohibits the rest.
+            // On the reference VDP1 each field works alone: a zero field
+            // takes its axis from vertices A and C, the other from the
+            // zoom point and the display size.
+            if zoom & 3 != 0 {
+                p[0].x -= (p[1].x * (i32::from(zoom & 3) - 1)).div_euclid(2);
+                p[2].x = p[0].x + p[1].x;
+            }
+            if zoom >> 2 != 0 {
+                p[0].y -= (p[1].y * (i32::from(zoom >> 2) - 1)).div_euclid(2);
+                p[2].y = p[0].y + p[1].y;
+            }
         }
         if kind <= 1 {
             p[1] = Point {
@@ -1752,7 +1781,6 @@ impl Vdp1 {
                 None
             },
         }));
-        Ok(())
     }
     fn raster_line(draw: &Drawing) -> RasterLine {
         Self::build_raster_line::<true>(draw)
@@ -1959,7 +1987,7 @@ impl Vdp1 {
                 } else {
                     raw
                 };
-                let transparent = if mode == 5 { raw < 0x4000 } else { raw == 0 };
+                let transparent = if mode >= 5 { raw < 0x4000 } else { raw == 0 };
                 if transparent && c[2] & 0x40 == 0 {
                     return;
                 }
@@ -2035,6 +2063,12 @@ impl Vdp1 {
                 return;
             }
             out = (old & 0x7BDE) >> 1 | 0x8000;
+        } else if mode & 7 == 5 {
+            // Colour calculation 5, the Gouraud bit with shadow, is
+            // prohibited (§6.3, colour calculation). The reference VDP1
+            // reads the background as shadow does and then writes 0
+            // (Mednafen/Beetle Saturn `PlotPixel`).
+            out = 0;
         } else if mode & 7 != 0 {
             out = color & 0x8000;
             for (ch, correction) in shade.iter().enumerate() {
@@ -2084,6 +2118,8 @@ mod progress_tests;
 mod sampling_tests;
 #[cfg(test)]
 mod table_tests;
+#[cfg(test)]
+mod undefined_command_tests;
 
 #[cfg(test)]
 mod vbe_tests;

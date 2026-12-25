@@ -295,11 +295,15 @@ fn command_deadlines_forced_stop_and_cyclic_lists_are_bounded() {
     assert!(!v.busy());
     assert_eq!(v.clocks_to_event(), u32::MAX);
     assert!(!v.advance(1000).unwrap());
-    command(&mut v, 32, &[(0, 7)]);
+    // A prohibited command code stops the list without an END.
+    command(&mut v, 32, &[(0, 12)]);
     v.write16(REGISTERS + 4, 1).unwrap();
     v.advance(32).unwrap();
-    assert!(v.advance(32).is_err());
+    assert!(v.busy());
+    assert!(!v.advance(32).unwrap());
+    assert!(!v.busy());
     assert_eq!(v.read16(REGISTERS + 0x10).unwrap(), 0);
+    assert_eq!(v.read16(REGISTERS + 0x14).unwrap(), 4);
 }
 
 #[test]
@@ -357,14 +361,16 @@ fn malformed_commands_and_links_never_panic_or_report_false_completion() {
         words[0].1 &= 0x7FFF; // no END at first randomly authored command
         command(&mut v, 32, &words);
         v.write16(REGISTERS + 4, 1).unwrap();
-        for _ in 0..4 {
-            match v.advance(v.clocks_to_event()) {
-                Err(_) => {
-                    assert_eq!(v.read16(REGISTERS + 0x10).unwrap() & 2, 0);
-                    break;
-                }
-                Ok(true) => break,
-                Ok(false) => (),
+        // No command table fails the machine, whatever it holds: the
+        // list ends, stops or goes on drawing.
+        for _ in 0..4096 {
+            if !v.busy() {
+                assert_eq!(v.read16(REGISTERS + 0x10).unwrap() & 2, 0);
+                break;
+            }
+            if v.advance(v.clocks_to_event()).unwrap() {
+                assert_eq!(v.read16(REGISTERS + 0x10).unwrap() & 2, 2);
+                break;
             }
         }
     }
