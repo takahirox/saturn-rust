@@ -6808,6 +6808,15 @@ the window and normal mixed Canvas and CRT playback showed no repeatable
 gain. The prototype and measurements are archived outside the production
 build. Related to #138 and #288.
 
+## Ordered SH-2 value validation (#423)
+
+[Value checks at each slave turn](sh2-value-validation.md) recovered
+all 9,582,934 slave instructions in the identical-store benchmark.
+Intermittent restoration more than doubled the time for the same
+work versus stock. The normal deployment also lacks the isolation
+needed by the mailbox. Reject the experiment and retain the existing
+scheduler. Related to #138 and #288.
+
 ## Rejected slave SH-2 Worker projection
 
 The [Issue #281 experiment](sh2-worker-experiment.md) evaluated parallel slave
