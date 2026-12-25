@@ -133,17 +133,25 @@ fields, including the sum of field peaks. They include startup and a
 tier transition.
 
 On the lean equal guest the native V path committed 8,767 turns and
-1,496,235 instructions. Changing the last byte via the master alias
-while forwarding the slave's own first byte is checked separately
-from repeating the same byte in the partial guest. The latter committed
-1,351,438 instructions. In the restore loop the master can finish on
-either side of its restoring store. V accepted 445 overlapping turns
+1,496,235 instructions. The partial guest repeated a zero store to
+byte 3 through the master alias and committed 1,351,438 instructions.
+A separate focused test starts a warm slave turn with a byte store
+of 13 at offset 0 followed by a longword load. The Worker predicts
+R4 = `0x0d000000`. The master writes 9 at offset 3 through an uncached
+mirror. Before validation the visible word is still 9. V must reject
+once for changed input and commit nothing. Both serial execution and
+the retry must leave R4 and memory at `0x0d000009` and produce identical
+serialized machines. Dropping the whole load dependency on seeing
+the slave store would accept the stale low byte.
+
+In the restore loop the master can finish on either side of its
+restoring store. V accepted 445 overlapping turns
 and rejected 827 changed inputs. The changed producer and the two-way
 flag handshake each rejected 94 changed inputs and committed zero.
 The handshake checks both processors make progress in lockstep and
 actually poll. The single-CPU guest submitted no jobs.
 
-Five focused native tests passed. The archived guard, timeout and
+Six focused native tests passed. The archived guard, timeout and
 master-first tied grant tests still run. The new tests cover masks
 (including a read before overwrite), unsupported operations, same
 stores, actual changes through an alias, restoration, lean code
@@ -168,12 +176,12 @@ build. This does not test malicious payloads.
 
 ## Uncapped results
 
-All [144 trials](../experiments/issue-423/capacity.jsonl) agreed on
+All [160 trials](../experiments/issue-423/capacity.jsonl) agreed on
 state, output and retirement within each workload. These are fields/s,
 first and reverse pass. The last column counts accepted turns with
 an equal data conflict and rejected turns with changed input in **each**
-V trial. Except for the last row these request lean playback. No master
-region instructions retired in these windows.
+V trial. All rows in this table request lean playback except the last.
+No master region instructions retired in these windows.
 
 | Workload | A | F | D | V | Equal / changed |
 |---|---:|---:|---:|---:|---:|
@@ -221,8 +229,9 @@ or host scheduling. Even unsupported loops cost jobs. The slave raster
 guest returned no complete turns and retried 608 times per run. The
 single CPU submitted none. See the log also for paired readers, two
 writers, consuming slave stores, on-chip polling and short hardware
-fixtures. Short completed guests give little sustained performance
-evidence.
+fixtures. The 12 warm fields exhausted sh7604, dual-sh2 and slave-raster.
+They retired zero slave instructions during measurement. Their retries
+give no evidence of performance at active hardware boundaries.
 
 The [compatible subset](../experiments/issue-423/compatible.jsonl)
 also separated identical stores (V about 117 fields/s versus D 76–77
@@ -232,6 +241,56 @@ and [production-selected](../experiments/issue-423/oracle.jsonl) browser
 oracles passed all 36 guest/tier cases. Normal and delayed equal runs
 committed 5,251 turns each. Every invalid or missing reply case had
 one failure, zero commits and serial-equivalent results.
+
+### Sustained hardware boundaries
+
+Two additional [guests](../experiments/issue-423/guests.py) keep working
+through the same 12-field warm-up and 32-field measurement. The timed
+`purge` guest runs a cacheable instruction loop and writes 0x11 to
+the slave CCR every 96 iterations. The lean `boundaries` guest adds
+master SCU DMA0 and unmasks slave HBlank and VBlank interrupts. The
+handler increments a counter and returns with RTE. The master counts
+a copy only after reading its new sequence number at the uncached
+destination. The capacity driver subtracts the warm-up register values
+and compares all three event counts to stock. An IRQ count measures
+handler entries, including repeated entries while a level stays high.
+
+The three rebuilt production packages matched the original hashes.
+These are fields/s from the last 16 [capacity trials](../experiments/issue-423/capacity.jsonl).
+
+| Guest | A | F | D | V |
+|---|---:|---:|---:|---:|
+| Timed purge | 122.2, 98.2 | 71.1, 66.3 | 59.7, 71.0 | 68.8, 69.0 |
+| Lean boundaries | 48.6, 66.4 | 30.1, 47.9 | 40.6, 45.4 | 49.1, 44.5 |
+
+* Every timed run executed 3,079 purges. F, D and V each committed
+  11,462,680 of 12,431,477 slave instructions with 3,082 unsupported
+  retries. A retry counts a failed turn and can include cold fetches.
+* Every combined run completed 6,239 DMA copies, entered the handler
+  54,508 times and executed 1,888 purges. Each speculative arm committed
+  2,196,324 of 7,784,992 slave instructions. Of 7,181 retries, 1,981
+  hit DMA, 3,333 IRQ, 1,863 unsupported and four bus guards. The
+  guards test at validation points. Events during cooldown can run
+  entirely on the serial path.
+* All arms agreed on final saves, output and retirement. V had no
+  equal-value conflicts here. It lost throughput on the timed loop
+  and showed no consistent gain on the combined guest.
+
+A guest CCR access ends prediction as unsupported. To exercise the
+distinct cache revision guard, the [native benchmark](../experiments/issue-423/cache.txt)
+injects a slave CCR purge between two 256-clock timed turns. S calls
+the serial CPU runner directly in the same test binary. V submits a
+window, commits the first turn and must reject and replay the second.
+Each arm warms four pairs then times 32 pairs in S V V S order. The
+nanosecond samples include the purge and window teardown. Building the
+warm machine and comparing its complete serialized result with the
+serial reference are outside the timer. Both V runs had 32 commits,
+32 cache revision rejections and zero channel failures. All results
+matched S. Median times per pair were 7.1 and 7.7 µs in S and 6,119
+and 1,154 µs in V. Concurrent builds and scheduling delays affected
+these short samples (even S reached 66.5 ms). Use them as evidence of
+the exercised fallback path. They cannot estimate an isolated cache
+penalty or its frequency in a guest.
 
 ## Player results
 
@@ -246,6 +305,8 @@ and reverse order. The final column gives V's p95 gap in ms.
 | Mixed identical CRT | 59.8, 59.7 | 57.4, 50.4 | 51.8, 48.2 | 59.6, 60.4 | 19.9, 21.2 |
 | Mixed independent Clean | 62.3, 62.0 | 59.7, 59.6 | 59.7, 59.9 | 60.0, 60.0 | 18.9, 17.7 |
 | Mixed independent CRT | 61.6, 61.6 | 59.7, 59.9 | 60.4, 63.0 | 60.1, 59.8 | 21.1, 18.5 |
+| Boundaries Clean | 58.8, 32.6 | 45.6, 11.2 | 27.3, 11.2 | 23.6, 15.9 | 50.2, 89.0 |
+| Boundaries CRT | 34.8, 48.9 | 14.9, 28.9 | 36.5, 24.4 | 22.5, 23.1 | 56.3, 51.5 |
 
 **V recovers lost ground against D and F on identical stores.**
 All four D windows starved the Worklet (2,089–10,135 frames), as did
@@ -266,18 +327,31 @@ Sound execution. The legacy soundJobs column can be zero while the
 remote Sound return count and sampled Sound Worker busy fraction show
 activity. Playback busy time excludes the additional slave thread.
 
-Across paced V launches the nested Worker reported 238–346 ms of
-execution. The additional heap plus mailbox alone took 1.94 MiB.
+Across the original mixed paced V launches the nested Worker reported
+238–346 ms of execution. The additional heap plus mailbox alone took 1.94 MiB.
 Sampled totals were 26.44–38.56 MiB in V versus 24.50–36.62 in A.
 Play to first draw ranged from 284 to 1,435 ms versus 276 to 685 ms.
 Startup was variable on this shared machine. These windows do not
 exclude a startup penalty. Submission p95 stayed within 0.05–0.11 ms
-in A and V. Each paced run returned remote Sound once without replay.
-No primary run dropped audio. Free presentation also failed to reproduce
+in A and V. Each mixed paced run returned remote Sound once
+without replay. No primary run dropped audio.
+
+Free presentation also failed to reproduce
 the Machine capacity advantage. V presented 60.6 and 59.9 fields/s
 on identical stores (A 63.6 and 64.2), and 63.1 and 59.9 on independent
 work (A 60.9 and 66.0). The first A independent free window starved by
 2,179 frames. Free presentation still includes the UI and audio queues.
+
+The additional 16 boundary launches all underflowed the Worklet,
+including stock (4,289–40,314 frames in A and 72,088–129,689 in V).
+They exercised playback with silent audio and no remote Sound returns.
+All 12 speculative launches recorded DMA and IRQ rejections alongside
+useful commits. V committed 4.36–4.43 million slave instructions
+per producer window, with 3,863–3,923 DMA and 6,326–6,426 IRQ retries.
+The host was heavily contended and the producer advanced 66–75 fields
+across arms for 64 presentations. Stock itself varied by 26 fields/s
+on Clean. These windows show no production benefit. They give a poor
+estimate of the size of the slowdown.
 
 ## Deployment
 
@@ -344,6 +418,7 @@ cp -R web target/frozen
 git apply "$e/value.patch"
 cargo fmt --check
 cargo test --locked --lib optimistic
+cargo test --locked --lib cache_rollback_cost -- --ignored --nocapture
 cargo run --locked --profile test --example optimistic -- target/guests
 cargo run --locked --profile test --example optimistic -- target/guests address
 cargo clippy --locked --lib --tests --example optimistic --features sound-worker -- -D warnings
@@ -353,11 +428,18 @@ node "$p/verify.mjs" target/base web target/guests target/frozen
 node "$p/verify.mjs" target/base web target/guests target/frozen --plain
 node "$p/verify.mjs" target/base web target/guests target/frozen --capacity
 sh "$e/player.sh" target/base target/frozen web target/guests target/results
+sh "$e/player.sh" target/base target/frozen web target/guests target/results boundaries/clean boundaries/crt
 python3 "$p/summarize.py" target/results
 node scripts/benchmark-player.mjs --web web --bios target/guests/mixed-equal.bin \
   --warmup 12 --fields 64 --runs 1 --label Bplain --display-filter clean
 python3 "$e/audit.py" "$e"
 ```
+
+To repeat just the additional browser measurements, prefix the capacity
+command with `CASES=purge,boundaries` and use the second player command.
+The native cache log retains the four lines beginning with `S ns` or
+`V ns` from the ignored benchmark. Each has 32 durations followed by
+the same 31 counters used in the capacity log.
 
 [Hashes](../experiments/issue-423/sha256.json) use the original run's
 paths. Main was built in the assigned tree and copied to target/base.

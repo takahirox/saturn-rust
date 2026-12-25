@@ -27,7 +27,7 @@ index 29d4b3f..4087b21 100644
              for f in 0..6 {
                  for (on, m) in [(false, &mut a), (true, &mut b)] {
 diff --git a/experiments/issue-412/capacity.js b/experiments/issue-412/capacity.js
-index 680d1a7..7fcecaa 100644
+index 680d1a7..8bcef1e 100644
 --- a/experiments/issue-412/capacity.js
 +++ b/experiments/issue-412/capacity.js
 @@ -2,9 +2,11 @@
@@ -44,7 +44,17 @@ index 680d1a7..7fcecaa 100644
      const m=new api.Emulator();
      m.reset_bios(new Uint8Array(await (await fetch("/"+name)).arrayBuffer()));
      m.set_fast_mode(true);
-@@ -29,7 +31,7 @@ self.onmessage=async ({data:{arm,name,lean,warm}})=>{
+@@ -17,7 +19,8 @@ self.onmessage=async ({data:{arm,name,lean,warm}})=>{
+     const before=self.report412?.().counters, jit=m.region_stats()[2];
+     const retired=Number(m.slave_instruction_count());
+     const progress=()=>[m.registers(),m.slave_registers()];
+-    const start=name==="shared-poll" && progress();
++    const boundary=name==="purge" || name==="boundaries";
++    const start=(boundary || name==="shared-poll") && progress();
+     const fields=[], durations=[];
+     let last=performance.now();
+     for(let i=0;i<32;i++){
+@@ -29,12 +32,17 @@ self.onmessage=async ({data:{arm,name,lean,warm}})=>{
      const after=self.report412?.().counters;
      const digest=async data=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",data)),
        b=>b.toString(16).padStart(2,"0")).join("");
@@ -53,6 +63,17 @@ index 680d1a7..7fcecaa 100644
        p50:durations.sort((a,b)=>a-b)[15],p95:durations[30],p99:durations[31],
        slave:Number(m.slave_instruction_count())-retired,jit:m.region_stats()[2]-jit,
        commits:after?after[3]-before[3]:0,instructions:after?after[22]-before[22]:0,
+       outputs:await digest(await new Blob(fields).arrayBuffer()),state:await digest(m.save_state())};
+-    if (start) {
++    if (boundary) {
++      const [master,slave]=progress();
++      result.purges=slave[10]-start[1][10];
++      result.dmaCopies=master[11]-start[0][11];
++      result.interrupts=slave[11]-start[1][11];
++    } else if (start) {
+       const end=progress();
+       const delta=i=>after ? after[i]-before[i] : 0;
+       result.turns=end.map((r,i)=>r[12]-start[i][12]);
 diff --git a/experiments/issue-412/oracle.js b/experiments/issue-412/oracle.js
 index 45ef0fe..6997ce3 100644
 --- a/experiments/issue-412/oracle.js
@@ -105,7 +126,7 @@ index 22e0b59..c7cb75e 100644
                       *map(round,d['startup']), *map(audio,('rendered','underflow','dropped')),
                       round((sum(x[1] or 0 for x in d['memory']) + (b['peak']+65536 if b else 0))/1048576,2),
 diff --git a/experiments/issue-412/verify.mjs b/experiments/issue-412/verify.mjs
-index c6c54e4..fb9c5e3 100644
+index c6c54e4..dbd7308 100644
 --- a/experiments/issue-412/verify.mjs
 +++ b/experiments/issue-412/verify.mjs
 @@ -4,19 +4,21 @@ import { once } from "node:events";
@@ -124,7 +145,7 @@ index c6c54e4..fb9c5e3 100644
 -for (const f of ["cpu-dual","jit-dual","cpu-single","mixed-dual","reads","producer","consumer","writers","dual-poll","shared-poll","slave-raster","sh7604","dual-sh2"])
 +for (const f of ["slave.js","owner.js"]) assets.set("/f/"+f,assets.get("/"+f));
 +const plain=process.argv.includes("--plain");
-+for (const f of ["equal","restore","disjoint","partial","mixed-equal","cpu-dual","jit-dual","cpu-single","mixed-dual","reads","producer","consumer","writers","dual-poll","shared-poll","slave-raster","sh7604","dual-sh2"])
++for (const f of ["purge","boundaries","equal","restore","disjoint","partial","mixed-equal","cpu-dual","jit-dual","cpu-single","mixed-dual","reads","producer","consumer","writers","dual-poll","shared-poll","slave-raster","sh7604","dual-sh2"])
    assets.set("/"+f,await readFile(guests+"/"+f+".bin"));
  assets.set("/","<!doctype html>");
  const server=createServer((req,res)=>{
@@ -134,13 +155,13 @@ index c6c54e4..fb9c5e3 100644
      "Content-Type":req.url.endsWith(".wasm")?"application/wasm":req.url==="/"?"text/html":"text/javascript"});
    res.end(assets.get(req.url));
  });
-@@ -27,33 +29,37 @@ try {
+@@ -27,33 +29,47 @@ try {
    const p=await browser.newPage();
    await p.goto("http://127.0.0.1:"+server.address().port);
    if (process.argv.includes("--capacity")) {
 -    const workloads=["cpu-dual","mixed-dual","producer","consumer","dual-poll","shared-poll","cpu-single","jit-dual"];
 -    for (const name of process.argv.includes("--shared-poll") ? ["shared-poll"] : workloads) {
-+    const workloads=["equal","restore","disjoint","partial","mixed-equal","cpu-dual","mixed-dual","producer","consumer","writers","reads","dual-poll","shared-poll","cpu-single","slave-raster","sh7604","dual-sh2","timed"];
++    const workloads=["equal","restore","disjoint","partial","mixed-equal","cpu-dual","mixed-dual","producer","consumer","writers","reads","dual-poll","shared-poll","cpu-single","slave-raster","sh7604","dual-sh2","timed","purge","boundaries"];
 +    for (const name of process.env.CASES?.split(",") ?? workloads) {
        const warm=name==="jit-dual"?80:12;
        let reference;
@@ -152,7 +173,7 @@ index c6c54e4..fb9c5e3 100644
            w.onmessage=({data})=>{w.terminate();data.error?reject(Error(data.error)):resolve(data)};
            w.postMessage(data);
 -        }),{arm,name,lean:true,warm});
-+        }),{arm,name:name==="timed"?"cpu-dual":name,lean:name!=="timed",warm});
++        }),{arm,name:name==="timed"?"cpu-dual":name,lean:name!=="timed" && name!=="purge",warm});
          reference??=row;
          for(const key of ["state","outputs","slave"]) assert.equal(row[key],reference[key],name+" "+key);
 -        if (arm==="B" && name.endsWith("-dual")) assert(row.commits>0);
@@ -161,6 +182,16 @@ index c6c54e4..fb9c5e3 100644
 +        if (name==="equal" && arm==="D") assert(row.counts[26]>0);
 +        if (name==="producer" && arm==="V") assert(row.counts[28]>0);
 +        if (arm!=="A") assert.equal(row.counts[16],0);
++        if (name==="purge" || name==="boundaries") {
++          for (const key of ["purges","dmaCopies","interrupts"]) assert.equal(row[key],reference[key]);
++          assert(row.slave>0 && row.purges>0);
++          if (name==="boundaries") assert(row.dmaCopies>0 && row.interrupts>0);
++          if (arm!=="A") {
++            assert(row.instructions>0 && row.instructions<row.slave && row.counts[4]>0);
++            if (name==="boundaries") assert(row.counts[12]>0 && row.counts[18]>0);
++            else assert(row.counts[20]>0);
++          }
++        }
          if (name==="shared-poll") {
            assert.deepEqual(row.turns, reference.turns);
            assert.deepEqual(row.polls, reference.polls);
@@ -180,7 +211,7 @@ index c6c54e4..fb9c5e3 100644
      const rows=await p.evaluate(fault=>new Promise((resolve,reject)=>{
        const w=new Worker("/oracle.js",{type:"module"});
        w.onerror=e=>reject(Error(e.message));
-@@ -62,9 +68,10 @@ try {
+@@ -62,9 +78,10 @@ try {
      }),fault);
      console.log(JSON.stringify({fault,rows}));
      for(const row of rows) {
@@ -513,7 +544,7 @@ index 6e60e16..83b4315 100644
 +    }
 +}
 diff --git a/src/fast/optimistic.rs b/src/fast/optimistic.rs
-index 10c6eca..883e85e 100644
+index 10c6eca..22c30a1 100644
 --- a/src/fast/optimistic.rs
 +++ b/src/fast/optimistic.rs
 @@ -7,13 +7,18 @@ use std::collections::VecDeque;
@@ -584,10 +615,90 @@ index 10c6eca..883e85e 100644
              self.stats[reason] += 1;
              self.stats[4] += 1;
              self.discard();
-@@ -501,4 +515,79 @@ mod tests {
+@@ -501,4 +515,159 @@ mod tests {
              );
          }
      }
++
++    // A guest CCR access itself ends prediction. Inject a purge between
++    // two predicted turns to measure the distinct revision guard as well.
++    #[cfg(not(target_arch = "wasm32"))]
++    #[test]
++    #[ignore = "counterbalanced cache rollback benchmark"]
++    fn cache_rollback_cost() {
++        let mut reference = None;
++        for arm in ['S', 'V', 'V', 'S'] {
++            let mut samples = Vec::new();
++            optimistic(arm == 'V');
++            address_only(false);
++            for i in 0..36 {
++                let mut m = warm(false, false);
++                let start = std::time::Instant::now();
++                let mut window = (arm == 'V').then(Window::new);
++                if let Some(w) = &mut window {
++                    w.start(&m, 768);
++                    w.slave(&mut m, 768).unwrap();
++                } else {
++                    m.fast_run_cpu(S, 768).unwrap();
++                }
++                m.bus.for_cpu(S).write8(crate::cache::CCR, 0x11).unwrap();
++                if let Some(w) = &mut window {
++                    w.slave(&mut m, 1024).unwrap();
++                } else {
++                    m.fast_run_cpu(S, 1024).unwrap();
++                }
++                drop(window);
++                let ns = start.elapsed().as_nanos();
++                let bytes = bincode::serialize(&m).unwrap();
++                assert!(reference.get_or_insert_with(|| bytes.clone()) == &bytes);
++                if i == 3 {
++                    optimistic(arm == 'V');
++                } else if i > 3 {
++                    samples.push(ns);
++                }
++            }
++            let c = COUNTS.get();
++            if arm == 'V' {
++                assert_eq!((c[3], c[4], c[14], c[16]), (32, 32, 32, 0));
++                assert!(c[5] > 0 && c[22] > 0);
++            }
++            println!("{arm} ns {samples:?} counters {c:?}");
++        }
++    }
++
++    #[test]
++    fn changed_alias_after_partial_forwarding() {
++        let (mut a, mut b) = (warm(false, true), warm(false, true));
++        for m in [&mut a, &mut b] {
++            // Restart the warm loop with MOV #13,R3 / MOV.B R3,@R15 /
++            // MOV.L @R15,R4. No full-word read precedes the byte store.
++            m.bus.write32(CODE, 0xe30d_2f30).unwrap();
++            m.bus.write16(CODE + 4, 0x64f2).unwrap();
++            m.slave = Cpu::start(CODE, DATA);
++        }
++        address_only(false);
++        optimistic(true);
++        let mut w = Window::new();
++        w.start(&b, 768);
++        for m in [&mut a, &mut b] {
++            let mut master = m.bus.for_cpu(Processor::Master);
++            master.lean_enter();
++            master.lean_write(DATA + 0x20100003, 1, 9);
++        }
++        w.collect();
++        assert_eq!(w.ready[0].cpu.state().r[4], 0x0d00_0000);
++        assert_eq!(b.bus.read32(DATA).unwrap(), 9);
++        assert_eq!(a.bus.read32(DATA).unwrap(), 9);
++        a.fast_run_cpu(S, 768).unwrap();
++        w.slave(&mut b, 768).unwrap();
++        assert_eq!((w.stats[28], w.stats[4], w.stats[3]), (1, 1, 0));
++        for m in [&mut a, &mut b] {
++            assert_eq!(m.slave.state().r[4], 0x0d00_0009);
++            assert_eq!(m.bus.read32(DATA).unwrap(), 0x0d00_0009);
++        }
++        assert!(bincode::serialize(&a).unwrap() == bincode::serialize(&b).unwrap());
++    }
++
 +    #[test]
 +    fn ordered_observations() {
 +        for case in [
