@@ -360,13 +360,30 @@ impl super::Scu {
         credits: [u32; 3],
         limit: u32,
     ) -> Option<(usize, u32, u32, u32)> {
-        use crate::{
-            bus::{HIGH_WRAM, WRAM_SIZE},
-            vdp1,
-        };
+        use crate::vdp1;
+        let (index, source, destination, words) =
+            self.b_bus_words(credits, vdp1::VRAM..vdp1::FRAMEBUFFER)?;
+        let words = words.min(limit);
+        if words == 0 {
+            return None;
+        }
+        self.take_b_bus_words(index, words);
+        Some((index, source, destination, words))
+    }
+    /// The highest pending channel, as prepare_dma_cycle picks it, stands
+    /// at a whole longword from High Work RAM to `destinations` on the
+    /// B-bus, with its source read pipelined behind the previous unit's
+    /// writes: its index, source, destination and the longwords before
+    /// the last one, the end of RAM and the end of `destinations`.
+    pub(crate) fn b_bus_words(
+        &self,
+        credits: [u32; 3],
+        destinations: std::ops::Range<u32>,
+    ) -> Option<(usize, u32, u32, u32)> {
+        use crate::bus::{HIGH_WRAM, WRAM_SIZE};
         let index = self.channels.iter().rposition(Channel::pending)?;
-        let channel = &mut self.channels[index];
-        let t = channel.active.as_mut()?;
+        let channel = &self.channels[index];
+        let t = channel.active.as_ref()?;
         if credits[index] == 0
             || channel.add != 0x101
             || !t.buffer.is_empty()
@@ -375,25 +392,24 @@ impl super::Scu {
             || t.unread <= 4
             || (t.source | t.destination) & 3 != 0
             || !(HIGH_WRAM..HIGH_WRAM + WRAM_SIZE as u32).contains(&t.source)
-            || !(vdp1::VRAM..vdp1::FRAMEBUFFER).contains(&t.destination)
+            || !destinations.contains(&t.destination)
         {
             return None;
         }
-        let words = limit
-            .min((t.unread - 1) / 4)
-            .min((HIGH_WRAM + WRAM_SIZE as u32 - 1 - t.source) / 4)
-            .min((vdp1::FRAMEBUFFER - t.destination) / 4);
         // A subsequent write beat validates the incremented source when
         // data remains. Leave a read crossing that boundary to arbitration.
-        if words == 0 {
-            return None;
-        }
-        let result = (index, t.source, t.destination, words);
+        let words = ((t.unread - 1) / 4)
+            .min((HIGH_WRAM + WRAM_SIZE as u32 - 1 - t.source) / 4)
+            .min((destinations.end - t.destination) / 4);
+        (words != 0).then_some((index, t.source, t.destination, words))
+    }
+    /// Consume `words` of the longwords that `b_bus_words` found.
+    pub(crate) fn take_b_bus_words(&mut self, index: usize, words: u32) {
+        let t = self.channels[index].active.as_mut().unwrap();
         t.source += words * 4;
         t.destination += words * 4;
         t.unread -= words * 4;
         t.unwritten -= words * 4;
-        Some(result)
     }
     /// The highest pending channel, as prepare_dma_cycle picks it, stands
     /// at a longword of a transfer from the CD block's data port to High
