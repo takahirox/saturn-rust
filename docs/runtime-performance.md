@@ -6,14 +6,14 @@ the next experiment priorities, see [Web optimization research](web-optimization
 Related to #17. BIOS initialization correctness and real-time throughput are
 separate requirements. This local follow-up does not close the hardware tracker.
 
-The desktop WebGPU experiment compares VDP2 color calculation against the
-production software renderer. [Issue #280 experiment](gpu-rendering-issue-280.md)
-
 [Two-phase SH-2 execution (#410)](sh2-two-phase.md) measured a guarded
 functional pass followed by timed bus reconciliation. Even with direct
 register commits and batched cache hits, uncapped mixed throughput fell
 from 98–105 to 60–63 fields/s. The rejected prototype remains outside
 the runtime.
+
+The desktop WebGPU experiment compares VDP2 color calculation against the
+production software renderer. [Issue #280 experiment](gpu-rendering-issue-280.md)
 
 ## Problem and expected outcome
 
