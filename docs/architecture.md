@@ -364,7 +364,8 @@ command fetches retain a 32-main-clock functional deadline, while raster travers
 advances one dot per main clock and retains texture/end-code/shading state between
 dots. ENDR stops within thirty clocks without synthesizing END or its IRQ. CEF/COPR and
 SCU source 13/DMA trigger 6 reflect actual command progress. Cyclic lists stay
-busy; malformed/prohibited commands produce bounded machine diagnostics.
+busy; prohibited command tables do not stop the machine and follow the reference
+emulators, as the conformance document records.
 TVMR/FBCR/EWDR/EWLR/EWRR control buffer formats, field changes and erase rectangles.
 EWDR/EWLR/EWRR retain separate written and captured copies. An actual automatic
 or manual framebuffer change captures all three together; manual erase requests

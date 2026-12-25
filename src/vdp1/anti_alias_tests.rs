@@ -3,16 +3,16 @@
 //! (Mednafen/Beetle Saturn).
 use super::*;
 
-fn command(v: &mut Vdp1, at: usize, values: &[(usize, u16)]) {
+pub(super) fn command(v: &mut Vdp1, at: usize, values: &[(usize, u16)]) {
     for &(offset, value) in values {
         v.vram[at + offset..at + offset + 2].copy_from_slice(&value.to_be_bytes());
     }
 }
-fn pixel(v: &Vdp1, x: usize, y: usize) -> u16 {
+pub(super) fn pixel(v: &Vdp1, x: usize, y: usize) -> u16 {
     let at = (y * 512 + x) * 2;
     u16::from_be_bytes(v.draw_buffer()[at..at + 2].try_into().unwrap())
 }
-fn drawn(v: &Vdp1) -> Vec<(usize, usize)> {
+pub(super) fn drawn(v: &Vdp1) -> Vec<(usize, usize)> {
     let mut points = vec![];
     for y in 0..16 {
         for x in 0..16 {
@@ -46,7 +46,7 @@ fn run(draw: &[(usize, u16)], texture: &[u16]) -> (Vdp1, u32) {
     let time = finish(&mut v);
     (v, time)
 }
-fn shape(kind: u16, points: [(u16, u16); 4]) -> Vec<(usize, u16)> {
+pub(super) fn shape(kind: u16, points: [(u16, u16); 4]) -> Vec<(usize, u16)> {
     let mut words = vec![(0, kind), (4, 0xC0), (6, 0x801F)];
     for (i, (x, y)) in points.into_iter().enumerate() {
         words.push((12 + i * 4, x));
