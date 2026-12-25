@@ -1,6 +1,0 @@
-COST compact=false store=false lean=true request=1504 reply=3352 checkpoint=2098 copy=142 encode=2265 decode=2789 discard=12100958
-COST compact=false store=true lean=true request=1504 reply=7448 checkpoint=2423 copy=142 encode=30124 decode=29150 discard=11761250
-COST compact=false store=false lean=false request=6963 reply=8780 checkpoint=23502 copy=151 encode=57217 decode=36359 discard=12026584
-COST compact=true store=false lean=true request=1512 reply=1233 checkpoint=2767 copy=75 encode=3565 decode=4493 discard=1208
-COST compact=true store=true lean=true request=1512 reply=1505 checkpoint=1729 copy=39 encode=2900 decode=57931 discard=1750
-COST compact=true store=false lean=false request=5947 reply=1878 checkpoint=81240 copy=45 encode=5726 decode=17738 discard=1000
