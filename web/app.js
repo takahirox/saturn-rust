@@ -5,6 +5,7 @@ import { CrtDisplay } from "./crt-display.js";
 import { listDiscs, readDiscCopy, rememberDisc, removeDiscCopy, selectDiscCopy, selectedDisc } from "./disc-library.js";
 import { stickMask } from "./joystick.js";
 import { readPreferences, requestPersistence, savePreferences } from "./player-settings.js";
+import { screenWakeLock } from "./screen-wake-lock.js";
 import { WorkerEmulator } from "./worker-emulator.js";
 const $ = (id) => document.getElementById(id);
 
@@ -45,6 +46,7 @@ let liveDiscError = "";
 const MAX_ISO_BYTES = 450000 * 2048;
 const MAX_MEDIA_BYTES = 450000 * 2352;
 let playing = false;
+let workerPlayback = "idle";
 let visibilityPause = null;
 let sessionStarted = false;
 let attemptedBoot = false;
@@ -113,6 +115,24 @@ const options = $("player-options");
 const direction = $("direction");
 const filter = $("display-filter");
 const preferences = readPreferences();
+const keepAwake = $("keep-awake");
+keepAwake.checked = preferences.keepAwake !== false;
+const updateWakeLock = screenWakeLock(message => setText("wake-lock-status", message));
+function syncWakeLock(retry = false) {
+  updateWakeLock(keepAwake.checked && workerPlayback === "running" && bootValid &&
+    !document.hidden && document.visibilityState === "visible" && canExecute(), retry);
+}
+keepAwake.addEventListener("change", event => {
+  syncWakeLock();
+  rememberPlayer(event);
+});
+// Retry denied or revoked locks on a fresh gesture, never on held input.
+document.addEventListener("click", event => {
+  if (event.isTrusted && workerPlayback === "running" && !event.target.closest(".wake-lock")) syncWakeLock(true);
+});
+screen.addEventListener("keydown", event => {
+  if (event.isTrusted && !event.repeat) syncWakeLock(true);
+});
 const syncStartup = $("sync-startup");
 syncStartup.checked = preferences.syncClock !== false;
 let coldBootPending = false;
@@ -297,10 +317,12 @@ function unlockGameAudio(event) {
   if (playing && !audioFailed) void enableAudio(event);
 }
 
-function rememberPlayer() {
+function rememberPlayer(event) {
   savePreferences({
     muted: audio.muted, volume: volumeSlider.valueAsNumber, filter: filter.value,
     direction: direction.value, padsVisible,
+    // Preserve an explicit choice from another tab on unrelated changes.
+    ...(event?.target === keepAwake && { keepAwake: keepAwake.checked }),
   });
 }
 filter.addEventListener("change", rememberPlayer);
@@ -873,13 +895,19 @@ for (const [i, device] of saveFiles.entries()) {
   $("recovery-files").append(button);
 }
 
-async function pause({ checkpoint: persist = playing, intent = false } = {}) {
-  visibilityPause = null;
-  pauseRevision++;
+function clearPlayback() {
   playing = false;
+  workerPlayback = "idle";
+  syncWakeLock(true);
   queuedAudio = [];
   audio.setPaused(true);
   releaseButtons();
+}
+
+async function pause({ checkpoint: persist = playing, intent = false } = {}) {
+  visibilityPause = null;
+  pauseRevision++;
+  clearPlayback();
   render();
   if (emulator) await emulator.pause({ checkpoint: persist });
   if (persist) await checkpoint(intent);
@@ -918,6 +946,12 @@ function presentFrame({ pixels, width, height }) {
   const rgba = new Uint8ClampedArray(pixels.buffer, pixels.byteOffset, pixels.byteLength);
   context.putImageData(new ImageData(rgba, width, height), 0, 0);
   crtDisplay.present(pixels, width, height);
+  // Confirm continuous playback with a real field. A restored preview,
+  // a debug step and a failed first field cannot start a wake lock.
+  if (workerPlayback === "starting") {
+    workerPlayback = "running";
+    syncWakeLock();
+  }
   if (view === "debug" || renderedStatus !== emulator.state.status || renderedCanExecute !== canExecute()) render();
 }
 export async function advanceFrame() {
@@ -940,6 +974,7 @@ function revealPlayerStage() {
   stage.scrollIntoView({ block: clipped ? "start" : "nearest", inline: "nearest" });
 }
 async function startPlaying() {
+  const revision = pauseRevision, generation = bootGeneration;
   visibilityPause = null;
   playing = true;
   queuedAudio = [];
@@ -949,6 +984,7 @@ async function startPlaying() {
   await beginColdBoot();
   if (!playing) return;
   await emulator.play();
+  if (playing && revision === pauseRevision && generation === bootGeneration) workerPlayback = "starting";
   clearTimeout(checkpointTimer);
   checkpointTimer = setTimeout(() => { if (playing) void checkpoint(); }, 3000);
 }
@@ -966,6 +1002,7 @@ let renderedStatus, renderedCanExecute;
 function render() {
   if (!emulator?.state) return;
   renderedStatus = emulator.state.status;
+  if (renderedCanExecute !== canExecute()) syncWakeLock();
   renderedCanExecute = canExecute();
   $("main").setAttribute("aria-busy", String(pendingActions > 0));
   const machineStatus = attemptedBoot ? emulator.state.status : "Ready";
@@ -1205,6 +1242,8 @@ $("exit-fullscreen").addEventListener("click", () => {
   });
 });
 document.addEventListener("fullscreenchange", fullscreenChanged);
+document.addEventListener("fullscreenchange", () => syncWakeLock(true));
+window.screen.orientation?.addEventListener("change", () => syncWakeLock(true));
 document.addEventListener("keydown", event => {
   if (event.key === "Escape" && shell.classList.contains("full-window") && !document.querySelector("dialog[open]")) fullWindow(false);
 });
@@ -1336,10 +1375,7 @@ async function reset({ clearMedia = false } = {}) {
   liveDiscError = "";
   const current = () => generation === bootGeneration;
   cancelBackupReadForBoot();
-  playing = false;
-  queuedAudio = [];
-  audio.setPaused(true);
-  releaseButtons();
+  clearPlayback();
   clearDisplay();
   attemptedBoot = true;
   bootValid = false;
@@ -2238,10 +2274,10 @@ try {
       .then(() => wasPlaying);
   }
   window.addEventListener("pagehide", pauseForDeparture);
-  document.addEventListener("visibilitychange", async () => {
-    if (document.hidden) return pauseForDeparture();
+  async function resumeAfterDeparture() {
+    if (document.hidden) return;
     const paused = visibilityPause;
-    if (!paused) return;
+    if (!paused) return syncWakeLock(true);
     // Let the Worker finish pausing and checkpointing before checking readiness.
     const wasPlaying = await paused;
     if (document.hidden || visibilityPause !== paused) return;
@@ -2254,6 +2290,13 @@ try {
       void audio.enable().catch(() => {});
     }
     void act(startPlaying, { clearError: false });
+  }
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) pauseForDeparture();
+    else void resumeAfterDeparture();
+  });
+  window.addEventListener("pageshow", event => {
+    if (event.persisted) void resumeAfterDeparture();
   });
   await restoreDiscSelection();
   await restoreBios();

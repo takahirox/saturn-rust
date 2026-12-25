@@ -139,6 +139,10 @@
               <option value="fixed">Fixed joystick</option>
               <option value="floating">Floating joystick</option>
             </select>
+            <div class="wake-lock">
+              <label><input type="checkbox" id="keep-awake" checked aria-describedby="wake-lock-status"> Keep screen awake while playing</label>
+              <div id="wake-lock-status" role="status"></div>
+            </div>
             <div class="panel-links">
               <button id="open-media" type="button" aria-controls="setup">Media</button>
               <button id="open-advanced" type="button" aria-controls="settings">Advanced</button>
@@ -365,7 +369,8 @@
       <p>Choose Insert Disc or Select BIOS in the empty picture, then Play. In landscape, Play and More are on the left. Mute and Fullscreen are on the right. In portrait, look below the picture and pads. More includes volume when space is tight, plus Reset and the display filter on small screens.</p>
       <p>Fullscreen uses the whole browser window when native fullscreen is unavailable. Choose Exit to return. More → Media opens the disc, BIOS and cartridge slots. Media, Advanced and Debug return to the page. Help, Advanced and Debug pause playback.</p>
       <p>Choose D-pad, Fixed joystick (centered) or Floating joystick (starts under your thumb). Drag in any of eight directions. Both sticks send digital presses. Hide touch pads to make room for the picture and use Show touch pads to bring them back. Connecting a controller leaves the layout unchanged.</p>
-      <p>This browser remembers volume, mute, filter, direction control and pad visibility when local preferences are available.</p>
+      <p>Keep screen awake while playing is on by default in More. Your browser or device can decline or release the lock.</p>
+      <p>This browser remembers that choice, volume, mute, filter, direction control and pad visibility when local preferences are available.</p>
       <p>The first two gamepads fill free ports. Standard buttons 0–5 map to A/B/C/X/Y/Z, 7/6 to L/R, 9 to Start and 12–15 to the D-pad. On touch screens, slide across the D-pad to press diagonals and hold several buttons at once.</p>
       <h3>Save state and resume</h3>
       <p>On touch and smaller screens, choose More → Save state. On wide desktops, choose Save state on the toolbar. Choose New state or a preview and press Save. Only Load restores a state. Loading replaces shared saves and clock settings. Download the previous data from Recovery before loading again. Export your states before clearing browser storage.</p>
