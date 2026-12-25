@@ -1,0 +1,21 @@
+diff --git a/web/worker.js b/web/worker.js
+index 346c869..45d9af4 100644
+--- a/web/worker.js
++++ b/web/worker.js
+@@ -146,0 +147,5 @@ export function connect(port, mode, fail) {
++        // Save chunk positions only. On a fault, re-establish the previous
++        // presentation at the exact prior field boundary before replaying
++        // this slot. Outstanding slots can refer to different prefixes.
++        checkpoint.ends??=new Map();
++        checkpoint.ends.set(id.fields,end);
+@@ -238,0 +244,3 @@ export function connect(port, mode, fail) {
++            // The live renderer can already be at the next field. Prime
++            // its own presenter once before continuing in software.
++            if(enabled) renderer.presentation();
+@@ -243 +251,5 @@ export function connect(port, mode, fail) {
+-              for(let i=0;i<end;i++) restored.replay(checkpoint.chunks[i]);
++              const prior=checkpoint.ends.get(id.fields-1)??0;
++              for(let i=0;i<prior;i++) restored.replay(checkpoint.chunks[i]);
++              if(Number(restored.frames())===id.fields-1 && id.fields>1)
++                restored.presentation();
++              for(let i=prior;i<end;i++) restored.replay(checkpoint.chunks[i]);

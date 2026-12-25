@@ -1,0 +1,136 @@
+diff --git a/web/worker.js b/web/worker.js
+index b999587..346c869 100644
+--- a/web/worker.js
++++ b/web/worker.js
+@@ -6,0 +7,32 @@ export function connect(port, mode, fail) {
++  const delta=mode.includes("delta");
++  const paced=mode.includes("ring");
++  const slots=[null,null];
++  const absolute=()=>performance.timeOrigin+performance.now();
++  let ticket;
++  let launches=Promise.resolve(), lastTick=-Infinity;
++  let archive, recovery=mode.includes("recover");
++  // Only one canvas acquisition per page rendering opportunity.
++  // Launch N+1 independently of N's queue notification.
++  function launch(packet,draw){
++    if(!paced || !packet.direct) return draw();
++    const {sequence,epoch,stats:s}=packet;
++    const index=sequence%2;
++    if(slots[index]) throw Error("occupied GPU slot");
++    slots[index]=packet;
++    s.slot=index;
++    const done=Promise.withResolvers();
++    launches=launches.then(async()=>{
++      let tick;
++      do { tick=await new Promise(resolve=>{
++        ticket={sequence,epoch,resolve};
++        port.postMessage({type:"request",sequence,epoch});
++      }); } while(tick<=lastTick);
++      lastTick=tick;
++      if(failed || slots[index]!==packet || slots[index].epoch!==epoch) throw Error("stale slot");
++      s.tick=tick;
++      s.queued=slots.filter(Boolean).length;
++      s.alignment=absolute()-s.admittedAt;
++      done.resolve(draw());
++    }).catch(done.reject);
++    return done.promise.finally(()=>{slots[index]=null});
++  }
+@@ -55 +87,6 @@ export function connect(port, mode, fail) {
+-    if (data.type==="init") {
++    if(data.type==="tick"){
++      if(!ticket || data.sequence!==ticket.sequence || data.epoch!==ticket.epoch)
++        return stop(Error("stale presentation token"));
++      ticket.resolve(data.tick);
++      ticket=null;
++    } else if (data.type==="init") {
+@@ -64 +101,4 @@ export function connect(port, mode, fail) {
+-      if (enabled && !partial) display?.redraw(view)?.catch(stop);
++      if (enabled && !partial && (!paced || (!slots.some(Boolean) && data.tick>lastTick))) {
++        if(paced) lastTick=data.tick;
++        display?.redraw(view)?.catch(stop);
++      }
+@@ -72,0 +113,11 @@ export function connect(port, mode, fail) {
++    invalidate(){archive=null},
++    remember(renderer,bytes){
++      if(!recovery) return;
++      // Snapshot at a chunk boundary. Outstanding slots retain their
++      // earlier snapshot and immutable chunk prefix until FIFO release.
++      if(!archive || archive.fields>=32 || archive.bytes+bytes.length>8*1024*1024){
++        archive={base:renderer.save_state(),chunks:[],bytes:0,fields:0};
++      }
++      archive.chunks.push(bytes);
++      archive.bytes+=bytes.length;
++    },
+@@ -75 +126 @@ export function connect(port, mode, fail) {
+-      if (!group || !display || !enabled) return;
++      if (paced || !group || !display || !enabled) return;
+@@ -79 +130 @@ export function connect(port, mode, fail) {
+-      for(let i=0;i<bytes.length;i+=1576*group) {
++      for(let i=0;i<bytes.length;i+=delta?bytes.length:1576*group) {
+@@ -81 +132 @@ export function connect(port, mode, fail) {
+-        const job=display.prefix(bytes.subarray(i,i+1576*group),stats);
++        const job=display.prefix(delta?bytes:bytes.subarray(i,i+1576*group),stats);
+@@ -93,0 +145,5 @@ export function connect(port, mode, fail) {
++      const checkpoint=archive, end=archive?.chunks.length;
++      if(checkpoint){
++        checkpoint.fields++;
++        s.archiveBytes=checkpoint.base.byteLength+checkpoint.bytes;
++      }
+@@ -106,0 +163,3 @@ export function connect(port, mode, fail) {
++      s.admittedAt=absolute();
++      s.epoch=id.epoch;
++      s.delta=Number(delta);
+@@ -131 +190 @@ export function connect(port, mode, fail) {
+-        s.composed=(s.dirty??0)+(packet.raw?.length??0)/(4*width+296)-s.rgbaRows;
++
+@@ -138,0 +198,2 @@ export function connect(port, mode, fail) {
++        s.composed=(s.dirty??0)-(s.rgbaRows??0);
++        s.retiredAt=absolute();
+@@ -168,0 +230 @@ export function connect(port, mode, fail) {
++          if(!enabled) throw Error("retired device");
+@@ -169,0 +232 @@ export function connect(port, mode, fail) {
++          s.submittedAt=absolute();
+@@ -174,0 +238,15 @@ export function connect(port, mode, fail) {
++          if(checkpoint){
++            enabled=recovery=false;
++            archive=null;
++            const restored=renderer.constructor.prepare_state(checkpoint.base);
++            try {
++              for(let i=0;i<end;i++) restored.replay(checkpoint.chunks[i]);
++              if(Number(restored.frames())!==id.fields) throw Error("wrong recovery boundary");
++              packet.pixels=restored.presentation();
++              packet.direct=false;
++              delete packet.raw;
++              s.reason=reason=String(error);
++              s.recovered=1;
++              return;
++            } finally {restored.free()}
++          }
+@@ -185 +263 @@ export function connect(port, mode, fail) {
+-      const done=run().finally(()=>retiring--);
++      const done=launch(packet,run).finally(()=>retiring--);
+@@ -193 +271 @@ export function connect(port, mode, fail) {
+-      if (["sync","loss","invalid","transport","timestamps"].includes(mode) || reference) await retirement;
++      if (["sync","loss","invalid","transport","timestamps"].includes(mode) || mode.includes("timestamps") || reference) await retirement;
+diff --git a/web/video-worker.js b/web/video-worker.js
+index 3e12967..58b48e3 100644
+--- a/web/video-worker.js
++++ b/web/video-worker.js
+@@ -88,0 +89 @@ self.onmessage = ({ data }) => {
++          owner?.invalidate();
+@@ -112,0 +114,2 @@ self.onmessage = ({ data }) => {
++      renderer.experiment(self.directTest?.includes("delta"),self.directTest?.includes("rot"));
++      owner?.remember(renderer,data.bytes);
+diff --git a/web/page.js b/web/page.js
+index 4fb0e9e..5d10417 100644
+--- a/web/page.js
++++ b/web/page.js
+@@ -20,0 +21,2 @@ export function attach(port, receive, fail, mode, current) {
++    } else if(mode.includes("ring")) {
++      requestAnimationFrame(tick=>port.postMessage({type:"view",view,tick}));
+@@ -42,0 +45,5 @@ export function attach(port, receive, fail, mode, current) {
++    if(packet.type==="request"){
++      const {sequence,epoch}=packet;
++      requestAnimationFrame(tick=>port.postMessage({type:"tick",tick,sequence,epoch}));
++      return;
++    }
