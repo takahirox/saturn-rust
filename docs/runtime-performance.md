@@ -6784,6 +6784,14 @@ already fails on main 4af2a21.
 
 Related to #138 and #17. Private media and raw captures stay local.
 
+## Ordered WRAM versions (#422)
+
+The [versioned WRAM experiment](versioned-wram.md) recovered parallel
+work on disjoint writes and overlapping stores. A simpler byte-level
+control achieved similar capacity. Occasional dependencies repeatedly
+discarded predicted turns and starved audio in the player. Keep the
+existing runtime and deployment. Related to #138 and #288.
+
 ## Adaptive SH-2 synchronization (#413)
 
 The [hybrid experiment](hybrid-synchronization.md) tested conservative
