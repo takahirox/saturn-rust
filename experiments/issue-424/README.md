@@ -38,6 +38,7 @@ sh scripts/build-web.sh
 node "$e/verify.mjs" target/base web target/guests target/frozen > target/oracle.jsonl
 node "$e/verify.mjs" target/base web target/guests target/frozen --plain > target/plain.jsonl
 node "$e/verify.mjs" target/base web target/guests target/frozen --capacity > target/capacity.jsonl
+node "$e/verify.mjs" target/base web target/guests target/frozen --boundaries > target/boundaries.jsonl
 sh "$e/player.sh" target/base target/frozen target/results
 sh "$e/player.sh" target/base target/frozen target/results jit-dual/jit producer/clean
 python3 "$e/summarize.py" target/results > target/player.csv
@@ -59,6 +60,16 @@ transport is ready replies, blocking receives and Worker execution in µs.
 Heap and peer are linear memory bytes. Times for fields are milliseconds.
 The 16-field p95 and p99 are both the maximum. State and output hashes
 cover the final state and ordered framebuffer/audio arrays respectively.
+
+Use `--boundaries` for the sustained instruction-cache, DMA and IRQ
+comparison. It runs A C B B C A twice per guest, with six warm-up and
+16 measured fields per fresh owner. `master` and `slave` count instructions
+retired during measurement. `events` is the R11 delta on the master for
+checked DMA transfers and on the slave for checked opcode replacements
+or VBlank entries. The driver requires progress and equal work across
+arms, plus Worker commits and measured fallback on C and B. The original
+`--capacity` rows for cache, dmac-bus and interrupt-entry cover the period
+after the short fixtures have finished.
 
 The native lines give guest, lean flag, mode, serial and candidate advance
 times in µs and six-field counter sums (including summed per-field peaks).

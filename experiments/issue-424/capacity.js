@@ -1,6 +1,6 @@
 // Isolate Machine capacity from display and AudioWorklet backpressure.
 // Retain every pixel and sample and compare them after stopping the timer.
-self.onmessage=async ({data:{arm,name,lean,warm}})=>{
+self.onmessage=async ({data:{arm,name,lean,warm,eventCPU}})=>{
   try {
     const api=await import(arm==="A"?"./a/pkg/saturn_rust.js":arm==="C"?"./c/pkg/saturn_rust.js":"./pkg/saturn_rust.js");
     const wasm=await api.default();
@@ -19,6 +19,9 @@ self.onmessage=async ({data:{arm,name,lean,warm}})=>{
     const retired=Number(m.slave_instruction_count());
     const progress=()=>[m.registers(),m.slave_registers()];
     const start=name==="shared-poll" && progress();
+    const events=()=>eventCPU==="master"?m.registers()[11]:m.slave_registers()[11];
+    const initialEvents=eventCPU && events();
+    const master=eventCPU && Number(m.instruction_count());
     const fields=[], durations=[];
     let last=performance.now();
     for(let i=0;i<16;i++){
@@ -36,6 +39,10 @@ self.onmessage=async ({data:{arm,name,lean,warm}})=>{
       commits:after?after[3]-before[3]:0,instructions:after?after[22]-before[22]:0,
       outputs:await digest(await new Blob(fields).arrayBuffer()),state:await digest(m.save_state())};
     result.heap=wasm.memory.buffer.byteLength;
+    if (eventCPU) {
+      result.master=Number(m.instruction_count())-master;
+      result.events=events()-initialEvents;
+    }
     if (report) {
       result.transport=["ready","waits","execution"].map(k=>report[k]-previous[k]);
       result.stats=after.map((v,i)=>i===23?v:v-before[i]);
