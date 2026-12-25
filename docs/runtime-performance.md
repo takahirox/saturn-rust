@@ -19,6 +19,10 @@ The [field composition follow-up for #409](gpu-rendering-issue-409.md)
 compares bitmap and sprite composition on WebGPU with software replay,
 including retained lines, GPU-resident presentation and audio pacing.
 
+The [retained WebGPU experiment for #420](gpu-rendering-issue-420.md)
+measures persistent VDP2 output with unchanged, partially changed and
+fully redrawn fields. Mixed-mode regressions rule out adoption.
+
 ## Problem and expected outcome
 
 At upstream `e69250e`, a release native run of 60 fields of authorized local
