@@ -4,8 +4,9 @@
 
 **Keep the software player.** The new GPU path reduces bandwidth and
 takes real work off the Video Worker. It fails the latency and recovery
-requirements for deployment. All changes are in the
-[experiment archive](../experiments/issue-456/). There is no new player
+requirements for deployment. All GPU changes stay in the
+[experiment archive](../experiments/issue-456/). The only core change
+corrects an SMPC diagnostic countdown uncovered by validation. There is no new player
 option, backend selection rule, build dependency or Pages change.
 
 ## What ran
@@ -362,6 +363,71 @@ from startup. The [isolated shell reruns](../experiments/issue-456/shell.csv)
 used the pinned Chromium shell, two orders, Prism and sparse, Clean
 and S-video. All 24 completed including the earlier CRT crash workload.
 
+### Review follow-up on the Worker ring
+
+The original 1,104 checked callbacks serialized the software reference.
+They left correctness during retirement overlap untested. In the
+revised overlay the Worker freezes the oracle pixels before accepting
+another chunk. A retained field awaits the readback promise for its own
+source. A late result cannot replace the next draw's readback. Only the
+FIFO release waits for earlier completions.
+
+The [additional windows](../experiments/issue-456/overlap.jsonl.gz)
+used paced Chrome 159 playback with AudioWorklet, two pending fields
+and a 65 ms delay after the real fence on every third drawn sequence.
+The delay and diagnostics deliberately perturb timing. The
+[checker](../experiments/issue-456/overlap.py) requires both an earlier
+submission timestamp than the prior retirement and two concurrent
+draws. It excludes reuse and the first field of each window from this
+count. All 512 callbacks passed the same pixel criteria as above.
+
+| Guest across four filters | Checked | Preparing during retirement | Overlapping submissions | Woven checks | Reused |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Mixed | 128 | 80 | 40 | 64 | 0 |
+| Parity | 128 | 81 | 38 | 64 | 0 |
+| Sparse | 128 | 84 | 40 | 0 | 0 |
+| Prism | 128 | 128 | 0 | 0 | 128 |
+
+Both parities occurred during overlap, with 20 even and 24 odd woven
+checks. Of 128 interlaced fields, 88 had valid prior history. Clean
+texture reads matched exactly and CRT errors were at most one code.
+This tests the queued rendering path independently of compositor loss.
+
+The [browser boundary checks](../experiments/issue-456/boundaries.mjs)
+used separate fresh player contexts for frozen software and the ring.
+They compared the manual store's 160 × 120 preview against the paused
+framebuffer, the load image against the saved framebuffer, and both
+arms' debugger step, displayed registers, memory read, views, serialized
+Machine and renderer, PCM and Clean screenshots. Field 80 was saved,
+then stepped and advanced to 83, restored and advanced to 81 and 87.
+The first sparse field after restore refreshed 224 rows, then sparse
+updates resumed. The [records](../experiments/issue-456/boundaries.jsonl)
+matched across two runs. Host clock sync was disabled in both arms
+because the first debugger step otherwise sets different RTC values.
+An initial comparison also saw differing Machine saves before the
+last Sound delivery was accounted for. The probe now collects all PCM
+including the settled tail before comparing the stream and state.
+
+**Additional rejection evidence.** All eight 320 × 448 player screenshots
+matched. After resizing the final parity field from 448 to 224 lines,
+the two Clean screenshots differed repeatedly. The ring sampled the odd
+rows exactly. Software differed from those rows in 132 channel bytes
+and from the even rows in 20. The archived downscale result records
+this failure separately. Exact Clean texture checks do not establish
+browser scaling equivalence.
+
+The page now sends epoch changes on the presentation port. A newer
+epoch wakes an unsubmitted slot without another animation tick, hides
+the canvas, and invalidates prior source reuse. Submitted work still
+retires in order. The test held field 0's actual queue notification,
+blocked field 1's PCM admission, then withheld its requested tick.
+Reset observed two occupied slots. No credit passed the held completion.
+Only field 0 submitted, and both cancelled identities returned their
+ordered credits without callbacks. An old tick raced the next request.
+Fields 2 and 3 alone called back. Both the full refresh and the reused
+output matched the independent renderer pixel for pixel. Peak pending
+was two and both Machine and renderer queues drained to zero.
+
 ### Recovery
 
 The optional experiment suffix `recover` keeps a renderer snapshot
@@ -423,18 +489,25 @@ The SIMD, tail-call, optimization and PGO flags are shared with #449.
 LLVM warned about discarded profile counts. The comparison uses the
 same toolchain and source revision for all current arms.
 
-Run from the repository root on the recorded source with a fresh
-`target/445`. Generated files stay under ignored build directories.
-The archived data can be checked independently with the last command.
+Run from the repository root with both source commits available and no
+existing `target/445`. Preparation creates a missing `target` and refuses
+to reuse old trees. The stock web build and accelerated control now
+both use a clean export of `faa3f0e`, keeping the comparison independent
+of the SMPC diagnostic change. Generated packages stay in ignored build
+directories. The two archive checks also work without a browser build.
 
 ```sh
 e=experiments/issue-456
 npm ci --ignore-scripts
 sh "$e/build.sh"
+shasum -a 256 -c "$e/SHA256SUMS"
 (cd target/445/next && cargo fmt --check &&
   cargo test --locked --lib resident &&
   cargo clippy --locked --target wasm32-unknown-unknown --features sound-worker -- -D warnings)
 node "$e/differential.mjs"
+FIELDS=32 node "$e/run.mjs" overlap
+python3 "$e/overlap.py"
+node "$e/boundaries.mjs" >target/boundaries.jsonl
 node "$e/run.mjs" one capacity mixed original
 node "$e/run.mjs" verify fault recover
 node "$e/controls.mjs"
@@ -445,6 +518,7 @@ sh "$e/follow-up.sh"
 SEED456=1 node "$e/recovery.mjs" >target/seed.jsonl
 python3 "$e/results.py" --complete
 python3 "$e/results.py" --archive
+python3 "$e/overlap.py" --archive
 ```
 
 The control commands intentionally surface UI and timeout failures.
@@ -497,7 +571,7 @@ unresolved. Passing the pinned tests in one arm does not clear the
 other browser or the other arm.
 
 The [hash manifest](../experiments/issue-456/SHA256SUMS) identifies
-the packages, generated media and evidence. The archive contains
+the packages, generated media and evidence. The original archive contains
 402 windows covering 37,408 measured fields including diagnostics,
 the historical rebuild and the comparison sweep. All window checks
 passed with at most two pending fields, no reported PCM drops and
@@ -506,26 +580,49 @@ UI failures are reported separately. There were 1,104 checked display
 callbacks. These counts are neither scanout evidence nor a claim of
 firmware or hardware compatibility.
 
-Repository formatting, locked native build, standard web build,
-native all-target and Wasm Clippy with default and all features and
-warnings denied, 37 Node tests and all 79 production browser groups
-passed. So did all 1,781 tests with the CI feature selection
-(`cargo test --locked --all-features --no-fail-fast`). The separate
-default-feature `cargo test --locked` failed
-`idle_commands_execute_without_fabricating_sf_in_original_firmware`
-at [smpc_transactions.rs line 64](../tests/smpc_transactions.rs#L64).
-Two isolated default-feature reruns reproduced the pending-command
-timing assertion. The remaining binaries and doctests ran separately
-and passed. This test uses unchanged production code, outside the
-exported experimental trees. Candidate formatting, Wasm Clippy with
-sound-worker, 17 targeted tests and clean overlay reapplication passed.
+A fresh checkout without `target/` completed package preparation and the
+full build. All 48 updated manifest entries verified. Stock and both
+#449 packages reproduced their original hashes. Two separate builds
+of the #456 Rust overlay produced `4d92fd4f…`. The original 211 candidate
+windows identify `29f98d23…`. The reason for that binary difference is
+unresolved. The original timings and original hashes remain in
+`windows.jsonl.gz`. The new checks use the rebuilt package. The clean
+build reproduced the archived boundary records byte for byte.
+
+The initial revision passed the all-feature suite. On the unchanged
+`faa3f0e` production sources, the separate default-feature command
+`cargo test --locked --test smpc_transactions idle_commands` reproduced
+the failure at [line 64](../tests/smpc_transactions.rs#L64). At the
+guest marker the first RESDISA was busy but the diagnostic still showed
+807 clocks. Default builds defer private SMPC clocks until the next
+event. The kernel experiment used by all-features starts with this
+optimization disabled. [CommandState](../src/smpc/diagnostics.rs)
+now subtracts the elapsed interval as the reset deadline already does.
+It leaves execution, timing and the original guest assertion unchanged.
+The existing [quiet interval test](../src/smpc/tests.rs) now checks
+754 remaining clocks after 53 clocks in both modes.
+
+The revision passed formatting, fixture verification, locked native
+and standard web builds, native all-target and Wasm Clippy with
+warnings denied in both feature configurations, and both locked
+test suites (1,778 default and 1,781 all-feature tests). The Node
+suite ran prematurely while the web assets were being replaced.
+All 37 passed after the build finished. All 79 production browser
+groups also passed. Candidate formatting, Wasm
+Clippy with sound-worker, 17 targeted tests, the paired Wasm comparison,
+and the inherited ordering and disconnect probes passed. The rebuilt
+overlay passed all 40 ordinary verification windows (960 checked
+callbacks), four fallback probes and three recovery smoke tests.
+These smoke tests only check the switch to software. The separate
+recovery pixel limitations above still apply. Both archived CSV
+reductions reproduced exactly.
 
 Keep the rotation sampling and beam findings available for further
 work. The combined ring's extra field latency and false-stop risk
 rule it out. The immediate path still regresses sparse tails and
 has no equivalent demonstration of safe presentation. No evaluated
 GPU variant qualifies for adoption. No result here supports adaptive
-switching. Related to #456. The default-feature test failure and
-exact-head hosted CI remain open. A local-only checkpoint cannot
-trigger hosted CI. No post-merge verification applies to this
-report-only result.
+switching. Related to #456. Keep PR #457 in draft pending successful
+hosted CI on the revised head. Local checks cannot verify an unpublished
+commit. No GPU implementation or deployment change is proposed.
+No post-merge verification applies to the rejected GPU candidate.

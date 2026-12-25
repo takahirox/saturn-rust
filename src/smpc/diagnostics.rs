@@ -105,13 +105,15 @@ impl fmt::Display for AccessFault {
 
 impl Smpc {
     pub fn command_state(&self) -> CommandState {
+        // A quiet interval defers the countdown, but cannot cross its deadline.
+        let elapsed = self.quiet_interval.map_or(0, |interval| interval.elapsed);
         CommandState {
             sf: self.sf,
             busy: self.busy(),
             command: self.command,
             pending: self.pending.map(|(command, _)| command),
             deferred_control: self.deferred_control,
-            remaining: self.pending.map(|(_, clocks)| clocks),
+            remaining: self.pending.map(|(_, clocks)| clocks - elapsed),
             await_continue: self.await_continue,
             await_vblank: self.await_vblank,
             peripheral_phase: self.peripheral_phase,

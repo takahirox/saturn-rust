@@ -1,13 +1,24 @@
 diff --git a/web/worker.js b/web/worker.js
-index b999587..346c869 100644
+index b999587..0297efc 100644
 --- a/web/worker.js
 +++ b/web/worker.js
-@@ -6,0 +7,32 @@ export function connect(port, mode, fail) {
+@@ -6,0 +7,50 @@ export function connect(port, mode, fail) {
 +  const delta=mode.includes("delta");
 +  const paced=mode.includes("ring");
 +  const slots=[null,null];
 +  const absolute=()=>performance.timeOrigin+performance.now();
-+  let ticket;
++  let ticket, generation=0;
++  function invalidate(epoch){
++    if(epoch<=generation) return;
++    generation=epoch;
++    previous=archive=null;
++    history.clear();
++    // Wake a cancelled request even if the page has stopped animating.
++    if(ticket && ticket.epoch<epoch){
++      ticket.resolve();
++      ticket=null;
++    }
++  }
 +  let launches=Promise.resolve(), lastTick=-Infinity;
 +  let archive, recovery=mode.includes("recover");
 +  // Only one canvas acquisition per page rendering opportunity.
@@ -22,12 +33,19 @@ index b999587..346c869 100644
 +    const done=Promise.withResolvers();
 +    launches=launches.then(async()=>{
 +      let tick;
-+      do { tick=await new Promise(resolve=>{
-+        ticket={sequence,epoch,resolve};
-+        port.postMessage({type:"request",sequence,epoch});
-+      }); } while(tick<=lastTick);
++      while(epoch===generation && !(tick>lastTick)){
++        tick=await new Promise(resolve=>{
++          ticket={sequence,epoch,resolve};
++          port.postMessage({type:"request",sequence,epoch});
++        });
++      }
++      if(failed || slots[index]!==packet) throw Error("stale slot");
++      if(epoch!==generation){
++        s.cancelled=1;
++        done.resolve();
++        return;
++      }
 +      lastTick=tick;
-+      if(failed || slots[index]!==packet || slots[index].epoch!==epoch) throw Error("stale slot");
 +      s.tick=tick;
 +      s.queued=slots.filter(Boolean).length;
 +      s.alignment=absolute()-s.admittedAt;
@@ -35,21 +53,26 @@ index b999587..346c869 100644
 +    }).catch(done.reject);
 +    return done.promise.finally(()=>{slots[index]=null});
 +  }
-@@ -55 +87,6 @@ export function connect(port, mode, fail) {
+@@ -55 +105,9 @@ export function connect(port, mode, fail) {
 -    if (data.type==="init") {
-+    if(data.type==="tick"){
++    if(data.type==="epoch"){
++      invalidate(data.epoch);
++    } else if(data.type==="tick"){
++      if(data.epoch<generation) return;
 +      if(!ticket || data.sequence!==ticket.sequence || data.epoch!==ticket.epoch)
 +        return stop(Error("stale presentation token"));
 +      ticket.resolve(data.tick);
 +      ticket=null;
 +    } else if (data.type==="init") {
-@@ -64 +101,4 @@ export function connect(port, mode, fail) {
+@@ -64 +122,4 @@ export function connect(port, mode, fail) {
 -      if (enabled && !partial) display?.redraw(view)?.catch(stop);
 +      if (enabled && !partial && (!paced || (!slots.some(Boolean) && data.tick>lastTick))) {
 +        if(paced) lastTick=data.tick;
 +        display?.redraw(view)?.catch(stop);
 +      }
-@@ -72,0 +113,11 @@ export function connect(port, mode, fail) {
+@@ -66,0 +128 @@ export function connect(port, mode, fail) {
++      if(paced) invalidate(data.epoch);
+@@ -72,0 +135,11 @@ export function connect(port, mode, fail) {
 +    invalidate(){archive=null},
 +    remember(renderer,bytes){
 +      if(!recovery) return;
@@ -61,36 +84,39 @@ index b999587..346c869 100644
 +      archive.chunks.push(bytes);
 +      archive.bytes+=bytes.length;
 +    },
-@@ -75 +126 @@ export function connect(port, mode, fail) {
+@@ -75 +148 @@ export function connect(port, mode, fail) {
 -      if (!group || !display || !enabled) return;
 +      if (paced || !group || !display || !enabled) return;
-@@ -79 +130 @@ export function connect(port, mode, fail) {
+@@ -79 +152 @@ export function connect(port, mode, fail) {
 -      for(let i=0;i<bytes.length;i+=1576*group) {
 +      for(let i=0;i<bytes.length;i+=delta?bytes.length:1576*group) {
-@@ -81 +132 @@ export function connect(port, mode, fail) {
+@@ -81 +154 @@ export function connect(port, mode, fail) {
 -        const job=display.prefix(bytes.subarray(i,i+1576*group),stats);
 +        const job=display.prefix(delta?bytes:bytes.subarray(i,i+1576*group),stats);
-@@ -93,0 +145,5 @@ export function connect(port, mode, fail) {
+@@ -93,0 +167,5 @@ export function connect(port, mode, fail) {
 +      const checkpoint=archive, end=archive?.chunks.length;
 +      if(checkpoint){
 +        checkpoint.fields++;
 +        s.archiveBytes=checkpoint.base.byteLength+checkpoint.bytes;
 +      }
-@@ -106,0 +163,3 @@ export function connect(port, mode, fail) {
+@@ -106,0 +185,3 @@ export function connect(port, mode, fail) {
 +      s.admittedAt=absolute();
 +      s.epoch=id.epoch;
 +      s.delta=Number(delta);
-@@ -131 +190 @@ export function connect(port, mode, fail) {
+@@ -108 +189 @@ export function connect(port, mode, fail) {
+-      const stale=epochs.get(id.sequence)!==id.epoch;
++      const stale=epochs.get(id.sequence)!==id.epoch || (paced && id.epoch!==generation);
+@@ -131 +212 @@ export function connect(port, mode, fail) {
 -        s.composed=(s.dirty??0)+(packet.raw?.length??0)/(4*width+296)-s.rgbaRows;
 +
-@@ -138,0 +198,2 @@ export function connect(port, mode, fail) {
+@@ -138,0 +220,2 @@ export function connect(port, mode, fail) {
 +        s.composed=(s.dirty??0)-(s.rgbaRows??0);
 +        s.retiredAt=absolute();
-@@ -168,0 +230 @@ export function connect(port, mode, fail) {
+@@ -168,0 +252 @@ export function connect(port, mode, fail) {
 +          if(!enabled) throw Error("retired device");
-@@ -169,0 +232 @@ export function connect(port, mode, fail) {
+@@ -169,0 +254 @@ export function connect(port, mode, fail) {
 +          s.submittedAt=absolute();
-@@ -174,0 +238,15 @@ export function connect(port, mode, fail) {
+@@ -174,0 +260,15 @@ export function connect(port, mode, fail) {
 +          if(checkpoint){
 +            enabled=recovery=false;
 +            archive=null;
@@ -106,12 +132,12 @@ index b999587..346c869 100644
 +              return;
 +            } finally {restored.free()}
 +          }
-@@ -185 +263 @@ export function connect(port, mode, fail) {
+@@ -185 +285 @@ export function connect(port, mode, fail) {
 -      const done=run().finally(()=>retiring--);
 +      const done=launch(packet,run).finally(()=>retiring--);
-@@ -193 +271 @@ export function connect(port, mode, fail) {
+@@ -193 +293 @@ export function connect(port, mode, fail) {
 -      if (["sync","loss","invalid","transport","timestamps"].includes(mode) || reference) await retirement;
-+      if (["sync","loss","invalid","transport","timestamps"].includes(mode) || mode.includes("timestamps") || reference) await retirement;
++      if (["sync","loss","invalid","transport","timestamps"].includes(mode) || mode.includes("timestamps") || (reference && !paced)) await retirement;
 diff --git a/web/video-worker.js b/web/video-worker.js
 index 3e12967..58b48e3 100644
 --- a/web/video-worker.js
@@ -134,3 +160,13 @@ index 4fb0e9e..5d10417 100644
 +      requestAnimationFrame(tick=>port.postMessage({type:"tick",tick,sequence,epoch}));
 +      return;
 +    }
+diff --git a/web/playback-client.js b/web/playback-client.js
+index 35fa1d7..e0053ee 100644
+--- a/web/playback-client.js
++++ b/web/playback-client.js
+@@ -141 +141,4 @@ export class PlaybackClient {
+-    return ++this.epoch;
++    this.epoch++;
++    if (this.show && self.directTest.includes("ring"))
++      this.presentationPort.postMessage({type:"epoch",epoch:this.epoch});
++    return this.epoch;

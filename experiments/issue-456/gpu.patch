@@ -1,5 +1,5 @@
 diff --git a/web/display.js b/web/display.js
-index 19b2fc3..7f390b1 100644
+index 19b2fc3..0842e61 100644
 --- a/web/display.js
 +++ b/web/display.js
 @@ -2 +2 @@
@@ -162,42 +162,67 @@ index 19b2fc3..7f390b1 100644
 @@ -191 +278 @@ export async function createDisplay(canvas, mode) {
 -      if (failure) throw failure;
 +      if (failure) throw Error(failure.message??String(failure));
-@@ -223 +310 @@ export async function createDisplay(canvas, mode) {
+@@ -221 +308,2 @@ export async function createDisplay(canvas, mode) {
+-  // Diagnostics retain both readbacks from the last verified draw.
++  // Publish the readback promise in submission order. A delayed draw
++  // cannot overwrite a newer verification or redirect an earlier reuse.
+@@ -223 +311 @@ export async function createDisplay(canvas, mode) {
 -  let verified;
 +  let verified, previousMarker;
-@@ -232,2 +319,2 @@ export async function createDisplay(canvas, mode) {
+@@ -232,2 +320,2 @@ export async function createDisplay(canvas, mode) {
 -    if (failure) throw failure;
 -    const marker = mode.includes("observe") ? sequence%256 : -1;
 +    if (failure) throw Error(failure.message??String(failure));
 +    const marker = mode.includes("observe") ? (mode.includes("Held")?Math.floor(sequence/3):sequence)%256 : -1;
-@@ -238,0 +326 @@ export async function createDisplay(canvas, mode) {
+@@ -238,0 +327 @@ export async function createDisplay(canvas, mode) {
 +    s.storageBytes=buffers;
-@@ -240 +328 @@ export async function createDisplay(canvas, mode) {
+@@ -240 +329 @@ export async function createDisplay(canvas, mode) {
 -    if (!redraw && marker<0 && !s.commands && config===key && (residentReuse || packet.ranges?.length===0 && last===sources.get(w+"x"+h)) &&
 +    if (!redraw && (marker<0 || marker===previousMarker) && !s.commands && config===key && (residentReuse || packet.ranges?.length===0 && last===sources.get(w+"x"+h)) &&
-@@ -251,0 +340 @@ export async function createDisplay(canvas, mode) {
+@@ -246,2 +335,3 @@ export async function createDisplay(canvas, mode) {
+-        compareSource(verified.rgba,packet);
+-        packet.output=verified.presentation;
++        const prior=await verified;
++        compareSource(prior.rgba,packet);
++        packet.output=prior.presentation;
+@@ -251,0 +342 @@ export async function createDisplay(canvas, mode) {
 +    previousMarker=marker;
-@@ -297 +386 @@ export async function createDisplay(canvas, mode) {
+@@ -297 +388 @@ export async function createDisplay(canvas, mode) {
 -    if (mode==="stopcontext" && sequence===24) context.unconfigure();
 +    if (mode.endsWith("context") && sequence===24) context.unconfigure();
-@@ -308,0 +398 @@ export async function createDisplay(canvas, mode) {
+@@ -308,0 +400 @@ export async function createDisplay(canvas, mode) {
 +    s.storageBytes=buffers;
-@@ -311,2 +401,2 @@ export async function createDisplay(canvas, mode) {
+@@ -311,2 +403,2 @@ export async function createDisplay(canvas, mode) {
 -      encoder.resolveQuerySet(querySet,0,4,resolve,0);
 -      encoder.copyBufferToBuffer(resolve,0,result,0,32);
 +      encoder.resolveQuerySet(querySet,0,6,resolve,0);
 +      encoder.copyBufferToBuffer(resolve,0,result,0,48);
-@@ -314 +404 @@ export async function createDisplay(canvas, mode) {
+@@ -314 +406 @@ export async function createDisplay(canvas, mode) {
 -    if (mode.endsWith("invalid") && sequence===24) encoder.clearBuffer(input,size+4,4);
 +    if (mode.endsWith("invalid") && sequence===24) encoder.clearBuffer(input,input.size+4,4);
-@@ -320 +410 @@ export async function createDisplay(canvas, mode) {
+@@ -316,0 +409,5 @@ export async function createDisplay(canvas, mode) {
++    const pending=packet.oracle && Promise.withResolvers();
++    if(pending){
++      verified=pending.promise;
++      verified.catch(()=>{}); // frame() also propagates the error
++    }
+@@ -320 +417,3 @@ export async function createDisplay(canvas, mode) {
 -      if (mode==="observeDelay64" && sequence%9===0)
++      if (mode.includes("Lag") && sequence%3===0)
++        await new Promise(resolve=>setTimeout(resolve,65));
 +      if (mode.includes("Delay") && sequence%9===0)
-@@ -325 +415 @@ export async function createDisplay(canvas, mode) {
+@@ -325 +424 @@ export async function createDisplay(canvas, mode) {
 -        const [a,b,c,d]=new BigUint64Array(result.getMappedRange());
 +        const [a,b,c,d,e,f]=new BigUint64Array(result.getMappedRange());
-@@ -326,0 +417 @@ export async function createDisplay(canvas, mode) {
+@@ -326,0 +426 @@ export async function createDisplay(canvas, mode) {
 +        if(s.motionLines) s.motionMs=Number(f-e)/1e6;
+@@ -338 +438 @@ export async function createDisplay(canvas, mode) {
+-        verified={rgba,presentation:packet.output};
++        pending.resolve({rgba,presentation:packet.output});
+@@ -340,0 +441,3 @@ export async function createDisplay(canvas, mode) {
++    } catch(error) {
++      if(pending) pending.reject(error);
++      throw error;
 diff --git a/web/resident.js b/web/resident.js
 index 00c9591..c8a7c92 100644
 --- a/web/resident.js

@@ -2,14 +2,16 @@
 set -eu
 base=faa3f0ee4fc6050d8d301f43e67823901c4249e5
 root=target/445
+mkdir -p target
 mkdir "$root"
-for name in original candidate; do
+for name in stock original candidate; do
     rev=$base
     if [ "$name" = original ]; then rev=a6f09513d7d11e8b14d4c9dd7a0a58aad650a513; fi
     tree="$root/$name"
     mkdir "$tree"
     git archive "$rev" src scripts tests examples homebrew web Cargo.toml Cargo.lock |
         tar -xf - -C "$tree"
+    if [ "$name" = stock ]; then continue; fi
     git apply --unidiff-zero --directory="$tree" experiments/issue-409/source.patch
     git apply --unidiff-zero --directory="$tree" experiments/issue-420/retention.patch
     cp experiments/issue-445/*.js "$tree/web/"

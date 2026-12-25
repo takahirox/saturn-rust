@@ -2,7 +2,11 @@ const combined="rowsrotdeltaring";
 try{
   if(args[0]==="one") await run(...args.slice(1));
   else for(const test of args){
-    if(test==="verify"){
+    if(test==="overlap"){
+      for(const guest of ["mixed","parity","sparse","prism"].filter(selected))
+        for(const filter of ["clean","s-video","composite","rgb"])
+          await run(test,guest,combined+"checkLag",0,filter);
+    } else if(test==="verify"){
       for(const guest of [...all,"cycle","rotate"].filter(selected))
         for(const filter of ["clean","s-video","composite","rgb"])
           await run(test,guest,combined+"check",0,filter);

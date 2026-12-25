@@ -11,7 +11,7 @@ source=source.replace('root+"/runs"','root+"/runs456"')
   .replace('const n=shell','const n=Number(process.env.FIELDS)|| (shell')
   .replace('?32:64;', '?32:64);')
   .replace('const warm=marker?', 'const warm=test==="bare"?80:marker?')
-  .replace('const paced=test', 'const paced=["journal","bare","sustain","control","pal","held","trace"].includes(test)||test')
+  .replace('const paced=test', 'const paced=["overlap","journal","bare","sustain","control","pal","held","trace"].includes(test)||test')
   .replace('["markers","delayed"]','["markers","delayed","pal","held","trace"]')
   .replace('if(test==="fault")', 'if(test==="recover"){assert.equal(w.draws,n);assert.equal(w.direct,0);return} if(test==="fault")')
   .replace('if(["mixed","size","parity"]', 'if(!mode.includes("delta")&&["mixed","size","parity"]');
