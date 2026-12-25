@@ -6808,6 +6808,14 @@ the window and normal mixed Canvas and CRT playback showed no repeatable
 gain. The prototype and measurements are archived outside the production
 build. Related to #138 and #288.
 
+## Retaining optimistic batches (#425)
+
+The [retention experiment](sh2-result-retention.md) compares main and
+the archived #412 Worker with a compact batch format, cancellation before
+receive and revalidation across Sound and field returns. It reduced
+traffic but still lost throughput on shared polling and needed an isolated
+server. The candidate was rejected. Related to #138 and #288.
+
 ## Rejected slave SH-2 Worker projection
 
 The [Issue #281 experiment](sh2-worker-experiment.md) evaluated parallel slave
