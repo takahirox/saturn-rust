@@ -21,7 +21,8 @@ export async function cdStream(page){
    // with one transport message per call took most of this module's time:
    // each batch below steps and reads 512 instructions in one message. The
    // reads are passive, so the same count of single steps from a cold boot
-   // then stops the machine at that instruction.
+   // then stops the machine at that instruction: the condition is checked
+   // to be false one step before it and true at it.
    const state=()=>[m.read_long(O+4),m.read_long(O+0x20),m.read_word(0x25890008),m.read_long(0x25818000),m.read_long(0x06080004),m.read_long(0x06010204),m.read_long(O+0x40)];
    const inFlight=v=>v[0]===3&&(v[1]&12)===12&&(v[2]&2)!==0&&v[3]!==v[4]&&v[5]<v[6];
    let steps=0;
@@ -29,10 +30,11 @@ export async function cdStream(page){
     const values=await Promise.all(Array.from({length:512},()=>[m.step(),...state()]).flat());
     for(let i=0;i<512&&!steps;i++)if(inFlight(values.slice(i*8+1,i*8+8)))steps=done+i+1;
    }
-   if(!steps)throw new Error("slow FIFO not reached");
+   if(!steps||steps>3000000)throw new Error("slow FIFO not reached");
    (await m.reset_bios(rom));(await m.mount_disc(Uint8Array.from(args.image)));
-   for(let done=0;done<steps;done+=4096)await Promise.all(Array.from({length:Math.min(4096,steps-done)},()=>m.step()));
-   if(!inFlight(await Promise.all(state())))throw new Error("slow FIFO boundary changed between boots");
+   for(let done=0;done<steps-1;done+=4096)await Promise.all(Array.from({length:Math.min(4096,steps-1-done)},()=>m.step()));
+   const before=await Promise.all(state());(await m.step());
+   if(inFlight(before)||!inFlight(await Promise.all(state())))throw new Error("slow FIFO boundary changed between boots");
    (await m.reset_bios(rom));if((await m.read_long(O))!==0||(await m.read_long(0x25818000))!==0xFFFFFFFF)throw new Error("stale reset publication");
   }
   if(args.milestone){let reached=false;for(let i=0;i<3000;i++){(await m.run_steps(1000));if((await m.read_long(0x06071060))!==0){reached=true;break;}}if(!reached)throw new Error("guest computation milestone missing");
