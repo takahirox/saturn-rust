@@ -131,8 +131,9 @@ just lane 227 from a real predicted read lets an alias change escape
 and the register oracle detects wrong R4. Restoring a stale untouched
 word after publication breaks the independent WAR copy check.
 
-The [native example](../experiments/issue-421/native.txt) passed 38
-guest/tier pairs. The two elapsed columns are serial and enabled
+The [native example](../experiments/issue-421/native.txt) passed the
+original 38 guest/tier pairs and four additional boundary cases below.
+The two elapsed columns are serial and enabled
 microseconds accumulated over six advances in one test-profile executable.
 They include startup and an exact transition and serve only as diagnostics.
 Counters use the same order as capacity and sum even the per-field peak.
@@ -281,6 +282,84 @@ All other windows had neither and none dropped audio. CRT playback
 Worker busy fractions were 0.665/0.628 A and 0.648/0.629 B. These
 samples give no consistent headroom gain on CRT.
 
+## Active DMA and interrupt boundaries
+
+The original capacity and player samples recorded zero DMA and IRQ
+rejections. The native `sh7604` fixture ran with the slave off. Two
+additional dual-CPU [guests](../experiments/issue-421/guests.py) exercise
+those guards during sustained playback.
+
+* **dma** interleaves master arithmetic with software starts of SCU
+  channel 0. Each transfer copies 64 bytes from high WRAM 06003000 to
+  06002040 while the slave loops on loads from the destination. The
+  master changes the first longword before each start and increments R11
+  only after reading the expected value through the uncached alias.
+* **irq** runs independent division loops. The slave masks HBlank
+  and takes level-6 VBlank through autovector 67. The handler increments
+  R11, waits for TVSTAT to leave blanking and returns with RTE. The
+  master enables display so the status bit tracks the raster.
+
+The native rerun passed all 42 pairs. The last four archived rows
+come from that rerun. In lean mode B committed 7,012 slices on dma and
+5,971 on irq, with 587 DMA and four IRQ rejections respectively.
+Timed dma had 14 DMA rejections, 99 unsupported slices and one state
+rejection with zero complete predictions. Timed irq committed 1,482
+slices with one IRQ rejection. The native comparisons include restore
+and an exact step and do not measure steady-state throughput.
+
+Both browser rounds used the host, tools, isolation and 12-field warm-up
+target above. Rebuilding all three packages reproduced the recorded
+hashes. Each row shows fields/s over 32 fields in launch order. The
+first capacity driver stayed open after all 12 checked samples were
+written and was stopped. The repeat exited normally. Shared-host
+throughput varied widely between rounds, including on A.
+
+| Guest and window | A1 | F1 | B1 | B2 | F2 | A2 |
+|---|---:|---:|---:|---:|---:|---:|
+| dma capacity | 42.8 | 35.6 | 29.9 | 32.4 | 32.0 | 43.7 |
+| dma capacity repeat | 75.9 | 70.7 | 68.5 | 65.1 | 71.2 | 78.6 |
+| irq capacity | 32.3 | 37.2 | 37.0 | 35.7 | 35.5 | 32.0 |
+| irq capacity repeat | 60.9 | 75.3 | 71.6 | 72.3 | 75.5 | 60.2 |
+| dma free player | 71.3 | 47.7 | 32.4 | 35.7 | 51.0 | 64.7 |
+| dma free player repeat | 68.4 | 70.6 | 65.0 | 60.6 | 65.0 | 70.9 |
+| irq free player | 56.9 | 71.8 | 72.2 | 67.9 | 69.0 | 61.0 |
+| irq free player repeat | 65.7 | 72.1 | 73.4 | 69.1 | 71.7 | 66.4 |
+
+In the [fixed-work runs](../experiments/issue-421/boundaries.jsonl)
+and [repeat](../experiments/issue-421/boundaries-repeat.jsonl), every
+sample matched stock on final save, combined pixel and PCM hash, slave
+retirement and R11 delta (`events`). A separate forced-compatible check
+also passed all 12 samples against compatible stock. Save hashes differed
+between Wasm variants even on stock, so equivalence here is within each
+variant. F and B recorded identical work and fallback counts per guest
+in both measured rounds.
+
+* **dma** completed 3,744 checked copies and retired 8,306,229 slave
+  instructions. Each experimental run committed 44,918 of 120,800
+  predicted slices (7,666,005 instructions), rejected 3,744 on DMA
+  and skipped 7,488 in backoff. The pending transfer veto comes before
+  byte validation. B logged 9,765,135 loads without recovering any
+  additional work.
+* **irq** entered the handler 32 times and retired 11,943,934 slave
+  instructions. Each run with speculation committed 29,887 of 33,664
+  predictions (7,438,543 instructions). Of 368 rollbacks, 20 hit the
+  live IRQ check and 348 hit the state/deadline checks. Backoff covered
+  25,895 turns. The IRQ counter only sees requests at validation.
+  Serial execution can service interrupts too.
+
+The [player windows](../experiments/issue-421/boundaries.csv) and
+[repeat](../experiments/issue-421/boundaries-repeat.csv) all drew 32
+fields with AudioWorklet output, zero drops and zero channel failures.
+Producer counters span 35–39 fields. F and B each committed over 49,000
+slices with 4,095–4,212 DMA rejections on dma and over 31,000 with
+21–24 IRQ rejections on irq. On dma B trailed both paired controls in
+both orders and rounds. First-round B underflows reached 19,675/16,061
+frames with 6/3 stalls versus 6,478/3,375 frames and no stalls on F.
+Stock had neither. No stalls or underflows recurred in the repeat or
+on irq. Both speculative arms beat stock on irq, with no consistent
+incremental gain from sparse tracking. These results support rejection
+without attributing the size of the first-round slowdown to DMA alone.
+
 ## Decision and limits
 
 Reject. Byte precision saves real work but cannot remove a dependency
@@ -353,13 +432,20 @@ cargo clippy --locked --target wasm32-unknown-unknown --features sound-worker --
 sh scripts/build-web.sh
 node "$exp/verify.mjs" target/base target/old web target/guests --plain
 node "$exp/verify.mjs" target/base target/old web target/guests
-for site in target/base web; do
+for site in target/base target/old web; do
   mkdir -p "$site-compat/pkg"
   cp "$site"/pkg/* "$site-compat/pkg/"
   cp "$site/pkg/saturn_rust_compatible_bg.wasm" "$site-compat/pkg/saturn_rust_bg.wasm"
 done
 node "$exp/verify.mjs" target/base-compat target/old web-compat target/guests
+node "$exp/verify.mjs" target/base-compat target/old-compat web-compat target/guests --capacity --boundaries
 node "$exp/verify.mjs" target/base target/old web target/guests --capacity
+for round in boundaries boundaries-repeat; do
+  node "$exp/verify.mjs" target/base target/old web target/guests --capacity --boundaries >"target/$round.jsonl"
+  sh "$exp/compare.sh" target/base target/old web "target/$round" dma/free irq/free
+  python3 "$exp/summarize.py" "target/$round" >"target/$round.csv"
+  python3 "$new/inventory.py" target/base target/old web target/guests "target/$round"
+done
 sh "$exp/compare.sh" target/base target/old web target/results
 sh "$exp/compare.sh" target/base target/old web target/results own/free
 FIELDS=128 sh "$exp/compare.sh" target/base target/old web target/long mixed-dual/canvas mixed-dual/crt

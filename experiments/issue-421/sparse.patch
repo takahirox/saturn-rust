@@ -644,13 +644,15 @@ index 10c6eca..84bb127 100644
                  assert_eq!(w.stats[reason], 1, "{case} {:?}", w.stats);
                  assert_eq!((w.stats[3], w.stats[4]), (1, 1));
 diff --git a/examples/optimistic.rs b/examples/optimistic.rs
-index 29d4b3f..95be4f1 100644
+index 29d4b3f..2870b47 100644
 --- a/examples/optimistic.rs
 +++ b/examples/optimistic.rs
-@@ -7,6 +7,13 @@ fn main() {
+@@ -7,6 +7,15 @@ fn main() {
          "mixed-dual",
          "cpu-single",
          "reads",
++        "dma",
++        "irq",
 +        "line",
 +        "apart",
 +        "partial",
@@ -661,7 +663,7 @@ index 29d4b3f..95be4f1 100644
          "producer",
          "consumer",
          "writers",
-@@ -27,7 +34,7 @@ fn main() {
+@@ -27,7 +36,7 @@ fn main() {
              };
              let (mut a, mut b) = (init(), init());
              let mut elapsed = [0u128; 2];
@@ -670,6 +672,17 @@ index 29d4b3f..95be4f1 100644
              let mut previous = [0; 2];
              for f in 0..6 {
                  for (on, m) in [(false, &mut a), (true, &mut b)] {
+@@ -80,6 +89,10 @@
+                 }
+             }
+             println!("{name} {lean} {elapsed:?} {sum:?}");
++            if lean && matches!(name, "dma" | "irq") {
++                let boundary = if name == "dma" { 12 } else { 18 };
++                assert!(sum[3] > 0 && sum[boundary] > 0 && sum[16] == 0);
++            }
+             if name == "cpu-dual" {
+                 assert!(sum[3] > 0)
+             }
 diff --git a/scripts/benchmark-player.mjs b/scripts/benchmark-player.mjs
 index 283759b..6d2b496 100644
 --- a/scripts/benchmark-player.mjs
@@ -684,16 +697,17 @@ index 283759b..6d2b496 100644
      const bytes=await readFile("experiments/issue-412/"+f);
      hashes[f]=createHash("sha256").update(bytes).digest("hex");
 diff --git a/experiments/issue-412/verify.mjs b/experiments/issue-412/verify.mjs
-index c6c54e4..f875e8a 100644
+index c6c54e4..b0cb56a 100644
 --- a/experiments/issue-412/verify.mjs
 +++ b/experiments/issue-412/verify.mjs
-@@ -4,19 +4,22 @@ import { once } from "node:events";
+@@ -4,19 +4,23 @@ import { once } from "node:events";
  import { readFile } from "node:fs/promises";
  import assert from "node:assert/strict";
 
 -const [base,candidate,guests]=process.argv.slice(2);
 +const [base,frozen,candidate,guests]=process.argv.slice(2);
 +const plain=process.argv.includes("--plain");
++const boundaries=["dma","irq"];
 +let active=candidate;
  const assets=new Map();
  for (const [prefix,path] of [["/a",base],["",candidate]]) {
@@ -702,7 +716,7 @@ index c6c54e4..f875e8a 100644
  }
  for (const f of ["slave.js","owner.js","oracle.js","capacity.js"]) assets.set("/"+f,await readFile(new URL(f,import.meta.url)));
 -for (const f of ["cpu-dual","jit-dual","cpu-single","mixed-dual","reads","producer","consumer","writers","dual-poll","shared-poll","slave-raster","sh7604","dual-sh2"])
-+for (const f of ["line","apart","byte-raw","mirror","own","split","partial","cpu-dual","jit-dual","cpu-single","mixed-dual","reads","producer","consumer","writers","dual-poll","shared-poll","slave-raster","sh7604","dual-sh2"])
++for (const f of [...boundaries,"line","apart","byte-raw","mirror","own","split","partial","cpu-dual","jit-dual","cpu-single","mixed-dual","reads","producer","consumer","writers","dual-poll","shared-poll","slave-raster","sh7604","dual-sh2"])
    assets.set("/"+f,await readFile(guests+"/"+f+".bin"));
  assets.set("/","<!doctype html>");
  const server=createServer((req,res)=>{
@@ -713,12 +727,12 @@ index c6c54e4..f875e8a 100644
      "Content-Type":req.url.endsWith(".wasm")?"application/wasm":req.url==="/"?"text/html":"text/javascript"});
    res.end(assets.get(req.url));
  });
-@@ -27,11 +30,17 @@ try {
+@@ -27,11 +31,17 @@ try {
    const p=await browser.newPage();
    await p.goto("http://127.0.0.1:"+server.address().port);
    if (process.argv.includes("--capacity")) {
 -    const workloads=["cpu-dual","mixed-dual","producer","consumer","dual-poll","shared-poll","cpu-single","jit-dual"];
-+    const workloads=["line","apart","byte-raw","mirror","own","split","partial","writers","reads","cpu-dual","mixed-dual","producer","consumer","dual-poll","shared-poll","cpu-single","jit-dual"];
++    const workloads=process.argv.includes("--boundaries") ? boundaries : ["line","apart","byte-raw","mirror","own","split","partial","writers","reads","cpu-dual","mixed-dual","producer","consumer","dual-poll","shared-poll","cpu-single","jit-dual"];
      for (const name of process.argv.includes("--shared-poll") ? ["shared-poll"] : workloads) {
        const warm=name==="jit-dual"?80:12;
        let reference;
@@ -733,7 +747,7 @@ index c6c54e4..f875e8a 100644
          const row=await p.evaluate(data=>new Promise((resolve,reject)=>{
            const w=new Worker("/capacity.js",{type:"module"});
            w.onerror=e=>reject(Error(e.message));
-@@ -39,6 +48,9 @@ try {
+@@ -39,7 +49,18 @@ try {
            w.postMessage(data);
          }),{arm,name,lean:true,warm});
          reference??=row;
@@ -741,9 +755,18 @@ index c6c54e4..f875e8a 100644
 +        if(arm==="B" && ["line","apart","split","writers"].includes(name)) assert(row.commits>0 && row.counts[32]>0);
 +        if(arm==="B" && ["producer","byte-raw","mirror","partial"].includes(name)) assert(!row.commits && row.counts[15]>0);
          for(const key of ["state","outputs","slave"]) assert.equal(row[key],reference[key],name+" "+key);
++        if (boundaries.includes(name)) {
++          assert.equal(row.events,reference.events);
++          assert(row.slave>0 && (name==="dma" ? row.events>0 : row.events===32));
++          if (arm!=="A") {
++            assert(row.commits>0 && row.instructions>0 && row.counts[4]>0);
++            assert(row.counts[name==="dma" ? 12 : 18]>0);
++          }
++        }
          if (arm==="B" && name.endsWith("-dual")) assert(row.commits>0);
          if (name==="shared-poll") {
-@@ -53,7 +65,7 @@ try {
+           assert.deepEqual(row.turns, reference.turns);
+@@ -53,7 +74,7 @@ try {
          console.log(JSON.stringify(row));
        }
      }
@@ -752,7 +775,7 @@ index c6c54e4..f875e8a 100644
      const rows=await p.evaluate(fault=>new Promise((resolve,reject)=>{
        const w=new Worker("/oracle.js",{type:"module"});
        w.onerror=e=>reject(Error(e.message));
-@@ -62,7 +74,10 @@ try {
+@@ -62,7 +83,10 @@ try {
      }),fault);
      console.log(JSON.stringify({fault,rows}));
      for(const row of rows) {
@@ -817,7 +840,7 @@ index 45ef0fe..829baae 100644
        }
      }
 diff --git a/experiments/issue-412/capacity.js b/experiments/issue-412/capacity.js
-index 680d1a7..dcdd016 100644
+index 680d1a7..80641f2 100644
 --- a/experiments/issue-412/capacity.js
 +++ b/experiments/issue-412/capacity.js
 @@ -4,7 +4,7 @@ self.onmessage=async ({data:{arm,name,lean,warm}})=>{
@@ -829,7 +852,7 @@ index 680d1a7..dcdd016 100644
      const m=new api.Emulator();
      m.reset_bios(new Uint8Array(await (await fetch("/"+name)).arrayBuffer()));
      m.set_fast_mode(true);
-@@ -14,7 +14,7 @@ self.onmessage=async ({data:{arm,name,lean,warm}})=>{
+@@ -14,10 +14,13 @@ self.onmessage=async ({data:{arm,name,lean,warm}})=>{
        return [m.framebuffer(),m.audio_samples(8192)];
      };
      for (let i=0;i<warm;i++) step();
@@ -838,7 +861,13 @@ index 680d1a7..dcdd016 100644
      const retired=Number(m.slave_instruction_count());
      const progress=()=>[m.registers(),m.slave_registers()];
      const start=name==="shared-poll" && progress();
-@@ -26,7 +26,7 @@ self.onmessage=async ({data:{arm,name,lean,warm}})=>{
++    // Completed, checked copies on the master or VBlank entries on the slave.
++    const events=()=>name==="dma" ? m.registers()[11] : m.slave_registers()[11];
++    const initialEvents=(name==="dma" || name==="irq") ? events() : null;
+     const fields=[], durations=[];
+     let last=performance.now();
+     for(let i=0;i<32;i++){
+@@ -26,7 +29,7 @@ self.onmessage=async ({data:{arm,name,lean,warm}})=>{
        durations.push(now-last);
        last=now;
      }
@@ -847,10 +876,11 @@ index 680d1a7..dcdd016 100644
      const digest=async data=>Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256",data)),
        b=>b.toString(16).padStart(2,"0")).join("");
      const result={arm,name,lean,warm,fps:32000/durations.reduce((a,b)=>a+b),
-@@ -34,6 +34,12 @@ self.onmessage=async ({data:{arm,name,lean,warm}})=>{
+@@ -34,6 +37,13 @@ self.onmessage=async ({data:{arm,name,lean,warm}})=>{
        slave:Number(m.slave_instruction_count())-retired,jit:m.region_stats()[2]-jit,
        commits:after?after[3]-before[3]:0,instructions:after?after[22]-before[22]:0,
        outputs:await digest(await new Blob(fields).arrayBuffer()),state:await digest(m.save_state())};
++    if(initialEvents!==null) result.events=events()-initialEvents;
 +    if(after) {
 +      result.counts=after.map((n,i)=>i===23?n:n-before[i]);
 +      result.workerUs=lastReport.execution-first.execution;
