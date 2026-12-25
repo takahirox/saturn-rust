@@ -2,6 +2,8 @@
 
 [Issue #445](https://github.com/takahirox/saturn-rust/issues/445) · Related to #138 and #288.
 
+Follow-up measurements cover [field completion and mixed-density compute](gpu-rendering-issue-449.md).
+
 **Keep software in production.** Removing the application bitmap handoff
 worked. It did not make the eight-line sprite workload faster. The
 asynchronous Worker cut median S-video latency from 2.60 to 1.65 ms for a
