@@ -369,7 +369,78 @@ async function touchInput(browser, url, rom) {
     });
     const down = (...points) => dispatch("touchStart", points);
     const up = (...points) => dispatch("touchEnd", points);
+    const move = (...points) => dispatch("touchMove", points);
+    const more = page.locator("#more");
+    const style = page.locator("#direction");
+    const slide = page.locator("#slide-input");
+    const showOptions = () => more.evaluate(node => node.click());
+    const closeOptions = async () => {
+      await page.locator("#player-options").evaluate(menu => menu.close());
+      await wait(() => document.activeElement.id === "screen");
+    };
     await page.evaluate(() => scrollTo(0, 0));
+    assert.equal(await page.locator("#dpad").getAttribute("data-style"), "fixed");
+    assert(await slide.isChecked());
+    const a = await button(64), b = await button(16), c = await button(32);
+    const gap = { id: 1, x: (b.x + c.x) / 2, y: (b.y + c.y) / 2 };
+    const checkFace = async (mask, label) => {
+      const pressed = await page.locator(".face-buttons .pressed").evaluateAll(nodes => nodes.map(node => Number(node.dataset.mask)));
+      assert.deepEqual(pressed, mask ? [mask] : [], label);
+      await packet(mask ? bindings.find(binding => binding[2] === mask)[3] : neutral, false, label);
+    };
+    await down(gap);
+    await checkFace(0, "A tap in a gap must not snap to a nearby button");
+    await up();
+    await down(a);
+    await checkFace(64, "Press A");
+    await checkFace(64, "Hold A");
+    for (const mask of [1024, 512, 256, 32, 16, 64]) {
+      await move(await button(mask));
+      await checkFace(mask, "Slide to " + mask);
+    }
+    for (const outside of [gap, { ...a, x: a.x + 18, y: a.y + 18 }, await button(128),
+      await button(4096), await point("#dpad"), await point("#play"), await point("#more")]) {
+      await move(outside);
+      await checkFace(0, "Off the circles");
+      await move({ ...a, x: a.x + 20 });
+      await checkFace(64, "Re-enter just inside A");
+    }
+    await move(await point("#more"));
+    await up();
+    await checkFace(0, "Lift over More");
+    assert(await page.locator("#player-options").isHidden());
+
+    const right = await point("#dpad", 5, .8), r = await button(4096, 6);
+    const second = await button(16, 2);
+    await down(a, second, await button(32, 3), await button(1024, 4), right, r);
+    await packet([0x78, 0xb7], false, "Right + R + A/B/C/X");
+    await move(b);
+    await packet([0x7c, 0xb7], false, "Two fingers on B");
+    await up(second);
+    await packet([0x7c, 0xb7], false, "Slide still owns B");
+    await move(gap);
+    await packet([0x7d, 0xb7], false, "Slide releases only B");
+    await dispatch("touchCancel");
+    await packet();
+
+    await down(a);
+    await move(c);
+    await slide.evaluate(node => node.click());
+    await checkFace(0, "Disabling slide clears the gesture");
+    await move(b);
+    await checkFace(0, "Setting changes require a new press");
+    await up();
+    await down(a);
+    for (const point of [gap, b]) {
+      await move(point);
+      await checkFace(64, "Disabled slide holds A");
+    }
+    await up();
+    await checkFace(0, "Disabled slide releases A");
+    await showOptions();
+    await slide.check();
+    await style.selectOption("dpad");
+    await closeOptions();
     for (const [, , mask, expected] of bindings) {
       await down(await button(mask));
       await packet(expected, false, `Touch button ${mask}`);
@@ -381,15 +452,15 @@ async function touchInput(browser, url, rom) {
     const face = await button(64, 2), shoulder = await button(2048, 3);
     await down(upperLeft, face, shoulder);
     await packet([0xab, 0x7f], false, "Up+Left, A and L");
-    await dispatch("touchMove", [lowerRight, face, shoulder]);
+    await move(lowerRight, face, shoulder);
     await packet([0x5b, 0x7f], false, "Slide to Down+Right");
     await up(face);
     await packet([0x5f, 0x7f], false, "Release A independently");
     await up(shoulder);
     await packet([0x5f, 0xff], false, "Release L independently");
-    await dispatch("touchMove", [{ ...lowerRight, y: lowerRight.y - 220 }]);
+    await move({ ...lowerRight, y: lowerRight.y - 220 });
     await packet(neutral, false, "Slide outside captured D-pad");
-    await dispatch("touchMove", [upperLeft]);
+    await move(upperLeft);
     await packet([0xaf, 0xff], false, "Slide back inside captured D-pad");
     await dispatch("touchCancel");
     await packet();
@@ -397,6 +468,9 @@ async function touchInput(browser, url, rom) {
     await down(face);
     await page.keyboard.down("z");
     await pad([0, 1]);
+    await move({ ...gap, id: face.id });
+    await packet([0xfa, 0xff], false, "Sliding off A retains keyboard and gamepad input");
+    await move(face);
     await up();
     await packet([0xfa, 0xff], false, "Touch release retains physical A and B");
     await down(face);
@@ -417,21 +491,14 @@ async function touchInput(browser, url, rom) {
       }, { once: true });
     });
     await down(face);
-    await dispatch("touchMove", [{ ...face, x: face.x + 8 }]);
+    await move({ ...face, x: face.x + 8 });
     await wait(() => window.capturedPointer !== undefined);
     await page.locator('[data-mask="64"]').evaluate(node => node.releasePointerCapture(window.capturedPointer));
-    await dispatch("touchMove", [{ ...face, x: face.x + 16 }]);
+    await move({ ...face, x: face.x + 16 });
     await wait(() => !document.querySelector('[data-mask="64"]').classList.contains("pressed"));
     await packet(neutral, false, "Lost capture releases face button");
     await up();
 
-    const more = page.locator("#more");
-    const style = page.locator("#direction");
-    const showOptions = () => more.evaluate(node => node.click());
-    const closeOptions = async () => {
-      await page.locator("#player-options").evaluate(menu => menu.close());
-      await wait(() => document.activeElement.id === "screen");
-    };
     for (const mode of ["fixed", "floating"]) {
       await down(face);
       await showOptions();
@@ -449,11 +516,11 @@ async function touchInput(browser, url, rom) {
         [36, 14, 0x5f], [0, 36, 0xdf], [-36, 36, 0x9f], [-100, 0, 0xbf],
         [-36, -36, 0xaf], [0, -36, 0xef], [36, -36, 0x6f], [10, 0, 0x7f], [6, 0, 0xff],
       ]) {
-        await dispatch("touchMove", [offset(x, y)]);
+        await move(offset(x, y));
         await packet([byte, 0xff], false, `${mode} (${x},${y})`);
       }
       const start = await button(128, 4);
-      await dispatch("touchMove", [offset(36, 36)]);
+      await move(offset(36, 36));
       await down(face, shoulder, start);
       await packet([0x53, 0x7f], false, mode + " diagonal, A, L and Start");
       await up(start);
@@ -467,10 +534,15 @@ async function touchInput(browser, url, rom) {
     }
     await pad([1]);
     assert(await page.locator("#dpad").isVisible(), "Gamepad connection leaves pads visible");
+    await down(a);
+    await move(c);
     await showOptions();
     await page.locator("#toggle-pads").click();
     await wait(() => document.activeElement.id === "screen");
     assert(await page.locator("#dpad").isHidden());
+    await move(b);
+    await packet(neutral, false, "Hiding pads clears the slide until lift");
+    await up();
     await page.keyboard.down("z");
     await packet([0xfa, 0xff], false, "Keyboard and Gamepad API with pads hidden");
     await page.keyboard.down("u");
@@ -537,6 +609,8 @@ async function touchInput(browser, url, rom) {
         await up();
         await down(await button(32));
         await packet([0xfd, 0xff], false, "Landscape fullscreen touch C");
+        await move(await button(512));
+        await checkFace(512, "Slide after fullscreen rotation");
         await page.locator("#exit-fullscreen").click();
         await wait(() => !document.fullscreenElement);
         await packet(neutral, false, "Exiting fullscreen releases touch");
@@ -574,7 +648,7 @@ async function touchInput(browser, url, rom) {
     await page.evaluate(() => scrollTo(0, 0));
     await down(await point("#dpad", 1, .97, .83));
     await packet([0x5f, 0xff], false, "Inset portrait lower-right D-pad corner sends Down+Right");
-    await dispatch("touchMove", [await point("#dpad .down", 1, .91, .5)]);
+    await move(await point("#dpad .down", 1, .91, .5));
     await packet([0xdf, 0xff], false, "Inset portrait Down button keeps its full hit area");
     await up();
     await packet();

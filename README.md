@@ -64,14 +64,19 @@ landscape, use **Play** and **More** on the left and the speaker and
 fullscreen buttons on the right. The same layout applies in fullscreen and
 in the installed app. Very small windows can require scrolling.
 
-On touch screens, slide across the D-pad for diagonals and hold several
-buttons at once. L and R sit above their respective thumb controls.
-Start sits below the X/Y/Z and A/B/C rows.
+On touch screens, **Slide input** is on by default. Slide between the
+X/Y/Z and A/B/C buttons to switch presses. Move into a gap to release and
+back onto a button to press again. Use multiple fingers for simultaneous
+presses. Turn off **Slide input** in **More** to hold the original button
+until you lift your finger. L and R sit above the thumb controls and Start
+sits below the face buttons.
 
-Open **More** to choose **D-pad** (default), **Fixed joystick** (move from
-the center) or **Floating joystick** (drag from where you touch). Both
-sticks send eight digital directions at normal speed. Use **Hide touch pads**
-or **Show touch pads** in the same menu, including in fullscreen.
+Open **More** to choose **Fixed joystick** (default, move from the center),
+**Floating joystick** (drag from where you touch) or **D-pad** (slide for
+diagonals). Both sticks send eight digital directions at normal speed.
+The browser remembers both input settings when storage is available.
+Use **Hide touch pads** or **Show touch pads** in the same menu, including
+in fullscreen.
 Connecting a controller leaves the pads as you set them.
 
 Focus the display for keyboard input. Player 1 uses the arrows, Z/X/C for
