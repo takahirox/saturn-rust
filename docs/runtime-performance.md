@@ -9890,3 +9890,111 @@ board execution. In mixed AV playback it increased measured same-field
 overlap from 0.20 to 1.18 ms per field. In longer paced runs the number
 of presentation gaps over 20 ms rose from 40 to 60 per 600 fields.
 The experiment was rejected. The production scheduler is unchanged.
+
+## Direct tiers under an armed user break (#440)
+
+Fighting Vipers arms User Break Controller channel A for the whole of a
+fight: `BARA = 06100000H`, `BAMRA = 002FFF40H`, `BBRA = E4H` (CPU and
+DMAC cycles, data access, read) in the SH7604's own mode. It guards
+reads past the end of High Work RAM and never matches.
+
+Relaxed playback declined both direct tiers while any comparison was
+armed, so every master instruction took the ordinary step. Under lean
+playback the caches are bypassed, and that step fetched each instruction
+from the external bus and was charged the access: the master retired 40%
+of the instructions a field holds, too few for the 128K that a hand-over
+to the cache-model tier needs. The fight ran in slow motion at 60
+presented fields a second.
+
+- A comparison of data accesses now leaves the tiers running. The tier
+  holds the address, mask and direction of each armed channel
+  (`Ubc::data_watch`); an operand that these can match declines, and the
+  ordinary step makes the access and the real comparison, with its size,
+  data and sequence conditions. The watch ignores the low two address
+  bits, which a wider access covers, so it never matches less than
+  `Ubc::observe`.
+- A pending break and a comparison of instruction fetches still decline
+  every instruction. While either CPU compares its fetches or holds a
+  pending break, lean playback returns to modelled timing from the next
+  field, where the ordinary step is timed over the cache model. A CPU in
+  standby issues nothing and is left out.
+- Generated code makes no comparison. While the master's break is armed,
+  a resident workload stays in the lean tier instead of being handed
+  over.
+- The watch is read from the controller at the start of every run of a
+  tier. Programmed conditions take effect at a register read or with the
+  on-chip clock, and both end a run. A learned idle iteration or counted
+  wait is dropped when the watch changes.
+
+`src/fast/watch_tests.rs` runs 600 programs of loads, stores,
+multiply-accumulates and a PR load under random conditions of both
+channels, some armed by the program itself in the middle of its run,
+through the tier and through the ordinary step alone. In the modelled
+tier the CPU, its clocks, the bus epochs, the break state and memory are
+equal; in the lean tier the registers, break state and memory are. A
+break is raised in about a fifth of the programs and taken in a tenth;
+the others leave it pending behind the mask. The conditions a program
+arms itself compare data cycles only (see the limits). Further tests
+cover:
+
+- a guard that is never met: no instruction leaves the lean tier, and
+  the count equals the unguarded run;
+- a guarded resident loop, which stays in the lean tier;
+- a fetch comparison on either CPU, a break pending behind the mask and
+  a CPU in standby, for the choice between lean and modelled timing;
+- the slave CPU reading under its own comparison;
+- a break armed by the host, by the on-chip clock or by an interrupt
+  handler in the middle of a counted wait or an idle loop. The wait
+  armed by the on-chip clock is run with the arming write at four places
+  in the slice: written early, the wait is learned again within the
+  slice, and only dropping it when the watch changes keeps the next
+  slice from applying iterations past the armed comparison.
+
+Twenty of twenty-three deliberate faults in the watch, the operand
+checks, the tier selection and the handling of learned loops each fail a
+test. The three that pass are guards of a learned idle iteration that
+overlap: the iteration is dropped when the watch changes, and both the
+probe and the repeat check that the watch is the one it was learned
+under. With either of the others in place, the third decides only if a
+DMAC or external cycle raises a break while the CPU idles behind the
+mask.
+
+Fighting Vipers, same input route as Ymir v0.3.3, fight scene, native on
+an M4 Max, per 250 fields:
+
+| | VDP1 command table changes | Master instructions a field | Board, median |
+| --- | --- | --- | --- |
+| Ymir v0.3.3 | 249 | | |
+| Modelled timing | 249 | 117K–126K | |
+| Lean before | 83–108 | 47K–51K | 8.6–9.2 ms |
+| Lean after | 247–249 | 114K–125K | 9.2–9.6 ms |
+
+The host was busy with other work, and the two lean builds ran at the
+same time. The fixed build retires 2.4 times the instructions in a
+field for about 5% more board time. In the web player in Chrome,
+unthrottled and presenting 60 fields a second in both builds, the first
+vertex of the first 384 commands changes in 50 of 300 fields before and
+in 151 after, at 50K and 121K master instructions a field: the
+instruction count of modelled timing above. No reference figure was
+taken for the sampled changes in the browser. The playback Worker is
+busy for 0.64 of the time in both.
+
+Limits:
+
+- A title that compares instruction fetches, or leaves a break pending
+  behind the interrupt mask, runs every instruction of that CPU through
+  the ordinary step. From the field after the comparison is armed or
+  the break raised its pace is the modelled one, and its cost that of
+  the timed step; the rest of that field keeps the bypassed caches.
+- A fetch comparison that the program arms in the SH7604's compatible
+  mode, with the read-back in the first word of a longword, breaks one
+  instruction earlier in the lean tier than under modelled timing:
+  entering the lean tier drops the prefetched word, and the next
+  ordinary step fetches it again under the new conditions. `main`
+  behaves the same; the 600 programs arm data comparisons only.
+- An ordinary step's retained EX clock is left in the CPU by lean steps,
+  which neither use nor clear it, while applied iterations of an idle
+  loop or a counted wait shift it. It is not a register and the next
+  ordinary step replaces it, but a lean idle iteration that follows such
+  a step is not learned, and the applied and executed CPUs differ in
+  that one field until then.

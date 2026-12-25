@@ -31,6 +31,35 @@ pub(super) struct Ubc {
     last_write: u32,
 }
 
+/// The data-access comparisons that a CPU's own operands can meet, for a
+/// tier that issues no bus cycle for `observe` to compare. It covers at
+/// least every access that `observe` would match: an operand it meets
+/// goes through the ordinary step, which makes the real comparison.
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub(crate) struct DataWatch {
+    armed: bool,
+    address: [u32; 2],
+    care: [u32; 2],
+    read: [bool; 2],
+    write: [bool; 2],
+}
+impl DataWatch {
+    #[inline(always)]
+    pub(crate) fn meets(&self, address: u32, write: bool) -> bool {
+        self.armed && self.meets_armed(address, write)
+    }
+    #[inline(never)]
+    fn meets_armed(&self, address: u32, write: bool) -> bool {
+        (0..2).any(|channel| {
+            (if write {
+                self.write[channel]
+            } else {
+                self.read[channel]
+            }) && (address ^ self.address[channel]) & self.care[channel] == 0
+        })
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(super) enum Master {
     Cpu,
@@ -168,6 +197,43 @@ impl Ubc {
 
     pub fn comparisons_disabled(&self) -> bool {
         self.active.get().cycle == [0; 2] && !self.pending
+    }
+    /// The comparisons a CPU operand can meet while no break is pending
+    /// and no channel compares the CPU's instruction fetches. `None`
+    /// otherwise: every CPU cycle then needs `observe`.
+    ///
+    /// Programmed conditions take effect at a register read or with the
+    /// on-chip clock, which both end a tier's run.
+    pub fn data_watch(&self) -> Option<DataWatch> {
+        if self.pending {
+            return None;
+        }
+        self.active_watch()
+    }
+    /// Size, data and sequence conditions only narrow a match and are left
+    /// out, as are the low address bits that a wider access covers.
+    fn active_watch(&self) -> Option<DataWatch> {
+        let conditions = self.active.get();
+        let native = conditions.control & 0x1000 != 0;
+        let mut watch = DataWatch::default();
+        for channel in 0..if native { 2 } else { 1 } {
+            let bbr = conditions.cycle[channel];
+            // No CPU cycle, or neither a read nor a write, is compared.
+            if bbr & 0x40 == 0 || bbr & 0x0C == 0 {
+                continue;
+            }
+            if bbr & 0x10 != 0 {
+                return None;
+            }
+            if bbr & 0x20 != 0 {
+                watch.armed = true;
+                watch.address[channel] = conditions.address[channel];
+                watch.care[channel] = !(conditions.mask[channel] | 3);
+                watch.read[channel] = bbr & 4 != 0;
+                watch.write[channel] = bbr & 8 != 0;
+            }
+        }
+        Some(watch)
     }
     pub fn pending(&self) -> bool {
         self.pending

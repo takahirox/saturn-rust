@@ -357,7 +357,16 @@ impl Machine {
         if !resumed {
             // Generated code runs over the cache model, so a resident
             // workload leaves the lean tier for it.
-            let lean = self.fast.lean && !(self.fast.resident && self.hands_over());
+            // Generated code makes no break comparison: while one is
+            // armed, the lean tier keeps the workload. One that the tier
+            // cannot run under, or a pending break, leaves every
+            // instruction to the ordinary step, which is timed over the
+            // cache model.
+            let lean = self.fast.lean
+                && self.bus.lean_tier_available()
+                && !(self.fast.resident
+                    && self.hands_over()
+                    && self.bus.relaxed_tier_allowed(Processor::Master));
             if std::mem::replace(&mut self.fast.lean_now, lean) != lean {
                 // Loop heads and learned idle iterations carry a tier's
                 // clocks.
@@ -670,7 +679,7 @@ impl Machine {
         // Every slice reaches here: reject a CPU away from its idle head
         // before copying any state.
         if self.fast.idle[i].is_none_or(|head| head.pc != cpu.state().pc)
-            || !self.bus.relaxed_tier_allowed(processor)
+            || !self.bus.direct_tier_armed(processor)
         {
             return None;
         }
@@ -753,7 +762,7 @@ impl Machine {
         } else {
             &mut self.cpu
         };
-        if !self.bus.relaxed_tier_allowed(processor)
+        if !self.bus.direct_tier_armed(processor)
             || self.fast.idle[i] != Some(skip.head)
             || LoopHead::capture(cpu, writes) != skip.head
             || *cpu != skip.cpu
@@ -786,8 +795,20 @@ impl Machine {
         if self.fast.step_only {
             return Relaxed::Declined;
         }
-        if !self.bus.relaxed_tier_allowed(processor) {
+        // A title can leave a data break armed on addresses its program
+        // never reaches. The tier still runs: an operand that meets the
+        // comparison declines to the ordinary step.
+        let Some(changed) = self.bus.arm_direct_tier(processor) else {
             return Relaxed::Declined;
+        };
+        if changed {
+            // An idle or counted iteration is repeated without making its
+            // reads: one learned under other comparisons may hold a read
+            // that these would stop.
+            let i = processor as usize;
+            self.fast.idle_skip[i] = None;
+            self.fast.unrepeatable[i] = None;
+            self.fast.poll[i].clear();
         }
         // One copy of the run loop a tier: each inlines its own step.
         if self.fast.lean_now && self.bus.lean_allowed(processor) {
@@ -997,6 +1018,8 @@ mod tier_tests;
 mod wait;
 #[cfg(test)]
 mod wait_tests;
+#[cfg(test)]
+mod watch_tests;
 
 /// Relaxed playback with Sound on a separate owner (`sound::remote`).
 #[cfg(any(test, feature = "sound-worker"))]

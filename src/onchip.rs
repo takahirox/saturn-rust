@@ -7,7 +7,7 @@ mod cached;
 mod divu;
 mod dma;
 mod sci;
-mod ubc;
+pub(crate) mod ubc;
 mod wdt;
 pub(crate) use cached::{CachedRefreshWindow, ReadSequence};
 use divu::Division;
@@ -1128,6 +1128,17 @@ impl OnChip {
     /// No CPU break comparison can observe the relaxed direct tier's issue.
     pub(crate) fn relaxed_tier_allowed(&self) -> bool {
         self.standby || self.ubc.borrow().comparisons_disabled()
+    }
+    /// A break comparison observes every instruction this CPU issues, or
+    /// a break is pending, so no direct tier can run it.
+    pub(crate) fn break_observes_instructions(&self) -> bool {
+        !self.standby && self.direct_tier_watch().is_none()
+    }
+    /// The relaxed direct tier can issue this CPU's instructions if each
+    /// operand that meets the returned watch goes through the ordinary
+    /// step. `None`: a comparison observes every instruction.
+    pub(crate) fn direct_tier_watch(&self) -> Option<ubc::DataWatch> {
+        self.ubc.borrow().data_watch()
     }
     pub(crate) fn cached_batch_allowed(&self) -> bool {
         self.resident_issue_allowed() && !self.dma.active() && !self.dma.in_progress()

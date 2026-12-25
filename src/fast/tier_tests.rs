@@ -128,7 +128,7 @@ fn direct_tier_matches_the_ordinary_step_in_the_original_disc_game() {
 
 /// On-chip issue ordering (DIVU's back-to-back access rule) counts every
 /// issued instruction.
-fn assert_epochs(direct: &Machine, stepped: &Machine) {
+pub(super) fn assert_epochs(direct: &Machine, stepped: &Machine) {
     for processor in [Processor::Master, Processor::Slave] {
         assert_eq!(
             direct.bus.instruction_epoch(processor),
@@ -138,7 +138,7 @@ fn assert_epochs(direct: &Machine, stepped: &Machine) {
 }
 
 /// Power on the master at `code` in High Work RAM and run one relaxed slice.
-fn run_program(
+pub(super) fn run_program(
     code: &[u16],
     nmi: bool,
     step_only: bool,
@@ -630,7 +630,7 @@ fn lean_playback_nominates_by_the_pace_map_and_backs_off_when_the_cache_disagree
 }
 
 /// A loop that stores every iteration, so it is never skipped as idle.
-fn resident_machine(handover: bool) -> Machine {
+pub(super) fn resident_machine(handover: bool) -> Machine {
     let code = [
         0xD203, // MOV.L @(literal,PC),R2
         0x7101, // ADD #1,R1

@@ -6,14 +6,14 @@ use crate::{
 };
 
 const START: u32 = HIGH_WRAM + 0x100;
-const FLAG: u32 = HIGH_WRAM + 0x2000;
+pub(super) const FLAG: u32 = HIGH_WRAM + 0x2000;
 const HIRQ: u32 = 0x2589_0008;
 const FOUND: u32 = START + 40;
 const TIMED_OUT: u32 = START + 28;
 
 /// A wait for `mask` in the word at `address`, counting R3 up to `limit`:
 /// the loop SBL's CD driver waits for a command's acknowledgement with.
-fn wait_loop(address: u32, mask: u8, limit: u32, body: [u16; 3]) -> Vec<u16> {
+pub(super) fn wait_loop(address: u32, mask: u8, limit: u32, body: [u16; 3]) -> Vec<u16> {
     let long = |value: u32| [(value >> 16) as u16, value as u16];
     let mut code = vec![
         0xD607,                   // MOV.L @(28,PC),R6
@@ -38,9 +38,9 @@ fn wait_loop(address: u32, mask: u8, limit: u32, body: [u16; 3]) -> Vec<u16> {
     code.extend([0xAFFE, 0x0009]); // found: BRA found
     code
 }
-const BODY: [u16; 3] = [0x621D, 0x6123, 0x2149];
+pub(super) const BODY: [u16; 3] = [0x621D, 0x6123, 0x2149];
 
-fn machine(code: &[u16], executed: bool) -> Machine {
+pub(super) fn machine(code: &[u16], executed: bool) -> Machine {
     let mut m = Machine::new();
     m.set_fast_mode(true);
     m.set_lean_cpu(true);
