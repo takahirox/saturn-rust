@@ -381,6 +381,31 @@ async function touchInput(browser, url, rom) {
     await page.evaluate(() => scrollTo(0, 0));
     assert.equal(await page.locator("#dpad").getAttribute("data-style"), "fixed");
     assert(await slide.isChecked());
+    for (const [width, height, uncanceledStart] of [[568, 320, false], [480, 240, true]]) {
+      await rotate(width, height);
+      await page.locator("#screen").focus();
+      await page.keyboard.down("z");
+      await packet([0xfb, 0xff], false, "Keyboard A before gap tap");
+      const a = await button(64), b = await button(16);
+      await page.evaluate(uncanceledStart => {
+        window.gapTap = { prevented: false, clicked: false };
+        document.addEventListener("pointerdown", event => { window.gapTap.prevented = event.defaultPrevented; }, { once: true });
+        document.addEventListener("click", () => { window.gapTap.clicked = true; }, { capture: true, once: true });
+        // Exercise an uncanceled touchstart even when Chromium allows cancellation.
+        if (uncanceledStart) document.addEventListener("touchstart", event => event.stopPropagation(),
+          { capture: true, passive: true, once: true });
+      }, uncanceledStart);
+      await down({ id: 1, x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+      assert.equal(await page.locator(".face-buttons .pressed").count(), 0);
+      await up();
+      await packet([0xfb, 0xff], false, "Gap tap preserves keyboard A");
+      assert.equal(await page.evaluate(() => document.activeElement.id), "screen");
+      assert.deepEqual(await page.evaluate(() => window.gapTap), { prevented: true, clicked: false });
+      await page.keyboard.up("z");
+      await packet();
+    }
+    await rotate(390, 844);
+    await page.evaluate(() => scrollTo(0, 0));
     const a = await button(64), b = await button(16), c = await button(32);
     const gap = { id: 1, x: (b.x + c.x) / 2, y: (b.y + c.y) / 2 };
     const checkFace = async (mask, label) => {

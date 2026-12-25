@@ -470,14 +470,19 @@ function faceButtonAt(event) {
 // If a menu opens over a held finger, Chromium can synthesize a click on
 // the newly exposed action at lift-off, even after pointerdown was cancelled.
 touchControls.addEventListener("touchstart", event => {
-  if (event.target.closest("#dpad, .face-buttons, [data-mask]")) event.preventDefault();
+  if (event.cancelable && event.target.closest("#dpad, .face-buttons, [data-mask]")) event.preventDefault();
+}, { passive: false });
+// Chromium can snap a gap tap to a button and send a noncancelable touchstart.
+touchControls.querySelector(".face-buttons").addEventListener("touchend", event => {
+  if (event.cancelable) event.preventDefault();
 }, { passive: false });
 touchControls.addEventListener("pointerdown", event => {
   if (event.button !== 0 || !acceptsTouchInput()) return;
   const face = event.target.closest(".face-buttons");
   const target = face ? faceButtonAt(event) : event.target.closest("#dpad") || event.target.closest("[data-mask]");
+  // Preserve display focus even when a neutral gap starts no gesture.
+  if (face || target) event.preventDefault();
   if (!target) return;
-  event.preventDefault(); // Preserve display focus and suppress synthetic mouse activation.
   if (document.activeElement !== screen) screen.focus({ preventScroll: true });
   const touch = { target, mask: 0, slide: face && slideInput.checked };
   if (target === dpad && direction.value !== "dpad") {
