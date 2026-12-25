@@ -96,6 +96,7 @@ button.primary:hover:not(:disabled) { background: #24407d; }
   outline: 3px solid #9fb9ff;
   outline-offset: -3px;
 }
+#screen.playing, #screen.playing + #crt-screen { outline: none; }
 #crt-screen { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .empty-state {
   position: absolute;

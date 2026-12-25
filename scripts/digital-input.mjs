@@ -96,7 +96,8 @@ export async function digitalInput(browser, url) {
     for (const mode of ["bios", "disc"]) {
       await selectBoot(mode);
       await page.locator("#play").click();
-      await focus();
+      await ready();
+      assert(await page.locator("#screen").evaluate(node => node === document.activeElement), "Play focuses the display");
       await sample([0, 0], [neutral, neutral], `${mode} initial`);
       for (const [code, index, mask, packet] of bindings) {
         const physical = code.startsWith("Key") ? code.slice(3).toLowerCase() : code;
@@ -116,8 +117,24 @@ export async function digitalInput(browser, url) {
       // Verify every button there too, including keyboard shoulders translated
       // into full-travel triggers while retaining the ordinary trigger hysteresis.
       const pad3d = (packet = neutral, right = 0, left = 0) => [...packet, 128, 128, right, left];
+      await page.evaluate(() => {
+        window.inputPads[0].axes = [-1, 0];
+        window.inputPads[1].axes = [0, 1];
+      });
+      await page.keyboard.down("z");
+      await gamepads([[1], [2]]);
+      const tilted = [[0xfe, 255, 0, 128, 0, 0], [0xfd, 255, 128, 255, 0, 0]];
+      await sample([64 | 16, 32], [[0xfa, ...tilted[0].slice(1)], tilted[1]], "Keyboard and both tilted pads");
+      await page.keyboard.press("Tab");
+      await page.keyboard.up("z");
+      await gamepads([[1], [2]]);
+      await sample([0, 0], [pad3d(), pad3d()], "Tab releases input and prevents gamepad polling");
+      await page.keyboard.press("Shift+Tab");
+      await gamepads([[1], [2]]);
+      await sample([16, 32], tilted, "Returning focus reacquires both pads without the released key");
       await page.evaluate(() => window.inputPads.forEach(pad => { pad.axes = [0, 0]; }));
       await gamepads();
+      await sample([0, 0], [pad3d(), pad3d()], "Both pads centered and released");
       for (const [code, index, mask, packet] of bindings) {
         await key(code);
         await sample([mask, 0], [pad3d(packet, code === "KeyQ" ? 255 : 0, code === "KeyW" ? 255 : 0), pad3d()], `${mode} 3D keyboard ${code}`);
@@ -397,6 +414,8 @@ async function touchInput(browser, url, rom) {
     await down(face);
     await page.keyboard.down("z");
     await pad([0, 1]);
+    assert(await page.locator("#screen").evaluate(node =>
+      node === document.activeElement && getComputedStyle(node).outlineStyle === "none"), "Touch retains display focus without an outline");
     await up();
     await packet([0xfa, 0xff], false, "Touch release retains physical A and B");
     await down(face);
