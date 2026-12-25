@@ -141,6 +141,13 @@ export async function createDisplay(canvas, mode) {
       return pixels;
     };
   }
+  // Diagnostics retain both readbacks from the last verified draw.
+  // Reuse must match a fresh software presentation on every field.
+  let verified;
+  function compareSource(rgba, packet) {
+    if (rgba.length!==packet.oracle.length || rgba.some((v,i)=>v!==packet.oracle[i]))
+      throw Error("source mismatch "+packet.sequence);
+  }
   async function frame(packet, view, redraw=false) {
     const {stats:s, width:w, height:h, raw, pixels, sequence}=packet;
     const a=adapter.info;
@@ -148,11 +155,18 @@ export async function createDisplay(canvas, mode) {
     if (failure) throw failure;
     const marker = mode==="observe" ? sequence%256 : -1;
     const key=JSON.stringify(view);
-    if (!redraw && raw && !raw.length && !s.dirty && last===rgb && config===key) {
+    const residentReuse=raw && !raw.length && !s.dirty && last===rgb;
+    if (!redraw && config===key && residentReuse &&
+        (!packet.oracle || verified)) {
       s.reuse=1;
-      s.retained=224;
+      if (residentReuse) s.retained=224;
+      if (packet.oracle) {
+        compareSource(verified.rgba,packet);
+        packet.output=verified.presentation;
+      }
       return;
     }
+    verified=null;
     device.pushErrorScope("validation");
     const encoder=device.createCommandEncoder();
     if (!redraw) {
@@ -213,8 +227,9 @@ export async function createDisplay(canvas, mode) {
       }
       if (packet.oracle) {
         const [rgba,output]=await Promise.all(reads.map(read=>read()));
-        if(rgba.some((v,i)=>v!==packet.oracle[i])) throw Error("source mismatch "+sequence);
+        compareSource(rgba,packet);
         packet.output={output,width,height,filter};
+        verified={rgba,presentation:packet.output};
       }
       s.completed=1;
     } finally {depth--}

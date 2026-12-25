@@ -8,10 +8,16 @@ import sys
 
 root = Path("target/445")
 exp = Path("experiments/issue-445")
+review = sys.argv[1:] == ["--review"]
 rows, observations, artifacts = [], {}, {}
 for path in sorted((root / "runs").glob("*.json")):
     name = path.stem
     if name.startswith(("probe-", "shell-")):
+        continue
+    if review and not (name.startswith(("recheck-", "rowcheck-", "inputs-"))
+                       or name.endswith(("-queuedport-0", "-transport-0"))):
+        continue
+    if not review and name.startswith("recheck-"):
         continue
     data = json.loads(path.read_text())
     assert data["label"] == name
@@ -34,7 +40,9 @@ for path in sorted((root / "runs").glob("*.json")):
                warm=w["range"][0], fields=n, fps=w["fps"], ready=data["ready"],
                first=w["firstMs"], peak=peak, status="/".join(reason.splitlines()[0] for reason in w["reasons"]),
                direct=w["direct"], active=w["active"], longTasks=len(w["long"]),
-               longMs=sum(w["long"]), ticks=w["ticks"], maxError=w["maxError"])
+               longMs=sum(w["long"]), ticks=w["ticks"], maxError=w["maxError"],
+               checked=w["checked"], checkedReuse=w["checkedReuse"])
+    assert (w["maxError"] is not None) == (w["checked"] == n), name
     for k in ["gap", "fieldMs", "latency", "replayMs", "output", "pack", "prefixPack",
               "uploadMs", "submit", "completion", "validation", "wait", "pass", "drawMs",
               "transportMs", "lead", "depth", "mae", "softwareRows"]:
@@ -50,14 +58,31 @@ for path in sorted((root / "runs").glob("*.json")):
         k = "/" + worker + "-worker.js"
         row[worker+"Bytes"] = w["memory"].get(k)
         row[worker+"Busy"] = w["busy"].get(k)
-    inputs = sorted(ms for i, ms in final.get("inputs", []) if w["range"][0] < i <= w["range"][1])
+    events = final.get("inputs", [])
+    if name.startswith("inputs-"):
+        assert [e["scheduled"] for e in events] == list(range(*w["range"], 8)), name
+        assert [e["id"] for e in events] == list(range(1, len(events)+1)), name
+        observations[name] = [
+            {k: round(v, 3) if isinstance(v, float) else v for k, v in event.items() if k != "start"}
+            for event in events
+        ]
+    inputs = sorted(e["delay"] for e in events if e["status"] == "presented")
+    row["scheduled"] = len(events)
     row["inputs"] = len(inputs)
+    row["superseded"] = sum(e["status"] == "superseded" for e in events)
+    row["missing"] = sum(e["status"] == "missing" for e in events)
+    assert len(inputs) + row["superseded"] + row["missing"] == len(events)
     for q in (50, 95, 99):
         row["input"+str(q)] = inputs[math.ceil(q*len(inputs)/100)-1] if inputs else None
     if "check" in mode:
+        assert w["checked"] == n and w["checkedReuse"] == w["totals"]["reuse"], name
         assert w["maxError"] <= (0 if data["displayFilter"] == "clean" else 1), name
     if mode in {"missing", "nocanvas", "invalid", "transport", "loss"} or mode.startswith("queued"):
         assert not w["direct"] and w["draws"] == n, name
+    if mode in {"transport", "queuedport"}:
+        fault = observations[name] = final["fault"]
+        assert fault["credits"] == [f["sequence"] for f in fault["callbacks"]] == list(range(22, 28))
+        assert fault["callbacks"][2]["sendError"] == "DataCloneError"
     if final.get("observed"):
         ids = [i for i, _ in final["observed"]]
         sequences = final["sequences"]
@@ -72,6 +97,11 @@ for path in sorted((root / "runs").glob("*.json")):
                                   checkpoints=len(final["states"]["checkpoints"]))
     rows.append({k: round(v, 5) if isinstance(v, float) else v for k, v in row.items()})
 
+if review:
+    assert len(rows) == 46 and sum(row["checked"] for row in rows) == 1088
+    assert sum(row["scheduled"] for row in rows) == 144
+    assert len(observations) == 10
+
 writer = csv.DictWriter(sys.stdout, fieldnames=list(rows[0]), lineterminator="\n")
 writer.writeheader()
 writer.writerows(rows)
@@ -80,9 +110,9 @@ def compact_records(records):
                                 for k, v in sorted(records.items())) + "\n}\n"
 
 
-(exp / "observations.json").write_text(compact_records(observations))
+(exp / ("review-observations.json" if review else "observations.json")).write_text(compact_records(observations))
 # Store only the varying components plus one copy of shared assets.
 shared = {k: v for k, v in next(iter(artifacts.values())).items()
           if all(files.get(k) == v for files in artifacts.values())}
 delta = {key: {k: v for k, v in files.items() if k not in shared} for key, files in artifacts.items()}
-(exp / "assets.json").write_text(json.dumps(dict(shared=shared, variants=delta), indent=2, sort_keys=True)+"\n")
+(exp / ("review-assets.json" if review else "assets.json")).write_text(json.dumps(dict(shared=shared, variants=delta), indent=2, sort_keys=True)+"\n")

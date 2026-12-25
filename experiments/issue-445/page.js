@@ -2,7 +2,7 @@ import { createDisplay } from "./display.js";
 
 // Keep focus, touch, and the 2D + GL recovery path on the original elements.
 // The attached overlay has never had a context when ownership is transferred.
-export function attach(port, receive, fail, mode) {
+export function attach(port, receive, fail, mode, current) {
   const raw = document.querySelector("#screen");
   const canvas = document.createElement("canvas");
   canvas.id = "direct";
@@ -40,7 +40,13 @@ export function attach(port, receive, fail, mode) {
   }
   port.onmessage=event=>{
     const packet=event.data;
-    if (!packet.direct || !local) return receive(event);
+    if (!local) return receive(event);
+    // Admission can precede reset. Even discarded packets and software
+    // fallbacks must retire behind all previously submitted GPU work.
+    if (!packet.direct || !current(packet.epoch)) {
+      retirement=retirement.then(()=>receive(event)).catch(fail);
+      return;
+    }
     packet.stats.transportMs=performance.timeOrigin+performance.now()-packet.sent;
     const done=display.frame(packet,view);
     done.catch(fail);

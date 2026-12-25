@@ -7,6 +7,8 @@ export function connect(port, mode, fail) {
   const group=Number(mode.match(/32|64/)?.[0]);
   let display, view, previous, reason, stats={}, prefix=[], admitted=0, wake;
   let retirement=Promise.resolve(), partial=false, enabled=false;
+  // Hold credit 24 until 25 has submitted in the queued send probe.
+  const queuedSend=mode==="queuedport" && Promise.withResolvers();
   let initialize;
   const ready=new Promise(resolve=>initialize=resolve);
   const epochs=new Map();
@@ -20,7 +22,7 @@ export function connect(port, mode, fail) {
       initialize();
     } else if (data.type==="view") {
       view=data.view;
-      if (!partial) display?.redraw(view)?.catch(fail);
+      if (enabled && !partial) display?.redraw(view)?.catch(fail);
     } else if (data.type==="admit") {
       if (data.sequence!==admitted++) return fail(Error("admission order"));
       epochs.set(data.sequence,data.epoch);
@@ -56,7 +58,7 @@ export function connect(port, mode, fail) {
       const start=performance.now();
       const consecutive=previous && previous.sequence+1===id.sequence && previous.epoch===id.epoch &&
         previous.fields+1===id.fields;
-      const raw=this.capture && renderer.resident_field(!consecutive && !partial);
+      const raw=!stale && this.capture && renderer.resident_field(!consecutive && !partial);
       const packet={...id,type:"frame",width,height,stats:s,direct:enabled && !stale};
       if (raw?.length) {
         packet.raw=raw.subarray(1);
@@ -70,7 +72,25 @@ export function connect(port, mode, fail) {
       previous=packet.direct ? id : null;
       partial=false;
       if (reference) packet.oracle=reference.presentation();
-      const send=()=>{
+      const fault=packet.direct && (mode.startsWith("queued") || mode==="transport");
+      const backup=fault && renderer.presentation();
+      const disable=error=>{
+        enabled=false;
+        reason=String(error.message??error).slice(0,120);
+        renderer.resident_mode(false);
+      };
+      const recover=()=>{
+        packet.direct=false;
+        delete packet.raw;
+        packet.pixels=backup;
+        s.reason=reason;
+      };
+      const send=async ()=>{
+        if (queuedSend && id.sequence===24) {
+          await queuedSend.promise;
+          s.queuedBehind=25;
+        }
+        if (fault && !enabled) recover();
         if (s.firstBatch) {
           s.lead=id.started+id.fieldMs-s.firstBatch;
           s.overlap=Number(s.firstDone<id.started+id.fieldMs);
@@ -80,20 +100,44 @@ export function connect(port, mode, fail) {
           delete packet.raw;
           delete packet.pixels;
         }
-        const bytes=packet.raw??packet.pixels;
-        s.transport=bytes?.buffer.byteLength??0;
-        packet.sent=performance.timeOrigin+performance.now();
-        port.postMessage(packet,bytes?[bytes.buffer]:[]);
+        const post=inject=>{
+          const bytes=packet.raw??packet.pixels;
+          const transfer=bytes?[bytes.buffer]:[];
+          if (inject) {
+            // Duplicate transferables force the browser's real postMessage
+            // to throw synchronously without enqueueing a partial message.
+            const duplicate=new ArrayBuffer(1);
+            transfer.push(duplicate,duplicate);
+          }
+          s.transport=bytes?.buffer.byteLength??0;
+          packet.sent=performance.timeOrigin+performance.now();
+          port.postMessage(packet,transfer);
+        };
+        try {
+          post((mode==="transport" || queuedSend) && id.sequence===24);
+        } catch(error) {
+          disable(error);
+          if (!fault) throw error;
+          s.sendError=error.name;
+          recover();
+          post(false);
+        }
       };
       const run=async ()=>{
         if (!packet.direct || local) return;
         try {
-          if (mode==="transport" && id.sequence===24) throw Error("injected transfer failure");
-          await Promise.all([...jobs,display.frame(packet,view)]);
+          const draw=display.frame(packet,view);
+          if (queuedSend && id.sequence===25) queuedSend.resolve();
+          await Promise.all([...jobs,draw]);
         } catch (error) {
+          if (fault) {
+            disable(error);
+            recover();
+            return;
+          }
           // Fault trials serialize replay at the boundary, preserving the
           // exact field for the original software presenter.
-          if (!["loss","invalid","transport"].includes(mode)) throw error;
+          if (!["loss","invalid"].includes(mode)) throw error;
           enabled=false;
           renderer.resident_mode(false);
           s.reason=reason=String(error);

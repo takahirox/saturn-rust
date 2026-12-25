@@ -193,14 +193,34 @@ were 7.2 / 7.0 / 7.3% for Machine, 8.0 / 4.6 / 5.0% for Video and
 work and can miss short capacity windows. GPU passes and queue depth
 are available separately. No whole-system GPU utilization was measured.
 
-An extra sparse trial group alternated button reports every eight fields.
-The input probe stamps the normal forwarded reports, including animation
-frame gamepad polling. It times each distinct sampled report to its first
-field callback. Means of medians for off / on / async / page were
-6.50 / 1.40 / 2.50 / 1.55 ms. Page p95s were 17.3 and 16.2 ms,
-async 17.1 and 17.3. Poll phase and intervening reports affect the sample.
-This measures the age of a sampled input at callback, with no inference
-about a guest-visible response or photon time.
+### Button transition to presentation callback
+
+The original sparse input columns in `results.csv` measured sampled-report
+age, including unchanged animation-frame polls. Discard those figures for
+input latency. In the [review trials](../experiments/issue-445/review.csv),
+each paced S-video run dispatched 18 alternating Right presses and releases
+at callbacks 80, 88, …, 216. A transition ID follows the matching button
+mask through the normal keyboard handler, input forwarding and Machine
+`set_buttons`. Repeated polls keep that ID. The producer snapshots the ID
+before each field and reports every application since the previous sample.
+An application replaced before sampling counts as superseded. An event
+without a returned application counts as missing. Only the first presented
+field sampling the transition contributes a delay.
+
+| Mode | Forward p50 | Forward p95/p99 | Reverse p50 | Reverse p95/p99 |
+| --- | ---: | ---: | ---: | ---: |
+| off | 16.5 | 18.2 | 17.0 | 20.1 |
+| on | 16.4 | 17.8 | 16.6 | 17.9 |
+| async | 16.4 | 19.1 | 16.8 | 19.2 |
+| page | 16.6 | 18.9 | 17.2 | 18.3 |
+
+All 144 transitions reached the next field callback, with zero superseded
+and zero missing. The [per-event records](../experiments/issue-445/review-observations.json)
+give forwarding, application and callback offsets in ms from event dispatch.
+At 18 samples per run both upper nearest-rank percentiles equal the maximum.
+This fixed injection phase measures about one field across all four paths
+and gives little evidence for a latency advantage. Guest response, arbitrary
+input phase, compositor timing and physical display delay remain unmeasured.
 
 ## Correctness and compatibility
 
@@ -224,18 +244,45 @@ about a guest-visible response or photon time.
   Clean. Maximum measured channel error was zero on Clean and one on CRT.
   The largest window p99 mean absolute RGB error was 0.00019 on the
   0–255 scale, consistent with interpolation and final UNORM rounding.
-  Unchanged frames skip the pass and readback together.
+  In the rerun, each reuse compared the fresh independent software
+  presentation byte-for-byte with the retained source readback and used
+  the last verified final GPU image for another Clean or CRT comparison.
+  This checks the reuse decision without forcing a new draw or sampling
+  browser compositor output. All 1,088 fields across 36 windows were
+  checked, including 276 reuses. The seven entirely reused windows each
+  checked 32 fields. Prism's three maxima were one, and Lab and loop
+  each had zero on both row-retaining owners. The earlier zeroes in those
+  seven windows represented absent measurements.
 * The [order probe](../experiments/issue-445/order.mjs) exercised six
   interleavings, delayed audio, epoch cancellation, draining and rejected
-  order changes. The follow-up discards stale raw transfers through the
-  software path and hides the overlay on a restored preview. Adapter and
-  canvas denial stayed on the original canvas. Injected destruction,
-  invalid buffer clear and transport exceptions recovered software draws.
-  The first fault group serializes replay. The queued group explicitly
-  keeps per-field CPU recovery copies, excluded from performance tests.
-  An unexpected late fault outside these diagnostic modes stops the
-  candidate. Transparent recovery for arbitrary live failures, including
-  page device loss, is not established.
+  order changes. A separate Chrome probe used controlled Machine messages
+  with the actual page device, canvas and MessageChannel. After accepting
+  0, it held the GPU completion notification for 1, admitted audio for 2,
+  advanced the epoch via reset and delivered 2 late. The page now checks
+  the current epoch before submission and hides the old overlay on reset.
+  Already submitted work can finish. Neither cancelled field released
+  credit before the hold was removed. Submissions were 0, 1, 3, callbacks
+  0, 3 and credits 0, 1, 2, 3. The new epoch became visible at 3.
+  Credits for 1 and 2 account for discarded work.
+* Adapter and canvas denial stayed on the original canvas. Injected
+  destruction and invalid buffer clear recovered software draws. The
+  original transport probes threw before rendering. The replacement
+  [send probes](../experiments/issue-445/review-observations.json) used
+  duplicate transferables on the actual presentation port at sequence 24
+  after GPU completion. Chrome threw `DataCloneError` in both probes.
+  The queued probe held 24 until 25 had submitted, reaching two pending
+  fields. Both recovered by disabling capture and retrying 24 with its
+  saved software pixels. In the queued case 25 also completed on the GPU
+  and retired through its own software copy. Both traces show direct
+  callbacks 22–23, one 286,720-byte software draw each at 24–27 and
+  exactly one credit per sequence in order. The subsequent 48 and 64
+  measured fields were all software draws. These diagnostic copies are
+  excluded from the primary comparisons. A silent port closure or failed
+  retry was outside this test.
+  A throwing test port without a diagnostic backup disabled capture
+  and reported one fatal send error to the Worker handler. Transparent
+  recovery for arbitrary live failures, including page device loss,
+  is not established.
 * Paused resize, button changes, eight debug fields and resume ran in
   check mode. DPR 2 screenshot trials produced four distinct filter images
   per owner with matching 880 × 660 CSS rectangles after the expand action.
@@ -325,7 +372,7 @@ to recover served SHA-256 hashes including instrumentation. The
 [manifest](../experiments/issue-445/SHA256SUMS) covers experiment files,
 build products and generated guests.
 
-The 424 reduced windows cover 55,744 fields including diagnostics.
+The original 424 reduced windows cover 55,744 fields including diagnostics.
 Suffixes 50, 95 and 99 are within-run percentiles. Durations use ms,
 memory and image traffic use bytes, busy values are fractions. Unsuffixed
 totals from commands through map sum work across the window. `bytes`
@@ -341,6 +388,29 @@ only on timestamp trials. Missing percentiles mean no samples, and zero
 totals can also mean an instrument was disabled. Use the separate shell
 table for crash trials. The marker, readback, timing, fault, input and
 UI probes are excluded from the primary comparisons.
+
+### Reproducing the review measurements
+
+The original tables, `results.csv`, `assets.json` and `observations.json`
+retain the historical trials from PR head `8cb389c4`. In that CSV,
+`maxError` covers draws only and defaults to zero without samples.
+Use the separate [46 review windows](../experiments/issue-445/review.csv)
+for pixel checks, send failures and transition delays. These reruns used
+Chrome 159.0.8154.113 on the same Apple metal-3 adapter and reproduced
+the three package hashes. The [review asset map](../experiments/issue-445/review-assets.json)
+uses the same shared and variant format. `checked` and `checkedReuse`
+count comparisons. An incomplete window has blank `maxError`.
+`scheduled` counts transitions and `inputs` counts presented samples.
+Fault traces include the warmup before the measurement window.
+
+Run these targeted checks after building the packages.
+
+```sh
+node "$e/order.mjs"
+node "$e/run.mjs" recheck rowcheck
+INPUT445=1 node "$e/run.mjs" inputs
+python3 "$e/results.py" --review >target/445/review.csv
+```
 
 ## Validation and disposition
 

@@ -9,7 +9,7 @@ index 567270e..d9f9d6a 100644
    if (direct) crtDisplay.clear();
    else {
 diff --git a/web/display.js b/web/display.js
-index 4a21b7f..5d17327 100644
+index 5c43442..c4ef9ac 100644
 --- a/web/display.js
 +++ b/web/display.js
 @@ -80,4 +80,5 @@ export async function createDisplay(canvas, mode) {
@@ -18,23 +18,18 @@ index 4a21b7f..5d17327 100644
 +  const sources=new Map();
    let software, last, config, depth=0;
    function compose(encoder, bytes, s) {
-@@ -147,5 +148,5 @@ export async function createDisplay(canvas, mode) {
+@@ -154,8 +155,8 @@ export async function createDisplay(canvas, mode) {
      s.adapter=[a.vendor,a.architecture,a.isFallbackAdapter,format];
      if (failure) throw failure;
 -    const marker = mode==="observe" ? sequence%256 : -1;
 +    const marker = mode.includes("observe") ? sequence%256 : -1;
      const key=JSON.stringify(view);
-     if (!redraw && raw && !raw.length && !s.dirty && last===rgb && config===key) {
-@@ -154,4 +155,8 @@ export async function createDisplay(canvas, mode) {
-       return;
-     }
-+    if (packet.ranges?.length===0 && last===sources.get(w+"x"+h) && config===key) {
-+      s.reuse=1;
-+      return;
-+    }
-     device.pushErrorScope("validation");
-     const encoder=device.createCommandEncoder();
-@@ -162,5 +167,12 @@ export async function createDisplay(canvas, mode) {
+     const residentReuse=raw && !raw.length && !s.dirty && last===rgb;
+-    if (!redraw && config===key && residentReuse &&
++    if (!redraw && config===key && (residentReuse || packet.ranges?.length===0 && last===sources.get(w+"x"+h)) &&
+         (!packet.oracle || verified)) {
+       s.reuse=1;
+@@ -176,5 +177,12 @@ export async function createDisplay(canvas, mode) {
          last=rgb;
        } else {
 -        if (software?.w!==w || software.h!==h) {
@@ -48,7 +43,7 @@ index 4a21b7f..5d17327 100644
 +        } else if (software?.w!==w || software.h!==h) {
            software?.texture.destroy();
            software=source(w,h);
-@@ -168,8 +180,12 @@ export async function createDisplay(canvas, mode) {
+@@ -182,8 +190,12 @@ export async function createDisplay(canvas, mode) {
          }
          const start=now();
 -        queue.writeTexture({texture:software.texture},pixels,{bytesPerRow:w*4},[w,h]);
@@ -63,7 +58,7 @@ index 4a21b7f..5d17327 100644
 -        add(s,"writes");
          last=software;
        }
-@@ -198,11 +214,11 @@ export async function createDisplay(canvas, mode) {
+@@ -212,11 +224,11 @@ export async function createDisplay(canvas, mode) {
        encoder.copyBufferToBuffer(resolve,0,result,0,32);
      }
 -    if (mode==="invalid" && sequence===24) encoder.clearBuffer(input,size+4,4);
@@ -79,19 +74,22 @@ index 4a21b7f..5d17327 100644
        if (timed) {
          await result.mapAsync(GPUMapMode.READ);
 diff --git a/web/worker.js b/web/worker.js
-index cbc5340..6177352 100644
+index 3e4bd3b..4416f28 100644
 --- a/web/worker.js
 +++ b/web/worker.js
-@@ -7,4 +7,34 @@ export function connect(port, mode, fail) {
+@@ -7,4 +7,37 @@ export function connect(port, mode, fail) {
    const group=Number(mode.match(/32|64/)?.[0]);
    let display, view, previous, reason, stats={}, prefix=[], admitted=0, wake;
 +  const history=new Map();
++  let historyEpoch;
 +  // Preserve separate generations across software sizes and intervening
 +  // resident fields. Compare the deinterlaced presentation, never guest VRAM.
 +  function spans(packet) {
 +    const {width,height,pixels}=packet;
 +    const key=width+"x"+height;
 +    const current=new Uint32Array(pixels.buffer,pixels.byteOffset,width*height);
++    if (historyEpoch!==packet.epoch) history.clear();
++    historyEpoch=packet.epoch;
 +    const old=history.get(key);
 +    history.set(key,current);
 +    const ranges=[];
@@ -116,121 +114,117 @@ index cbc5340..6177352 100644
 +    packet.stats.softwareRows=rows;
 +  }
    let retirement=Promise.resolve(), partial=false, enabled=false;
-   let initialize;
-@@ -21,5 +51,5 @@ export function connect(port, mode, fail) {
-     } else if (data.type==="view") {
-       view=data.view;
--      if (!partial) display?.redraw(view)?.catch(fail);
-+      if (enabled && !partial) display?.redraw(view)?.catch(fail);
-     } else if (data.type==="admit") {
-       if (data.sequence!==admitted++) return fail(Error("admission order"));
-@@ -57,5 +87,5 @@ export function connect(port, mode, fail) {
-       const consecutive=previous && previous.sequence+1===id.sequence && previous.epoch===id.epoch &&
-         previous.fields+1===id.fields;
--      const raw=this.capture && renderer.resident_field(!consecutive && !partial);
-+      const raw=!stale && this.capture && renderer.resident_field(!consecutive && !partial);
-       const packet={...id,type:"frame",width,height,stats:s,direct:enabled && !stale};
-       if (raw?.length) {
-@@ -65,4 +95,5 @@ export function connect(port, mode, fail) {
+   // Hold credit 24 until 25 has submitted in the queued send probe.
+@@ -67,4 +100,5 @@ export function connect(port, mode, fail) {
        } else {
          packet.pixels=renderer.presentation();
 +        if (packet.direct && mode.includes("rows")) spans(packet);
          s.reason=reason??"software";
        }
-@@ -71,5 +102,15 @@ export function connect(port, mode, fail) {
-       partial=false;
-       if (reference) packet.oracle=reference.presentation();
-+      // Fault probes alone retain a software copy for each queued field.
-+      const fault=enabled && mode.startsWith("queued");
-+      const backup=fault && renderer.presentation();
-+      const recover=()=>{
-+        packet.direct=false;
-+        delete packet.raw;
-+        packet.pixels=backup;
-+        s.reason=reason;
-+      };
-       const send=()=>{
-+        if (packet.direct && fault && !enabled) recover();
-         if (s.firstBatch) {
-           s.lead=id.started+id.fieldMs-s.firstBatch;
-@@ -89,7 +130,15 @@ export function connect(port, mode, fail) {
-         if (!packet.direct || local) return;
-         try {
-+          if (mode==="queuedport" && id.sequence===24) throw Error("injected transport failure");
-           if (mode==="transport" && id.sequence===24) throw Error("injected transfer failure");
-           await Promise.all([...jobs,display.frame(packet,view)]);
-         } catch (error) {
-+          if (fault) {
-+            enabled=false;
-+            reason=String(error.message??error).slice(0,120);
-+            renderer.resident_mode(false);
-+            recover();
-+            return;
-+          }
-           // Fault trials serialize replay at the boundary, preserving the
-           // exact field for the original software presenter.
 diff --git a/scripts/benchmark-player.mjs b/scripts/benchmark-player.mjs
-index bf7e159..1234ff0 100644
+index 459bbf7..8fe8f5a 100644
 --- a/scripts/benchmark-player.mjs
 +++ b/scripts/benchmark-player.mjs
-@@ -142,4 +142,17 @@ if (values.unpaced && process.env.CAPACITY409) {
+@@ -142,4 +142,24 @@ if (values.unpaced && process.env.CAPACITY409) {
    }
  }
-+// Stamp the actual input forwarded by WorkerEmulator. Return that
-+// stamp on the first field starting after the Machine applies it.
++// Preserve every distinct application, even if another report supersedes
++// it before the next field. Snapshot before the first Sound yield.
 +if (process.env.INPUT445) {
-+  for (const [name,before,after] of [
-+    ["playback-client","epoch: this.epoch, input }","epoch: this.epoch, input:{...input,stamp:performance.timeOrigin+performance.now()} }"],
-+    ["playback-worker","const beforeField =", "const stamp=input.stamp; const beforeField ="],
-+    ["playback-worker","const identity = {","const identity = { stamp,"],
++  const key="/playback-worker.js";
++  let source=assets.get(key).toString();
++  for (const [before,after] of [
++    ["function applyInput() {", "let lastTransition, applications=[]; function applyInput() {"],
++    ["machine.set_buttons(input.buttons ?? 0);", `$&
++      if (input.transition && input.transition!==lastTransition) {
++        lastTransition=input.transition;
++        applications.push({id:lastTransition,mask:input.buttons,at:performance.timeOrigin+performance.now()});
++      }`],
++    ["const beforeField =", "const sample={id:input.transition,applications}; applications=[]; const beforeField ="],
++    ["const identity = {","const identity = { sample,"],
 +  ]) {
-+    const key="/"+name+".js", source=assets.get(key).toString();
 +    assert(source.includes(before));
-+    assets.set(key,Buffer.from(source.replace(before,after)));
++    source=source.replace(before,after);
 +  }
++  assets.set(key,Buffer.from(source));
 +}
  for (const [name,data] of assets) hashes[name.slice(1)]=createHash("sha256").update(data).digest("hex");
  const server = createServer((req, res) => {
-@@ -231,5 +244,6 @@ try {
-       .observe({type:"longtask"});
-     state.observed=[];
+@@ -192,5 +212,5 @@ try {
+   }
+   assert.equal(await page.locator("#error").textContent(), "");
+-  await page.evaluate(async events => {
++  await page.evaluate(async ({events,inputWindow}) => {
+     const app = await import("./app.js"), m = app.emulator;
+     const ctx = document.getElementById("screen").getContext("2d"), draw = ctx.putImageData.bind(ctx);
+@@ -240,5 +260,16 @@ try {
+       };
+     }
 -    if (document.querySelector("#direct") && self.directTest==="observe") {
 +    state.inputs=[];
++    const clock=()=>performance.timeOrigin+performance.now();
++    if (inputWindow) {
++      const forward=m.client.setInput.bind(m.client);
++      m.client.setInput=input=>{
++        const event=state.inputs.at(-1);
++        if (!event || input.buttons!==event.mask) return forward(input);
++        event.forwarded ??= clock()-event.start;
++        forward({...input,transition:event.id});
++      };
++    }
 +    if (document.querySelector("#direct") && self.directTest?.includes("observe")) {
        const track=document.querySelector("#direct").captureStream().getVideoTracks()[0];
        const reader=new MediaStreamTrackProcessor({track}).readable.getReader();
-@@ -314,4 +328,9 @@ try {
+@@ -330,4 +361,27 @@ try {
            delete packet.stats.oracle;
          }
-+        if(packet.stamp && packet.stamp!==state.stamp) {
-+          state.stamp=packet.stamp;
-+          state.inputs.push([packet.fields,performance.timeOrigin+performance.now()-packet.stamp]);
++        if (inputWindow) {
++          const now=clock(), {fields,sample}=packet;
++          for (const {id,mask,at} of sample.applications) {
++            const event=state.inputs[id-1];
++            if (event.mask!==mask || event.applied!=null) throw Error("unexpected input application");
++            event.applied=at-event.start;
++            event.status=id===sample.id?"presented":"superseded";
++            if (id===sample.id) {
++              event.field=fields;
++              event.delay=now-event.start;
++            }
++          }
++          const offset=fields-inputWindow.begin;
++          if (offset>=0 && offset<inputWindow.count && offset%8===0) {
++            const id=offset/8+1, mask=id%2?8:0;
++            if (id!==state.inputs.length+1) throw Error("missed input schedule");
++            const screen=document.getElementById("screen");
++            screen.focus();
++            state.inputs.push({id,mask,scheduled:fields,start:clock(),status:"missing"});
++            screen.dispatchEvent(new KeyboardEvent(mask?"keydown":"keyup",
++              {code:"ArrowRight",bubbles:true,cancelable:true}));
++          }
 +        }
-+        if (events.length && packet.fields%8===0) m.set_buttons(packet.fields%16?8:0);
          if (packet.stats) packet.stats.sequence=packet.sequence;
          state.submissions.push(performance.now() - started);
-@@ -323,5 +342,5 @@ try {
+@@ -339,5 +393,5 @@ try {
      }
      state.timer = setInterval(() => state.ticks++, 1);
 -  }, events);
-+  }, process.env.INPUT445?[ [1e9,0] ]:events);
++  }, {events,inputWindow:process.env.INPUT445?{begin:warmup,count:fixedFields}:null});
    if (values["display-filter"]) await page.getByLabel("Display filter", { exact: true }).selectOption(values["display-filter"]);
    const producer = page.workers().find(worker => worker.url().endsWith("/playback-worker.js"));
-@@ -406,5 +425,5 @@ try {
+@@ -422,5 +476,5 @@ try {
        if (f.completed && f.dirty && (!f.dispatch || f.upload!==1576*f.dirty || f.copies || f.transfers))
          throw Error("bad direct work");
 -      if (!f.completed && f.dirty && (!f.dispatch || !f.waits || f.upload!==1576*f.dirty || !f.transfers || !f.copies))
 +      if (!f.completed && f.reason==="resident" && f.dirty && (!f.dispatch || !f.waits || f.upload!==1576*f.dirty || !f.transfers || !f.copies))
          throw Error("incomplete dirty field");
      }
-@@ -448,5 +467,5 @@ try {
+@@ -466,5 +520,5 @@ try {
      const gl = crt && !crt.hidden ? crt.getContext("webgl2") : null;
      const info = gl?.getExtension("WEBGL_debug_renderer_info");
--    return {observed:s.observed, sequences:s.observed.length?s.frames.map(f=>f.sequence):[],
-+    return {inputs:s.inputs,observed:s.observed, sequences:s.observed.length?s.frames.map(f=>f.sequence):[],
+-    return {fault:s.fault,observed:s.observed, sequences:s.observed.length?s.frames.map(f=>f.sequence):[],
++    return {inputs:s.inputs,fault:s.fault,observed:s.observed, sequences:s.observed.length?s.frames.map(f=>f.sequence):[],
        fields:s.fields(),draws:s.draws,inputEvents:s.events,colors:colors.size,audio:{...s.app.audio.stats},
        display: { status: document.getElementById("display-filter-status")?.textContent,
-@@ -492,4 +511,33 @@ try {
+@@ -510,4 +564,33 @@ try {
      });
    }
 +  if (process.env.UI445) {
