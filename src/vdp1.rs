@@ -1621,8 +1621,9 @@ impl Vdp1 {
         // and prohibits a call inside a subroutine (§6.1). Retail command
         // lists hold such values, some of them garbage, and the machine
         // draws on. What it does then is taken from the reference
-        // emulators, which agree (Mednafen/Beetle Saturn `DoDrawing`, Ymir
-        // `VDP1ProcessCommand`); see docs/hardware-conformance.md.
+        // emulators (Mednafen/Beetle Saturn `DoDrawing`, Ymir
+        // `VDP1ProcessCommand`), which agree except as noted below; see
+        // docs/hardware-conformance.md.
         if c[0] & 0x4000 == 0 {
             match c[0] & 15 {
                 // 3 draws as the distorted sprite and 7 as the polyline.
@@ -1633,6 +1634,8 @@ impl Vdp1 {
                 10 => self.local = Self::point(&c, 6),
                 // 12-15 stop drawing where they are: no END is fetched,
                 // CEF stays clear and no draw-end interrupt is raised.
+                // Mednafen ends drawing so; Ymir reads the table again
+                // until the frame ends, and would go on if it changed.
                 _ => {
                     self.running = false;
                     return Ok(false);
@@ -2067,7 +2070,8 @@ impl Vdp1 {
             // Colour calculation 5, the Gouraud bit with shadow, is
             // prohibited (§6.3, colour calculation). The reference VDP1
             // reads the background as shadow does and then writes 0
-            // (Mednafen/Beetle Saturn `PlotPixel`).
+            // (Mednafen/Beetle Saturn `PlotPixel`). The 8-bit framebuffer
+            // above has no colour calculation and takes the dot.
             out = 0;
         } else if mode & 7 != 0 {
             out = color & 0x8000;
