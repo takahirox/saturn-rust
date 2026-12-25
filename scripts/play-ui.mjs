@@ -1166,6 +1166,9 @@ async function restoredAudio(browser, url) {
     assert(await page.locator("#mute .sound-start").isVisible());
     const before = await playerGeometry(page);
     await page.keyboard.down("ArrowRight");
+    assert(await page.locator("#screen").evaluate(node => node.matches(":focus-visible")), "Automatic resume retains keyboard focus");
+    assert.deepEqual(await page.locator("#screen, #crt-screen").evaluateAll(nodes =>
+      nodes.map(node => getComputedStyle(node).outlineStyle)), ["none", "none"]);
     assert.equal(await page.evaluate(async () => (await import("./app.js")).emulator.input.buttons), 8);
     await page.keyboard.up("ArrowRight");
     await rendered("keydown");
