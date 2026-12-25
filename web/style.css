@@ -278,7 +278,7 @@ dialog p { margin: 5px 0 14px; }
 .touch-left, .touch-right { display: grid; gap: 8px; margin-top: 8px; align-content: start; }
 .shoulder { width: 72px; }
 .touch-start { justify-self: center; width: 72px; border-radius: 24px; }
-#touch-controls button, .face-buttons, .dpad, #screen { touch-action: none; }
+#touch-controls button, .touch-left, .touch-right, #screen { touch-action: none; }
 #touch-controls button { min-width: 44px; padding: 0 6px; }
 #touch-controls .pressed { background: var(--accent); color: white; border-color: var(--accent); }
 .dpad, .face-buttons { display: grid; grid-template-columns: repeat(3, 44px); }
@@ -398,7 +398,15 @@ body:has(.full-window, dialog[open]) { overflow: hidden; }
   height: auto;
   grid-template-rows: minmax(min-content, min(75cqw, var(--usable-height) - 60px)) auto;
 }
-.compact :is(.touch-left, .touch-right) { margin-inline: clamp(0px, 50cqw - 144px, 24px); }
+/* Include the existing outer margins in each thumb's landing area.
+   Split spare space between the 132px pad and 140px face group, up
+   to one button width per side. Keep the middle of wider pages scrollable. */
+.compact :is(.touch-left, .touch-right) {
+  --outer: clamp(0px, 50cqw - 144px, 24px);
+  --inner: clamp(0px, 50cqw - 136px - var(--outer), 44px);
+}
+.compact .touch-left { padding-inline: var(--outer) var(--inner); }
+.compact .touch-right { padding-inline: var(--inner) var(--outer); }
 @container player (width < 280px) {
   .touch-left { justify-self: stretch; }
   .dpad { grid-template-columns: 44px minmax(0, 1fr) 44px; }
@@ -446,8 +454,10 @@ body:has(.full-window, dialog[open]) { overflow: hidden; }
     .compact .sound-actions #volume-control { order: 1; }
     .compact .player-toolbar #volume { width: min(124px, var(--rail) - 12px); }
     .compact :is(.touch-left, .touch-right) {
-      justify-self: center;
+      justify-self: stretch;
+      justify-content: center;
       align-self: center;
+      padding-inline: 0;
       margin: 0;
       gap: clamp(4px, (var(--usable-height) - 232px) / 2, 16px);
     }
