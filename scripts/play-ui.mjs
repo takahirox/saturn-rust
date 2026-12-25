@@ -927,6 +927,7 @@ async function playerLayouts(browser, desktop, url) {
         }));
         const visible = controls.some(b => b.width > 0);
         return {
+          landings: [...document.querySelectorAll(".touch-left, .touch-right")].map(rect),
           picture, well, controls, dpad: rect($("dpad")), visible, dpr: devicePixelRatio, width: innerWidth, height: innerHeight,
           pointer: matchMedia("(pointer: coarse)").matches, overflow: document.documentElement.scrollWidth > innerWidth,
           media: rect($("setup")), stage: rect(document.querySelector(".player-stage")),
@@ -965,6 +966,12 @@ async function playerLayouts(browser, desktop, url) {
       }
       if (coarse) {
         assert(picture.hit && picture.top >= 0 && picture.bottom <= height, JSON.stringify(picture));
+        const [directions, face] = result.landings;
+        assert(disjoint(directions, face), "Thumb landing areas stay separate");
+        for (const area of result.landings) {
+          assert(safeWidth(area) && disjoint(area, well), "Landing area stays outside the display");
+          assert(result.actions.every(action => disjoint(area, action)), "Landing area stays clear of utilities");
+        }
         assert.equal(controls.length, 13);
         for (const [i, box] of controls.entries()) {
           assert(box.width >= 44 && box.height >= 44 && safeWidth(box) && box.top >= 0 && box.bottom <= height, JSON.stringify(box));

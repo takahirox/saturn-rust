@@ -387,6 +387,9 @@ async function touchInput(browser, url, rom) {
     const down = (...points) => dispatch("touchStart", points);
     const up = (...points) => dispatch("touchEnd", points);
     const move = (...points) => dispatch("touchMove", points);
+    // Empty space beside the shoulders, above each cluster.
+    const besideR = (id = 1) => point(".face-buttons", id, .2, -.2);
+    const besideL = (id = 1) => point("#dpad", id, .8, -.15);
     const more = page.locator("#more");
     const style = page.locator("#direction");
     const slide = page.locator("#slide-input");
@@ -421,6 +424,22 @@ async function touchInput(browser, url, rom) {
       await page.keyboard.up("z");
       await packet();
     }
+    // At 480x240 Chromium can snap a wide contact on the edge of the
+    // controller to More or Mute. Neither a tap nor a slide may click it.
+    for (const [selector, u, mask] of [[".touch-left", .76, 8], [".touch-right", .2, 64]]) {
+      const edge = { ...await point(selector, 1, u, .005), radiusX: 30, radiusY: 30 };
+      await page.evaluate(() => { window.gapTap.clicked = false; });
+      await down(edge);
+      await packet(neutral, false, "Wide tap beside the toolbar");
+      await up();
+      assert.equal(await page.evaluate(() => window.gapTap.clicked), false);
+      await down(edge);
+      await move(mask === 8 ? await point("#dpad", 1, .8) : await button(mask));
+      await packet(bindings.find(binding => binding[2] === mask)[3], false, "Physical start owns the slide");
+      await up();
+      await packet();
+      assert.equal(await page.evaluate(() => window.gapTap.clicked), false);
+    }
     await rotate(390, 844);
     await page.evaluate(() => scrollTo(0, 0));
     const a = await button(64), b = await button(16), c = await button(32);
@@ -430,9 +449,56 @@ async function touchInput(browser, url, rom) {
       assert.deepEqual(pressed, mask ? [mask] : [], label);
       await packet(mask ? bindings.find(binding => binding[2] === mask)[3] : neutral, false, label);
     };
-    await down(gap);
-    await checkFace(0, "A tap in a gap must not snap to a nearby button");
+    const margin = await point(".face-buttons", 1, -.12);
+    const above = await point(".touch-right", 1, .3, 0);
+    await down({ ...above, y: above.y - 4, radiusX: 24, radiusY: 24 });
+    await move(a);
+    await checkFace(0, "Blank space between the picture and controller is outside the landing area");
     await up();
+    for (const blank of [gap, margin, await besideR()]) {
+      await down({ ...blank, radiusX: 24, radiusY: 24 });
+      await checkFace(0, "A wide contact in empty space stays neutral");
+      for (const target of [a, a, b]) {
+        await move(target);
+        await checkFace(target === a ? 64 : 16, "Press without lifting");
+        await move(blank);
+        await checkFace(0, "Release back in empty space");
+      }
+      await move(c);
+      await checkFace(32, "Re-enter C");
+      await up();
+      await checkFace(0, "Lift after a neutral start");
+    }
+    // Exercise the full-window fallback. It also keeps utility drags from
+    // scrolling the page away from the measured controller coordinates.
+    await page.evaluate(() => {
+      Object.defineProperty(document, "fullscreenEnabled", { configurable: true, value: false });
+    });
+    await page.locator("#fullscreen").click();
+    await wait(() => document.getElementById("player-shell").classList.contains("full-window"));
+    await down(await besideR());
+    await move(a);
+    await checkFace(64, "Full-window face slide");
+    await up();
+    for (const selector of ["#screen", "#more", "#mute", "#volume", "#exit-fullscreen"]) {
+      await down(await point(selector));
+      await move(a);
+      await packet(neutral, false, selector + " cannot transfer to A");
+      await move(await point("#dpad", 1, .8));
+      await packet(neutral, false, selector + " cannot transfer to the controller");
+      await up();
+    }
+    assert(await page.locator("#player-options").isHidden());
+    await page.locator("#exit-fullscreen").click();
+    await page.evaluate(() => delete document.fullscreenEnabled);
+    for (const mask of [128, 2048, 4096]) {
+      await down(await button(mask));
+      for (const target of [a, await point("#dpad", 1, .8)]) {
+        await move(target);
+        await packet(bindings.find(binding => binding[2] === mask)[3], false, "Start and shoulders keep ownership");
+      }
+      await up();
+    }
     await down(a);
     await checkFace(64, "Press A");
     await checkFace(64, "Hold A");
@@ -472,6 +538,12 @@ async function touchInput(browser, url, rom) {
     await move(b);
     await checkFace(0, "Setting changes require a new press");
     await up();
+    for (const blank of [gap, margin]) {
+      await down(blank);
+      await move(a);
+      await checkFace(0, "Disabled slide ignores neutral starts");
+      await up();
+    }
     await down(a);
     for (const point of [gap, b]) {
       await move(point);
@@ -480,8 +552,26 @@ async function touchInput(browser, url, rom) {
     await up();
     await checkFace(0, "Disabled slide releases A");
     await showOptions();
-    await slide.check();
     await style.selectOption("dpad");
+    await closeOptions();
+    const center = await point("#dpad"), outside = await besideL();
+    for (const start of [outside, center]) {
+      await down(start);
+      await packet(neutral, false, "D-pad neutral start with Slide input off");
+      await move(await button(1));
+      await packet([0xef, 0xff], false, "Enter Up");
+      await move(await point("#dpad", 1, .83, .83));
+      await packet([0x5f, 0xff], false, "Slide to Down+Right");
+      await move(center);
+      await packet(neutral, false, "D-pad center");
+      await move(a);
+      await packet(neutral, false, "D-pad cannot transfer to A");
+      await move(await button(4));
+      await packet([0xbf, 0xff], false, "Re-enter Left");
+      await up();
+    }
+    await showOptions();
+    await slide.check();
     await closeOptions();
     for (const [, , mask, expected] of bindings) {
       await down(await button(mask));
@@ -530,14 +620,15 @@ async function touchInput(browser, url, rom) {
     await pad([]);
 
     await page.evaluate(() => {
-      document.querySelector('[data-mask="64"]').addEventListener("gotpointercapture", event => {
+      document.querySelector(".face-buttons").addEventListener("gotpointercapture", event => {
         window.capturedPointer = event.pointerId;
       }, { once: true });
     });
-    await down(face);
+    await down(await besideR(face.id));
     await move({ ...face, x: face.x + 8 });
     await wait(() => window.capturedPointer !== undefined);
-    await page.locator('[data-mask="64"]').evaluate(node => node.releasePointerCapture(window.capturedPointer));
+    await packet([0xfb, 0xff], false, "Face group captures a neutral start");
+    await page.locator(".face-buttons").evaluate(node => node.releasePointerCapture(window.capturedPointer));
     await move({ ...face, x: face.x + 16 });
     await wait(() => !document.querySelector('[data-mask="64"]').classList.contains("pressed"));
     await packet(neutral, false, "Lost capture releases face button");
@@ -551,9 +642,35 @@ async function touchInput(browser, url, rom) {
       assert(await style.isVisible(), "Lifting A over the menu must not activate Reset");
       await style.selectOption(mode);
       await closeOptions();
-      const center = await point("#dpad", 1, mode === "fixed" ? .5 : .28, .5);
-      const offset = (x, y) => ({ id: 1, x: center.x + x, y: center.y + y });
-      await down(center);
+      await down(outside, await besideR(face.id));
+      await packet(neutral, false, mode + " simultaneous neutral starts");
+      const intruder = await point("#dpad", 4, .2);
+      await down(intruder);
+      await move({ ...intruder, x: intruder.x + 60 }, face);
+      await packet([0xfb, 0xff], false, mode + " first thumb owns the stick");
+      await up(intruder);
+      if (mode === "fixed") {
+        await move({ ...outside, x: outside.x - 22 });
+        await packet([0xfb, 0xff], false, "Fixed stick waits outside pad");
+        await move(await point("#dpad", 1, .8));
+        await packet([0x7b, 0xff], false, "Fixed stick enters Right while holding A");
+        await move({ ...outside, x: center.x });
+        await packet([0xeb, 0xff], false, "Engaged stick keeps steering beyond pad");
+        await move(center);
+        await packet([0xfb, 0xff], false, "Fixed center releases direction alone");
+      }
+      await dispatch("touchCancel");
+      await packet();
+      if (mode === "floating") {
+        await down(intruder);
+        await packet(neutral, false, "New floating origin on the pad after cancellation");
+        await move({ ...intruder, x: intruder.x + 36 });
+        await packet([0x7f, 0xff], false, "Direct floating start uses its own origin");
+        await up();
+      }
+      const origin = mode === "fixed" ? center : outside;
+      const offset = (x, y) => ({ id: 1, x: origin.x + x, y: origin.y + y });
+      await down(origin);
       await packet(neutral, false, mode + " neutral");
       for (const [x, y, byte] of [
         [10, 0, 0xff], [36, 0, 0x7f], [36, 16, 0x7f], [36, 36, 0x5f],
@@ -562,6 +679,10 @@ async function touchInput(browser, url, rom) {
       ]) {
         await move(offset(x, y));
         await packet([byte, 0xff], false, `${mode} (${x},${y})`);
+        assert(await page.locator("#stick").evaluate(knob => {
+          const b = knob.getBoundingClientRect(), pad = knob.parentElement.getBoundingClientRect();
+          return b.left >= pad.left && b.top >= pad.top && b.right <= pad.right && b.bottom <= pad.bottom;
+        }), "Knob stays within the pad even when the origin is outside");
       }
       const start = await button(128, 4);
       await move(offset(36, 36));
@@ -645,13 +766,16 @@ async function touchInput(browser, url, rom) {
         await settle();
       }
       if (action === "fullscreen") {
-        await down(await button(32));
+        await down(await besideR());
+        await packet(neutral, false, "Fullscreen neutral face start");
+        await move(await button(32));
         await packet([0xfd, 0xff], false, "Fullscreen touch C");
         await rotate(844, 390);
         await wait(() => innerWidth > innerHeight && !document.querySelector('[data-mask="32"]').classList.contains("pressed"));
         await packet(neutral, false, "Rotate fullscreen with C held");
         await up();
-        await down(await button(32));
+        await down(await besideR());
+        await move(await button(32));
         await packet([0xfd, 0xff], false, "Landscape fullscreen touch C");
         await move(await button(512));
         await checkFace(512, "Slide after fullscreen rotation");

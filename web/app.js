@@ -404,6 +404,7 @@ function rows(target, names, values) {
 
 const touchControls = $("touch-controls");
 const touchButtons = [...touchControls.querySelectorAll("[data-mask]")];
+const faceButtons = touchControls.querySelector(".face-buttons");
 const dpad = $("dpad");
 const dpadLeft = dpad.querySelector(".left");
 
@@ -473,11 +474,29 @@ function updateTouchMask() {
 }
 
 function moveDirection(touch, event) {
-  if (!touch.origin) return dpadMask(event);
+  if (direction.value === "dpad") return dpadMask(event);
+  if (!touch.origin) {
+    // A fixed stick waits for entry, then keeps steering beyond the pad.
+    const fixed = direction.value === "fixed";
+    if (fixed && !dpad.contains(elementAt(event))) return 0;
+    const box = dpad.getBoundingClientRect();
+    touch.origin = fixed
+      ? { x: box.left + box.width / 2, y: box.top + box.height / 2 }
+      : { x: event.clientX, y: event.clientY };
+    // Clamp only the indicator, never the floating stick's input coordinates.
+    const radius = stick.offsetWidth / 2;
+    touch.knob = {
+      x: Math.max(radius, Math.min(box.width - radius, touch.origin.x - box.left)),
+      y: Math.max(radius, Math.min(box.height - radius, touch.origin.y - box.top)),
+      radius,
+    };
+  }
   const dx = event.clientX - touch.origin.x;
   const dy = event.clientY - touch.origin.y;
   const scale = Math.min(1, 36 / Math.hypot(dx, dy));
-  stick.style.transform = `translate(${dx * scale}px, ${dy * scale}px)`;
+  const { x, y, radius } = touch.knob;
+  stick.style.left = `clamp(${radius}px, ${x + dx * scale}px, 100% - ${radius}px)`;
+  stick.style.top = `clamp(${radius}px, ${y + dy * scale}px, 100% - ${radius}px)`;
   return stickMask(dx, dy, touch.mask);
 }
 
@@ -487,43 +506,54 @@ function resetStick() {
 
 // Touch targeting can snap a press in a gap to a nearby button. Capture
 // then keeps reporting the original target even over a different circle.
-function faceButtonAt(event) {
-  return document.elementFromPoint(event.clientX, event.clientY)?.closest(".face-buttons button");
+function elementAt(point) {
+  return document.elementFromPoint(point.clientX, point.clientY);
 }
 
-// If a menu opens over a held finger, Chromium can synthesize a click on
-// the newly exposed action at lift-off, even after pointerdown was cancelled.
-touchControls.addEventListener("touchstart", event => {
-  if (event.cancelable && event.target.closest("#dpad, .face-buttons, [data-mask]")) event.preventDefault();
-}, { passive: false });
-// Chromium can snap a gap tap to a button and send a noncancelable touchstart.
-touchControls.querySelector(".face-buttons").addEventListener("touchend", event => {
-  if (event.cancelable) event.preventDefault();
-}, { passive: false });
-touchControls.addEventListener("pointerdown", event => {
+function faceMask(hit) {
+  return Number(hit?.closest(".face-buttons button")?.dataset.mask ?? 0);
+}
+
+// Chromium can snap a neutral start to a toolbar button and synthesize
+// a click even after pointerdown was cancelled. Remember those contacts
+// through lift-off in case touchstart isn't cancelable or a menu opens.
+const snappedTouches = new Set();
+for (const type of ["touchstart", "touchend", "touchcancel"]) {
+  stage.addEventListener(type, event => {
+    const onControls = touchControls.contains(event.target);
+    let suppress = onControls;
+    for (const point of event.changedTouches) {
+      const snapped = snappedTouches.delete(point.identifier);
+      if (type !== "touchstart") suppress ||= snapped;
+      else if (!onControls && touchControls.contains(elementAt(point))) {
+        snappedTouches.add(point.identifier);
+        suppress = true;
+      }
+    }
+    if (suppress && event.cancelable) event.preventDefault();
+  }, { passive: false });
+}
+window.addEventListener("pagehide", () => snappedTouches.clear());
+stage.addEventListener("pointerdown", event => {
   if (event.button !== 0 || !acceptsTouchInput()) return;
-  const face = event.target.closest(".face-buttons");
-  const target = face ? faceButtonAt(event) : event.target.closest("#dpad") || event.target.closest("[data-mask]");
-  // Preserve display focus even when a neutral gap starts no gesture.
-  if (face || target) event.preventDefault();
-  if (!target) return;
+  // Decide ownership once from the physical point, even for a retargeted tap.
+  const hit = elementAt(event);
+  if (!touchControls.contains(hit)) return;
+  event.preventDefault();
+  const target = hit.closest(".shoulder, .touch-start") ||
+    (hit.closest(".touch-left") ? dpad : faceButtons);
+  const touch = { target, mask: 0 };
+  if (target === faceButtons) {
+    touch.mask = faceMask(hit);
+    if (!touch.mask && !slideInput.checked) return;
+  } else if (target === dpad) {
+    // Even a pending fixed stick belongs to one thumb.
+    if (direction.value !== "dpad" && [...touches.values()].some(held => held.target === dpad)) return;
+    touch.mask = moveDirection(touch, event);
+  } else touch.mask = Number(target.dataset.mask);
   if (document.activeElement !== screen) screen.focus({ preventScroll: true });
-  const touch = { target, mask: 0, slide: face && slideInput.checked };
-  if (target === dpad && direction.value !== "dpad") {
-    // One thumb owns the stick. Other pointers can still hold any Saturn buttons.
-    if ([...touches.values()].some(held => held.origin)) return;
-    const box = dpad.getBoundingClientRect();
-    const floating = direction.value === "floating";
-    const x = floating ? event.clientX - box.left : box.width / 2;
-    const y = floating ? event.clientY - box.top : box.height / 2;
-    touch.origin = { x: box.left + x, y: box.top + y };
-    // Keep the indicator visible at the edge without shifting the actual origin.
-    stick.style.left = `clamp(20px, ${x}px, 100% - 20px)`;
-    stick.style.top = `clamp(20px, ${y}px, 100% - 20px)`;
-  }
   if (event.pointerType === "mouse") unlockGameAudio(event);
   target.setPointerCapture(event.pointerId);
-  touch.mask = target === dpad ? moveDirection(touch, event) : Number(target.dataset.mask);
   touches.set(event.pointerId, touch);
   updateTouchMask();
 });
@@ -531,7 +561,7 @@ touchControls.addEventListener("pointermove", event => {
   const touch = touches.get(event.pointerId);
   if (!touch) return;
   if (touch.target === dpad) touch.mask = moveDirection(touch, event);
-  else if (touch.slide) touch.mask = Number(faceButtonAt(event)?.dataset.mask ?? 0);
+  else if (touch.target === faceButtons && slideInput.checked) touch.mask = faceMask(elementAt(event));
   else return;
   updateTouchMask();
 });
