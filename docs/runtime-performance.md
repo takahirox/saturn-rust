@@ -6799,15 +6799,6 @@ per launch across the production baseline and both experiment settings,
 with zero audio underflows. The experiment was rejected for
 production adoption. See the [evaluation, correctness checks and reproduction steps](validation-issue-279.md).
 
-## Bounded optimistic dual-SH-2 execution (#412)
-
-The [optimistic execution experiment](optimistic-sh2.md) retired complete
-slave slices on a Worker and discarded invalid predictions. Independent
-loops gained uncapped capacity, but master stores repeatedly invalidated
-the window and normal mixed Canvas and CRT playback showed no repeatable
-gain. The prototype and measurements are archived outside the production
-build. Related to #138 and #288.
-
 ## Ordered SH-2 value validation (#423)
 
 [Value checks at each slave turn](sh2-value-validation.md) recovered
@@ -6816,6 +6807,15 @@ Intermittent restoration more than doubled the time for the same
 work versus stock. The normal deployment also lacks the isolation
 needed by the mailbox. Reject the experiment and retain the existing
 scheduler. Related to #138 and #288.
+
+## Bounded optimistic dual-SH-2 execution (#412)
+
+The [optimistic execution experiment](optimistic-sh2.md) retired complete
+slave slices on a Worker and discarded invalid predictions. Independent
+loops gained uncapped capacity, but master stores repeatedly invalidated
+the window and normal mixed Canvas and CRT playback showed no repeatable
+gain. The prototype and measurements are archived outside the production
+build. Related to #138 and #288.
 
 ## Rejected slave SH-2 Worker projection
 
