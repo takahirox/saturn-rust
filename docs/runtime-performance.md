@@ -6791,14 +6791,6 @@ On mixed dual-CPU CRT playback at unity audio rate the hybrid delivered
 The experiment was rejected. Its source and measurements live outside
 the runtime. Related to #138 and #288.
 
-## Hot-block SH-2-to-Wasm experiment (#279)
-
-The generated blocks improved a dense ALU guest by 59.1% in a same-binary
-comparison. Paced Prism Courier playback presented 59.79–59.85 fields/s
-per launch across the production baseline and both experiment settings,
-with zero audio underflows. The experiment was rejected for
-production adoption. See the [evaluation, correctness checks and reproduction steps](validation-issue-279.md).
-
 ## Ordered SH-2 value validation (#423)
 
 [Value checks at each slave turn](sh2-value-validation.md) recovered
@@ -6807,6 +6799,14 @@ Intermittent restoration more than doubled the time for the same
 work versus stock. The normal deployment also lacks the isolation
 needed by the mailbox. Reject the experiment and retain the existing
 scheduler. Related to #138 and #288.
+
+## Hot-block SH-2-to-Wasm experiment (#279)
+
+The generated blocks improved a dense ALU guest by 59.1% in a same-binary
+comparison. Paced Prism Courier playback presented 59.79–59.85 fields/s
+per launch across the production baseline and both experiment settings,
+with zero audio underflows. The experiment was rejected for
+production adoption. See the [evaluation, correctness checks and reproduction steps](validation-issue-279.md).
 
 ## Bounded optimistic dual-SH-2 execution (#412)
 
