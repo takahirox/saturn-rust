@@ -124,6 +124,7 @@ export async function playUi(browser, url) {
       frames:(await window.biosMachine.frames()), mode:(await window.biosMachine.mode()),
     }));
     const play = page.locator("#play");
+    const playingScreen = page.locator("#screen.playing");
     const locks = () => page.evaluate(() => [wake.requests.length, wake.held]);
     const booted = {count:"0", counter:0, frames:"0", mode:"User-provided BIOS"};
     const visibilityCycle = async () => {
@@ -164,6 +165,7 @@ export async function playUi(browser, url) {
     assert((await audioState()).paused);
     const hidden = await state();
     assert.deepEqual(await locks(), [1, 0]);
+    assert.equal(await playingScreen.count(), 0);
     await page.waitForTimeout(50);
     assert.deepEqual(await state(), hidden, "The hidden tab stops advancing the guest");
     const rendered = (await audioState()).rendered;
@@ -179,6 +181,7 @@ export async function playUi(browser, url) {
     assert.equal(await epoch(), runningEpoch, "Tab return does not reset or replace the guest");
     assert.equal((await state()).mode, hidden.mode);
     assert.deepEqual(await locks(), [2, 1]);
+    assert.equal(await playingScreen.count(), 1);
 
     await ready();
     await play.focus();
@@ -186,6 +189,7 @@ export async function playUi(browser, url) {
     await waitForActions(page);
     assert.equal(await play.textContent(), "Resume");
     assert.equal(await page.evaluate(() => document.activeElement.id), "play", "Keyboard Pause keeps Resume focused");
+    assert.equal(await playingScreen.count(), 0);
     const paused = await state();
     assert(Number(paused.count) > 100);
     assert(Number(paused.frames) > 0);
@@ -215,6 +219,7 @@ export async function playUi(browser, url) {
     assert.deepEqual(restarted, ["0",0,"0"]);
     await waitForGuest(page, async () => (await window.biosMachine.read_long(0x06001000)) > 0);
     await page.waitForFunction(() => wake.held === 1);
+    assert.equal(await playingScreen.count(), 1, "Restart restores playback focus styling");
     await page.locator("#view-debug").click();
     await waitForActions(page);
     assert(Number(await page.locator("#instructions").textContent()) > 100);
@@ -230,6 +235,7 @@ export async function playUi(browser, url) {
     await page.locator("#frame").click();
     assert(Number((await state()).frames) > 0);
     assert.deepEqual(await locks(), [4, 0], "Restart ran once, single stepping stays inactive");
+    assert.equal(await playingScreen.count(), 0);
     assert.equal(await page.locator("#disc").evaluate(input => input.files.length), 0);
     assert.equal(await page.locator("#disc-selection").textContent(), "No disc selected.");
     // #105/#109/#111: BIOS-only Start/Restart executes documented pre-write,

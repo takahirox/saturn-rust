@@ -899,22 +899,26 @@ for (const [i, device] of saveFiles.entries()) {
   $("recovery-files").append(button);
 }
 
-function clearPlayback() {
-  playing = false;
-  workerPlayback = "idle";
-  syncWakeLock(true);
-  queuedAudio = [];
-  audio.setPaused(true);
-  releaseButtons();
+function setPlaying(active) {
+  playing = active;
+  screen.classList.toggle("playing", active);
 }
 
 async function pause({ checkpoint: persist = playing, intent = false } = {}) {
   visibilityPause = null;
   pauseRevision++;
-  clearPlayback();
+  setPlaying(false);
+  queuedAudio = [];
+  audio.setPaused(true);
+  releaseButtons();
+  clearWorkerPlayback();
   render();
   if (emulator) await emulator.pause({ checkpoint: persist });
   if (persist) await checkpoint(intent);
+}
+function clearWorkerPlayback() {
+  workerPlayback = "idle";
+  syncWakeLock(true);
 }
 function deliverAudio({ pcm }) {
   if (!playing || (changingLiveDisc && !coverOpen) || !audio.node || audio.context.state !== "running") return;
@@ -980,7 +984,7 @@ function revealPlayerStage() {
 async function startPlaying() {
   const revision = pauseRevision, generation = bootGeneration;
   visibilityPause = null;
-  playing = true;
+  setPlaying(true);
   queuedAudio = [];
   audio.setPaused(true);
   screen.focus({ preventScroll: true });
@@ -1379,7 +1383,11 @@ async function reset({ clearMedia = false } = {}) {
   liveDiscError = "";
   const current = () => generation === bootGeneration;
   cancelBackupReadForBoot();
-  clearPlayback();
+  setPlaying(false);
+  queuedAudio = [];
+  audio.setPaused(true);
+  releaseButtons();
+  clearWorkerPlayback();
   clearDisplay();
   attemptedBoot = true;
   bootValid = false;
