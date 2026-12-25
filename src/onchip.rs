@@ -206,11 +206,13 @@ impl OnChip {
         }
         completed.map(|(at, n)| (at, n, times))
     }
-    /// Time one whole unit on `plan` as `commit_dmac_prefix` times its
-    /// sixteen beats from the first read: the clocks to the last write.
-    /// With `claim` its first beat on the shared bus takes the bus back,
-    /// as `Bus::claim_external_bus` does before that beat's grant. The
-    /// caller commits the plan only if the unit is taken.
+    /// Time one whole unit on `plan` from its first read: the clocks to
+    /// the last write. A 16-bit source gives eight read beats, as
+    /// `commit_dmac_prefix` times them, and a 32-bit source four: the
+    /// caller admits no other width. The destination takes eight
+    /// halfwords. With `claim` its first beat on the shared bus takes the
+    /// bus back, as `Bus::claim_external_bus` does before that beat's
+    /// grant. The caller commits the plan only if the unit is taken.
     pub(crate) fn plan_dmac_unit(
         &self,
         plan: &BusProtocol,
@@ -218,22 +220,25 @@ impl OnChip {
         dst: u32,
         mut claim: bool,
     ) -> u32 {
-        (0..16)
+        let width = plan.0.bus_width(src) as u32;
+        let reads = 16 / width;
+        (0..reads + 8)
             .map(|k| {
-                let (address, write) = if k < 8 {
-                    (src + 2 * k, false)
+                let (address, write) = if k < reads {
+                    (src + width * k, false)
                 } else {
-                    (dst + 2 * (k - 8), true)
+                    (dst + 2 * (k - reads), true)
                 };
                 if claim && plan.0.shared_access(address) {
                     plan.0.release_shared_bus();
                     claim = false;
                 }
                 let (base, waits) = if write {
-                    plan.0
-                        .access_timing(address, 2, true, k % 2 == 0, k % 2 == 1)
+                    let low = (k - reads) & 1 == 1;
+                    plan.0.access_timing(address, 2, true, !low, low)
                 } else {
-                    plan.0.access_timing(address, 2, false, k == 0, k == 7)
+                    plan.0
+                        .access_timing(address, width as usize, false, k == 0, k == reads - 1)
                 };
                 base + waits
             })

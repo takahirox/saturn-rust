@@ -2708,6 +2708,9 @@ impl Bus {
         let plan = self.onchip[i].bus_protocol();
         let now = self.main_clocks;
         let (mut elapsed, mut units) = (0, 0u32);
+        // The beats the units replace: one grant each.
+        #[cfg(any(test, feature = "sound-worker"))]
+        let mut beats = 0;
         // The access timings of each half of VRAM, read when first needed.
         let mut slots = [None; 2];
         // Consecutive units reach the renderer as one update.
@@ -2720,10 +2723,15 @@ impl Bus {
             if source != src
                 || destination != dst & 0x1FFF_FFFF
                 || dst >= 0x4000_0000
-                || !matches!(Self::wram_port::<16>(source), Some((false, _)))
+                // Low Work RAM as a 16-bit area, or High Work RAM as the
+                // longword synchronous DRAM the BIOS makes of it.
+                || !match Self::wram_port::<16>(source) {
+                    Some((false, _)) => self.onchip[i].external_bus_width(source) == 2,
+                    Some((true, _)) => self.onchip[i].longword_sdram(source),
+                    None => false,
+                }
                 || !(VRAM..=VRAM + 0x80000 - 16).contains(&destination)
                 || (destination ^ (destination + 15)) & (1 << 18) != 0
-                || self.onchip[i].external_bus_width(source) != 2
                 || self.onchip[i].external_bus_width(destination) != 4
                 || self.onchip[i].external_little_endian(destination)
             {
@@ -2788,6 +2796,10 @@ impl Bus {
                 sent.end += 16;
             }
             units += 1;
+            #[cfg(any(test, feature = "sound-worker"))]
+            {
+                beats += 8 + 16 / self.onchip[i].external_bus_width(source) as u64;
+            }
             if held {
                 self.transactions.active = Some(Active {
                     owner: Owner::DmacUnit(p),
@@ -2812,7 +2824,7 @@ impl Bus {
         self.transactions.previous = Some(p);
         #[cfg(any(test, feature = "sound-worker"))]
         {
-            self.sound_rendezvous.next_id += u64::from(16 * units);
+            self.sound_rendezvous.next_id += beats;
             self.sound_rendezvous.active_id = self.sound_rendezvous.next_id;
         }
         #[cfg(test)]
@@ -7342,6 +7354,8 @@ mod settled_dmac_grant_tests {
         }
     }
 
+    /// A block in High Work RAM, where Fighting Vipers keeps its screens.
+    const HIGH_BLOCK: u32 = HIGH_WRAM + 0xC_0000;
     /// Longword `j` of the block below. Neither half is zero, so a
     /// written halfword differs from cleared VRAM.
     fn block_long(j: u32) -> u32 {
@@ -7351,6 +7365,17 @@ mod settled_dmac_grant_tests {
     /// optionally with a refresh timer whose requests fall between and
     /// inside the units.
     fn vram_block(single: bool, lean: bool, refresh: Option<(u32, u32)>, longs: u32) -> Bus {
+        vram_block_from(LOW_WRAM, single, lean, refresh, longs)
+    }
+    /// The same from any source. High RAM is longword synchronous DRAM
+    /// with a refresh set-up, and an ordinary 16-bit area without one.
+    fn vram_block_from(
+        source: u32,
+        single: bool,
+        lean: bool,
+        refresh: Option<(u32, u32)>,
+        longs: u32,
+    ) -> Bus {
         const BSC: u32 = 0xFFFF_FFE0;
         let mut bus = Bus::default();
         // The renderer follows VRAM through the recorded updates.
@@ -7360,6 +7385,7 @@ mod settled_dmac_grant_tests {
         bus.transactions.single_dma_beat = single;
         bus.dmac_read_tail = true;
         bus.transactions.dmac_write_wait_enabled = true;
+        bus.skip_blocked_local_dma_write = true;
         bus.onchip[0].write32(BSC + 4, 0xA55A_00BC).unwrap();
         bus.onchip[0].write32(BSC + 8, 0xA55A_0000).unwrap();
         if let Some((control, compare)) = refresh {
@@ -7372,10 +7398,10 @@ mod settled_dmac_grant_tests {
             bus.onchip[0].write32(BSC + 16, 0xA55A_0008).unwrap();
         }
         for j in 0..longs {
-            bus.write32(LOW_WRAM + j * 4, block_long(j)).unwrap();
+            bus.write32(source + j * 4, block_long(j)).unwrap();
         }
         for (offset, value) in [
-            (0, LOW_WRAM),
+            (0, source),
             (4, VRAM + 0x100),
             (8, longs),
             (12, 0x5E05),
@@ -7441,16 +7467,38 @@ mod settled_dmac_grant_tests {
     #[test]
     fn relaxed_whole_units_equal_the_single_beats_through_refresh() {
         let mut refreshes = 0;
-        for (refresh, whole) in [
-            (None, true),
-            (Some((4, 40)), true),
-            (Some((4, 9)), false),
-            (Some((0x7F0, 57)), true),
+        // (source, refresh set-up, CS3 as a 32-bit area in BCR2, the
+        // source's bus width, whole units taken)
+        for (source, refresh, wide, width, whole) in [
+            (LOW_WRAM, None, false, 2, true),
+            (LOW_WRAM, Some((4, 40)), false, 2, true),
+            (LOW_WRAM, Some((4, 9)), false, 2, false),
+            (LOW_WRAM, Some((0x7F0, 57)), false, 2, true),
+            // High RAM without a refresh set-up is an ordinary 16-bit area.
+            (HIGH_BLOCK, None, false, 2, false),
+            (HIGH_BLOCK, Some((4, 40)), false, 2, false),
+            (HIGH_BLOCK, Some((0x7F0, 57)), false, 2, false),
+            // CS3 as the BIOS leaves it: longword synchronous DRAM.
+            (HIGH_BLOCK, Some((0x3F1, 54)), false, 4, true),
+            (HIGH_BLOCK, Some((0x3F1, 40)), false, 4, true),
+            (HIGH_BLOCK, Some((0x3F1, 9)), false, 4, true),
+            // Thirty-two bits wide without being synchronous DRAM: the
+            // ordinary area a reset leaves, DRAM and pseudo-SRAM. Their
+            // units stay on the ordinary path.
+            (HIGH_BLOCK, None, true, 4, false),
+            (HIGH_BLOCK, Some((0x3F0, 54)), true, 4, false),
+            (HIGH_BLOCK, Some((0x3F2, 54)), false, 4, false),
+            (HIGH_BLOCK, Some((0x3F3, 54)), false, 4, false),
         ] {
-            let (mut candidate, mut reference) = (
-                vram_block(false, false, refresh, 512),
-                vram_block(true, false, refresh, 512),
-            );
+            let make = |single| {
+                let mut bus = vram_block_from(source, single, false, refresh, 512);
+                if wide {
+                    bus.onchip[0].write32(0xFFFF_FFE4, 0xA55A_00FC).unwrap();
+                }
+                assert_eq!(bus.onchip[0].external_bus_width(source), width);
+                bus
+            };
+            let (mut candidate, mut reference) = (make(false), make(true));
             let mut renderers = [
                 super::super::video_queue::Renderer::default(),
                 super::super::video_queue::Renderer::default(),
@@ -7476,7 +7524,11 @@ mod settled_dmac_grant_tests {
             );
             assert_eq!(candidate.onchip[0].read32(DMAC + 12).unwrap() & 2, 2);
             // A request inside every unit leaves no boundary without one.
-            assert_eq!(candidate.transactions.dmac_units > 0, whole, "{refresh:?}");
+            assert_eq!(
+                candidate.transactions.dmac_units > 0,
+                whole,
+                "{source:#x} {refresh:?}"
+            );
         }
         // Requests seen waiting at the end of a step.
         assert!(refreshes > 100, "{refreshes}");
@@ -7488,15 +7540,20 @@ mod settled_dmac_grant_tests {
     #[test]
     fn relaxed_whole_units_keep_burst_tail_and_peer_order() {
         let refresh = Some((4, 40));
-        for (control, longs, peer, refresh) in [
-            (0x5E15, 512, false, None),
-            (0x5E15, 512, false, refresh),
-            (0x5E05, 510, false, refresh),
-            (0x5E05, 512, true, refresh),
-            (0x5E15, 512, true, None),
+        let retail = Some((0x3F1, 54));
+        for (source, control, longs, peer, refresh) in [
+            (LOW_WRAM, 0x5E15, 512, false, None),
+            (LOW_WRAM, 0x5E15, 512, false, refresh),
+            (LOW_WRAM, 0x5E05, 510, false, refresh),
+            (LOW_WRAM, 0x5E05, 512, true, refresh),
+            (LOW_WRAM, 0x5E15, 512, true, None),
+            (HIGH_BLOCK, 0x5E15, 512, false, retail),
+            (HIGH_BLOCK, 0x5E05, 510, false, retail),
+            (HIGH_BLOCK, 0x5E05, 512, true, retail),
+            (HIGH_BLOCK, 0x5E15, 512, true, retail),
         ] {
             let make = |single| {
-                let mut bus = vram_block(single, false, refresh, longs);
+                let mut bus = vram_block_from(source, single, false, refresh, longs);
                 bus.slave_enabled = peer;
                 bus.onchip[0].write32(DMAC + 12, control).unwrap();
                 bus
@@ -7571,10 +7628,15 @@ mod settled_dmac_grant_tests {
                 .collect::<Vec<_>>()
         };
         let count = |bus: &Bus| bus.onchip[0].read32(DMAC + 8).unwrap();
-        for refresh in [None, Some((4, 40))] {
+        for (source, refresh) in [
+            (LOW_WRAM, None),
+            (LOW_WRAM, Some((4, 40))),
+            (HIGH_BLOCK, Some((0x3F1, 40))),
+            (HIGH_BLOCK, Some((0x3F1, 54))),
+        ] {
             let (mut candidate, mut reference) = (
-                vram_block(false, true, refresh, 512),
-                vram_block(true, false, refresh, 512),
+                vram_block_from(source, false, true, refresh, 512),
+                vram_block_from(source, true, false, refresh, 512),
             );
             let mut restored: Option<Bus> = None;
             let (mut holds, mut ends) = (0, [None; 2]);
@@ -7794,18 +7856,23 @@ mod settled_dmac_grant_tests {
     fn lean_whole_units_end_a_block_at_the_exact_scheduler_s_clock() {
         let count = |bus: &Bus| bus.onchip[0].read32(DMAC + 8).unwrap();
         let ended = |bus: &Bus| bus.onchip[0].read32(DMAC + 12).unwrap() & 2 != 0;
-        let (mut same, mut earliest) = (0, 0);
+        let (mut same, mut earliest, mut leads) = (0, 0, 0);
         for pattern in [[1, 4, 11, 32, 128, 2, 7, 256], [3, 5, 64, 7, 100, 9, 31, 2]] {
-            for refresh in (13..=255)
+            for (source, refresh) in (13..=255)
                 .step_by(3)
-                .map(|compare| Some((4, compare)))
-                .chain([None])
+                .map(|compare| (LOW_WRAM, Some((4, compare))))
+                .chain([(LOW_WRAM, None)])
+                .chain(
+                    (13..=255)
+                        .step_by(11)
+                        .map(|compare| (HIGH_BLOCK, Some((0x3F1, compare)))),
+                )
             {
-                let mut exact = vram_block(false, false, refresh, 1280);
+                let mut exact = vram_block_from(source, false, false, refresh, 1280);
                 exact.set_fast_running(false);
-                let mut lean = vram_block(false, true, refresh, 1280);
-                let mut single = vram_block(true, false, refresh, 1280);
-                let mut early = None;
+                let mut lean = vram_block_from(source, false, true, refresh, 1280);
+                let mut single = vram_block_from(source, true, false, refresh, 1280);
+                let (mut early, mut end) = (None, None);
                 for step in 0.. {
                     // Single clocks near the end, to see the clock it ends at.
                     let clocks = if count(&exact) <= 8 {
@@ -7824,7 +7891,9 @@ mod settled_dmac_grant_tests {
                         count(&lean) <= count(&exact) && count(&lean) + 4 >= count(&exact),
                         "{refresh:?} {step}"
                     );
-                    assert_eq!(ended(&lean), ended(&exact), "{refresh:?} {step}");
+                    if end.is_none() && ended(&lean) {
+                        end = Some(lean.main_clocks);
+                    }
                     if early.is_none() && ended(&single) {
                         early = Some(single.main_clocks);
                     }
@@ -7833,6 +7902,13 @@ mod settled_dmac_grant_tests {
                     }
                 }
                 assert_eq!(lean.transactions.dmac_units, 319);
+                // The last unit of a block is not a whole one, and its
+                // relaxed beats can end before the exact scheduler's. With
+                // these set-ups that is one clock from High RAM and none
+                // from Low RAM, whose WCR here has no idle cycles.
+                let lead = exact.main_clocks - end.expect("lean playback ends no later");
+                assert!(lead <= u64::from(source == HIGH_BLOCK), "{refresh:?}");
+                leads += lead;
                 let early = exact.main_clocks - early.expect("the single beats end no later");
                 assert!(early <= 48, "{refresh:?} {early}");
                 same += u32::from(early == 0);
@@ -7847,6 +7923,7 @@ mod settled_dmac_grant_tests {
         // The single beats end with the exact scheduler at about a third
         // of the periods and without a refresh timer.
         assert!(same >= 40 && earliest > 0, "{same} {earliest}");
+        assert!(leads <= 1, "{leads}");
     }
 
     /// The same over a block of the size of a page upload, 9,200 units,
@@ -7856,12 +7933,18 @@ mod settled_dmac_grant_tests {
         let count = |bus: &Bus| bus.onchip[0].read32(DMAC + 8).unwrap();
         let ended = |bus: &Bus| bus.onchip[0].read32(DMAC + 12).unwrap() & 2 != 0;
         let mut drift = 0;
-        for refresh in [None, Some((4, 13)), Some((4, 55))] {
+        for (source, refresh) in [
+            (LOW_WRAM, None),
+            (LOW_WRAM, Some((4, 13))),
+            (LOW_WRAM, Some((4, 55))),
+            (HIGH_BLOCK, Some((0x3F1, 13))),
+            (HIGH_BLOCK, Some((0x3F1, 54))),
+        ] {
             for pattern in [&[256][..], &[1, 4, 11, 32, 128, 2, 7, 256]] {
-                let mut exact = vram_block(false, false, refresh, 36_800);
+                let mut exact = vram_block_from(source, false, false, refresh, 36_800);
                 exact.set_fast_running(false);
-                let mut lean = vram_block(false, true, refresh, 36_800);
-                let mut single = vram_block(true, false, refresh, 36_800);
+                let mut lean = vram_block_from(source, false, true, refresh, 36_800);
+                let mut single = vram_block_from(source, true, false, refresh, 36_800);
                 let mut step = 0;
                 while !ended(&exact) {
                     let clocks = if count(&exact) <= 40 {
@@ -7945,8 +8028,11 @@ mod settled_dmac_grant_tests {
     }
 
     /// A lean machine whose master runs a guest loop while its DMAC
-    /// uploads a page of 9,200 units, the refresh timer running.
-    fn uploading_machine(whole: bool) -> crate::Machine {
+    /// copies `longs` longwords from `source` with `control`, the refresh
+    /// timer running: a page of 9,200 units from Low Work RAM, or a block
+    /// from High Work RAM as the BIOS sets it up.
+    fn uploading_machine(whole: bool, (source, control, longs): (u32, u32, u32)) -> crate::Machine {
+        let high = source >= HIGH_WRAM;
         const BSC: u32 = 0xFFFF_FFE0;
         let mut m = crate::Machine::new();
         m.set_fast_mode(true);
@@ -7966,7 +8052,7 @@ mod settled_dmac_grant_tests {
         for (offset, value) in [
             (4, 0xBC),
             (8, 0),
-            (0, 4),
+            (0, if high { 0x3F1 } else { 4 }),
             (12, 0x48),
             (24, 55),
             (20, 0),
@@ -7976,20 +8062,22 @@ mod settled_dmac_grant_tests {
                 .write32(BSC + offset, 0xA55A_0000 | value)
                 .unwrap();
         }
-        for j in 0..36_800 {
-            bus.write32(LOW_WRAM + j * 4, block_long(j)).unwrap();
+        for j in 0..longs {
+            bus.write32(source + j * 4, block_long(j % 0x8000)).unwrap();
         }
         for (offset, value) in [
-            (0, LOW_WRAM),
+            (0, source),
             (4, VRAM + 0x100),
-            (8, 36_800),
-            (12, 0x5E01),
+            (8, longs),
+            (12, control),
             (0x30, 1),
         ] {
             bus.onchip[0].write32(DMAC + offset, value).unwrap();
         }
         m
     }
+    /// The page of the upload that #374 measured.
+    const PAGE: (u32, u32, u32) = (LOW_WRAM, 0x5E01, 36_800);
     fn unit_held(m: &crate::Machine) -> bool {
         matches!(
             m.bus.transactions.active,
@@ -8001,43 +8089,57 @@ mod settled_dmac_grant_tests {
     }
 
     /// The machine's own run loop takes the units whole and holds them,
-    /// ends with the same VRAM as a machine that takes none, and a state
-    /// saved through the envelope while a unit holds the bus continues as
-    /// the machine it was saved from.
+    /// from either RAM, ends with the same VRAM as a machine that takes
+    /// none, and a state saved through the envelope while a unit holds the
+    /// bus continues as the machine it was saved from. A page from High
+    /// RAM ends within its first field, so no field ends inside one of its
+    /// units; a longer block to one destination does.
     #[test]
     fn a_lean_machine_uploads_a_page_in_whole_units_and_restores_a_hold() {
         let ended = |m: &crate::Machine| m.bus.onchip[0].read32(DMAC + 12).unwrap() & 2 != 0;
-        let (mut whole, mut plain) = (uploading_machine(true), uploading_machine(false));
-        let mut restored: Option<crate::Machine> = None;
-        let mut fields = 0;
-        while !(ended(&whole) && ended(&plain)) {
-            for m in [&mut whole, &mut plain] {
-                m.advance_frame().unwrap();
+        for (block, held) in [
+            (PAGE, true),
+            ((HIGH_BLOCK, 0x5E01, 36_800), false),
+            ((HIGH_WRAM + 0x2_0000, 0x1E01, 200_000), true),
+        ] {
+            let (mut whole, mut plain) = (
+                uploading_machine(true, block),
+                uploading_machine(false, block),
+            );
+            let mut restored: Option<crate::Machine> = None;
+            let mut fields = 0;
+            while !(ended(&whole) && ended(&plain)) {
+                for m in [&mut whole, &mut plain] {
+                    m.advance_frame().unwrap();
+                }
+                if let Some(r) = &mut restored {
+                    r.advance_frame().unwrap();
+                    assert_eq!(r.bus.main_clocks, whole.bus.main_clocks);
+                    assert!(r.bus.transactions.active == whole.bus.transactions.active);
+                    assert_eq!(
+                        r.bus.onchip[0].read32(DMAC + 8),
+                        whole.bus.onchip[0].read32(DMAC + 8)
+                    );
+                    assert!(r.cpu == whole.cpu);
+                }
+                fields += 1;
+                assert!(fields < 16);
+                if unit_held(&whole) && restored.is_none() {
+                    let bytes = whole.save_state().unwrap();
+                    let mut next = whole.prepare_state(&bytes).unwrap();
+                    next.enable_dmac_pending_write_wait(true);
+                    assert!(unit_held(&next));
+                    restored = Some(next);
+                }
             }
-            if let Some(r) = &mut restored {
-                r.advance_frame().unwrap();
-                assert_eq!(r.bus.main_clocks, whole.bus.main_clocks);
-                assert!(r.bus.transactions.active == whole.bus.transactions.active);
-                assert_eq!(
-                    r.bus.onchip[0].read32(DMAC + 8),
-                    whole.bus.onchip[0].read32(DMAC + 8)
-                );
-                assert!(r.cpu == whole.cpu);
+            assert!(whole.bus.vdp2.vram == plain.bus.vdp2.vram);
+            assert_eq!(restored.is_some(), held, "{block:x?}");
+            if let Some(restored) = restored {
+                assert!(restored.bus.vdp2.vram == whole.bus.vdp2.vram);
             }
-            fields += 1;
-            assert!(fields < 12);
-            if unit_held(&whole) && restored.is_none() {
-                let bytes = whole.save_state().unwrap();
-                let mut next = whole.prepare_state(&bytes).unwrap();
-                next.enable_dmac_pending_write_wait(true);
-                assert!(unit_held(&next));
-                restored = Some(next);
-            }
+            assert!(whole.bus.transactions.dmac_units > 9000, "{block:x?}");
+            assert_eq!(plain.bus.transactions.dmac_units, 0);
         }
-        assert!(whole.bus.vdp2.vram == plain.bus.vdp2.vram);
-        assert!(restored.unwrap().bus.vdp2.vram == whole.bus.vdp2.vram);
-        assert!(whole.bus.transactions.dmac_units > 9000);
-        assert_eq!(plain.bus.transactions.dmac_units, 0);
     }
 
     /// A restored hold this build could not have left is rejected: one
@@ -8045,7 +8147,7 @@ mod settled_dmac_grant_tests {
     /// and one for the DMAC of a slave that is off.
     #[test]
     fn a_restored_whole_unit_hold_is_bounded_by_the_main_clock() {
-        let mut live = uploading_machine(true);
+        let mut live = uploading_machine(true, PAGE);
         while !unit_held(&live) {
             live.advance_frame().unwrap();
         }
