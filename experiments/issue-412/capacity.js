@@ -16,6 +16,8 @@ self.onmessage=async ({data:{arm,name,lean,warm}})=>{
     for (let i=0;i<warm;i++) step();
     const before=self.report412?.().counters, jit=m.region_stats()[2];
     const retired=Number(m.slave_instruction_count());
+    const progress=()=>[m.registers(),m.slave_registers()];
+    const start=name==="shared-poll" && progress();
     const fields=[], durations=[];
     let last=performance.now();
     for(let i=0;i<32;i++){
@@ -32,6 +34,14 @@ self.onmessage=async ({data:{arm,name,lean,warm}})=>{
       slave:Number(m.slave_instruction_count())-retired,jit:m.region_stats()[2]-jit,
       commits:after?after[3]-before[3]:0,instructions:after?after[22]-before[22]:0,
       outputs:await digest(await new Blob(fields).arrayBuffer()),state:await digest(m.save_state())};
+    if (start) {
+      const end=progress();
+      const delta=i=>after ? after[i]-before[i] : 0;
+      result.turns=end.map((r,i)=>r[12]-start[i][12]);
+      result.polls=end.map((r,i)=>r[11]-start[i][11]);
+      Object.assign(result,{slices:delta(0),cooldown:delta(2),rollbacks:delta(4),
+        discardedClocks:delta(5),jobs:delta(6),predicted:delta(11),writes:delta(15),failed:delta(16)});
+    }
     postMessage(result);
   } catch(e){postMessage({error:String(e)+" "+e.stack})}
 };

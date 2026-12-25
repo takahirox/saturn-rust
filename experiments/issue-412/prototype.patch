@@ -93,7 +93,7 @@ diff --git a/src/bus/optimistic.rs b/src/bus/optimistic.rs
 new file mode 100644
 --- /dev/null
 +++ b/src/bus/optimistic.rs
-@@ -0,0 +1,317 @@
+@@ -0,0 +1,321 @@
 +//! A closed memory adapter. Only warm lean code/data or cache-hit instruction
 +//! fetches can complete. Unsupported operands decline before device routing.
 +use super::*;
@@ -146,6 +146,10 @@ new file mode 100644
 +}
 +
 +impl Bus {
++    #[cfg(test)]
++    pub(crate) fn external_grant(&self) -> Option<Processor> {
++        self.external_owner.get()
++    }
 +    fn widths(&self) -> [u8; 2] {
 +        [LOW_WRAM, HIGH_WRAM].map(|a| self.onchip[1].external_bus_width(a).min(4) as u8)
 +    }
@@ -415,7 +419,7 @@ diff --git a/src/fast/optimistic.rs b/src/fast/optimistic.rs
 new file mode 100644
 --- /dev/null
 +++ b/src/fast/optimistic.rs
-@@ -0,0 +1,383 @@
+@@ -0,0 +1,504 @@
 +//! Master is first in the serial order and irrevocable. Slave windows never
 +//! outlive a call to run_fast_fields. Only one batch may follow the ready one.
 +use super::*;
@@ -456,25 +460,57 @@ new file mode 100644
 +}
 +#[cfg(not(target_arch = "wasm32"))]
 +mod port {
++    use std::cell::RefCell;
 +    use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 +    use std::time::{Duration, Instant};
 +    struct Pipe(SyncSender<Vec<u8>>, Receiver<Vec<u8>>);
 +    thread_local! {
 +        static START:Instant=Instant::now();
-+        static PIPE:Pipe={
-+            let (tx,rx)=sync_channel::<Vec<u8>>(1);
-+            let (back,out)=sync_channel(1);
-+            std::thread::spawn(move||while let Ok(bytes)=rx.recv(){
-+                if back.send(crate::bus::optimistic::speculate(&bytes)).is_err(){break}
-+            });
-+            Pipe(tx,out)
-+        };
++        static PIPE:RefCell<Option<Pipe>>=const{RefCell::new(None)};
++    }
++    fn open() -> Pipe {
++        let (tx, rx) = sync_channel::<Vec<u8>>(1);
++        let (back, out) = sync_channel(1);
++        std::thread::spawn(move || {
++            while let Ok(bytes) = rx.recv() {
++                if back
++                    .send(crate::bus::optimistic::speculate(&bytes))
++                    .is_err()
++                {
++                    break;
++                }
++            }
++        });
++        Pipe(tx, out)
 +    }
 +    pub fn send(bytes: &[u8]) -> bool {
-+        PIPE.with(|p| p.0.try_send(bytes.to_vec()).is_ok())
++        PIPE.with_borrow_mut(|p| {
++            p.get_or_insert_with(open)
++                .0
++                .try_send(bytes.to_vec())
++                .is_ok()
++        })
 +    }
 +    pub fn receive() -> Vec<u8> {
-+        PIPE.with(|p| p.1.recv_timeout(Duration::from_secs(2)).unwrap_or_default())
++        PIPE.with_borrow(|p| {
++            p.as_ref()
++                .unwrap()
++                .1
++                .recv_timeout(Duration::from_secs(2))
++                .unwrap_or_default()
++        })
++    }
++    pub fn retire() {
++        // Drop both ends. A late Worker cannot publish to a new machine,
++        // even when it predicts exactly the same deadlines.
++        PIPE.set(None);
++    }
++    #[cfg(test)]
++    pub fn hold_worker() -> (Receiver<Vec<u8>>, SyncSender<Vec<u8>>) {
++        let (tx, rx) = sync_channel(1);
++        let (back, out) = sync_channel(1);
++        PIPE.set(Some(Pipe(tx, out)));
++        (rx, back)
 +    }
 +    pub fn ns() -> u64 {
 +        START.with(|t| t.elapsed().as_nanos() as u64)
@@ -517,6 +553,8 @@ new file mode 100644
 +        }
 +    }
 +    fn fail(&mut self) {
++        #[cfg(not(target_arch = "wasm32"))]
++        port::retire();
 +        self.stats[16] += 1;
 +        self.enabled = false;
 +        ENABLE.set(false);
@@ -671,7 +709,7 @@ new file mode 100644
 +    fn warm(store: bool, lean: bool) -> Machine {
 +        let mut m = Machine::new();
 +        let mut rom = vec![0; 524288];
-+        for v in rom[..512].chunks_exact_mut(4) {
++        for v in rom[..512].as_chunks_mut::<4>().0 {
 +            v.copy_from_slice(&CODE.to_be_bytes());
 +        }
 +        for sp in [4, 12] {
@@ -704,6 +742,80 @@ new file mode 100644
 +        m.fast_run_cpu(S, 512).unwrap();
 +        m
 +    }
++    #[cfg(not(target_arch = "wasm32"))]
++    #[test]
++    fn timeout_then_reenable_at_same_deadline() {
++        let mut old = warm(false, true);
++        let (requests, replies) = port::hold_worker();
++        optimistic(true);
++        let mut w = Window::new();
++        w.start(&old, 768);
++        let late = crate::bus::optimistic::speculate(&requests.try_recv().unwrap());
++        assert!(bincode::deserialize::<Vec<Delta>>(&late).unwrap().len() > 1);
++        w.slave(&mut old, 768).unwrap();
++        assert_eq!((w.stats[16], w.stats[3], w.stats[4]), (1, 0, 1));
++        assert!(!ENABLE.get());
++        let mut reference = warm(false, true);
++        reference.fast_run_cpu(S, 768).unwrap();
++        assert!(bincode::serialize(&old).unwrap() == bincode::serialize(&reference).unwrap());
++        drop(w);
++
++        let (mut a, mut b) = (warm(false, true), warm(false, true));
++        for m in [&mut a, &mut b] {
++            m.bus.write32(DATA, 0x4444).unwrap();
++        }
++        optimistic(true);
++        let disconnected = replies.send(late).is_err();
++        let mut w = Window::new();
++        w.start(&b, 768);
++        w.slave(&mut b, 768).unwrap();
++        a.fast_run_cpu(S, 768).unwrap();
++        assert_eq!(b.slave.state().r[4], 0x4444);
++        assert!(disconnected);
++        assert_eq!((w.stats[16], w.stats[3]), (0, 1));
++        assert!(bincode::serialize(&a).unwrap() == bincode::serialize(&b).unwrap());
++    }
++
++    #[test]
++    fn tied_external_loads_follow_master_first_order() {
++        // Both CPUs issue MOV.L @R15,R4 at clock zero and then sleep.
++        // Warm only the instruction line so the last shared owner identifies
++        // the second data grant. The timed Worker cannot grant either load.
++        let run = |enabled| {
++            let mut m = Machine::new();
++            let rom = vec![0; 524288];
++            m.reset(crate::Boot::ExternalBios(&rom)).unwrap();
++            m.set_fast_mode(true);
++            m.set_lean_cpu(false);
++            m.bus.set_slave_enabled(true);
++            m.bus.write32(CODE, 0x64f2_001b).unwrap();
++            m.bus.write32(HIGH_WRAM + 0x3000, 0x1111).unwrap();
++            m.bus.write32(HIGH_WRAM + 0x4000, 0x2222).unwrap();
++            for cpu in [Processor::Master, S] {
++                let mut bus = m.bus.for_cpu(cpu);
++                bus.write8(crate::cache::CCR, 1).unwrap();
++                assert_eq!(bus.read32(CODE).unwrap(), 0x64f2_001b);
++                m.bus.cpu_main_delay(cpu, 1);
++            }
++            m.cpu_reset_vectors = [None; 2];
++            m.cpu = Cpu::start(CODE, 0x26003000);
++            m.slave = Cpu::start(CODE, 0x26004000);
++            assert_eq!(m.cpu_ready, [0, 0]);
++            optimistic(enabled);
++            m.advance_frame().unwrap();
++            assert_eq!((m.cpu.state().r[4], m.slave.state().r[4]), (0x1111, 0x2222));
++            assert_eq!(m.bus.external_grant(), Some(S));
++            m
++        };
++        let a = run(false);
++        let b = run(true);
++        let stats = COUNTS.get();
++        assert_eq!(stats[3], 0);
++        assert!(stats[4] > 0 && stats[20] > 0, "{stats:?}");
++        assert_eq!(a.fast.time, b.fast.time);
++        assert!(bincode::serialize(&a).unwrap() == bincode::serialize(&b).unwrap());
++    }
++
 +    #[test]
 +    fn earliest_conflict_and_broken_guard() {
 +        for case in [
@@ -751,7 +863,19 @@ new file mode 100644
 +                        reason = 14
 +                    }
 +                    "grant" => {
-+                        m.bus.for_cpu(S).read32(0x26004000).unwrap();
++                        // Equal issue time, distinct uncached WRAM lines. The
++                        // relaxed scheduler grants the master before the slave.
++                        let at = m.fast.time[1];
++                        for (cpu, address) in [(Processor::Master, 0x26003000), (S, 0x26004000)] {
++                            m.bus.set_fast_cpu_time(cpu, at);
++                            m.bus.for_cpu(cpu).read32(address).unwrap();
++                            assert_eq!(m.bus.external_grant(), Some(cpu));
++                            assert!(m.bus.idle_probe(cpu).3 > 0);
++                        }
++                        assert_eq!(
++                            m.bus.fast_cpu_time(Processor::Master),
++                            m.bus.fast_cpu_time(S)
++                        );
 +                        reason = 13
 +                    }
 +                    "dma" => {
@@ -790,6 +914,7 @@ new file mode 100644
 +            }
 +            if reason != 0 {
 +                assert_eq!(w.stats[reason], 1, "{case} {:?}", w.stats);
++                assert_eq!((w.stats[3], w.stats[4]), (1, 1));
 +                assert!(w.stats[5] > 0)
 +            }
 +            assert!(
@@ -803,7 +928,7 @@ diff --git a/examples/optimistic.rs b/examples/optimistic.rs
 new file mode 100644
 --- /dev/null
 +++ b/examples/optimistic.rs
-@@ -0,0 +1,78 @@
+@@ -0,0 +1,98 @@
 +use saturn_rust::{Boot, Machine, counters, optimistic};
 +use std::time::Instant;
 +fn main() {
@@ -817,6 +942,7 @@ new file mode 100644
 +        "consumer",
 +        "writers",
 +        "dual-poll",
++        "shared-poll",
 +        "slave-raster",
 +        "sh7604",
 +        "dual-sh2",
@@ -833,6 +959,7 @@ new file mode 100644
 +            let (mut a, mut b) = (init(), init());
 +            let mut elapsed = [0u128; 2];
 +            let mut sum = [0u64; 26];
++            let mut previous = [0; 2];
 +            for f in 0..6 {
 +                for (on, m) in [(false, &mut a), (true, &mut b)] {
 +                    optimistic(on);
@@ -846,6 +973,17 @@ new file mode 100644
 +                assert_eq!(a.slave_state(), b.slave_state(), "{name} {lean} {f}");
 +                assert_eq!(a.cpu_state(), b.cpu_state());
 +                assert_eq!(a.clocks(), b.clocks());
++                if name == "shared-poll" {
++                    let [master, slave] = [a.cpu_state(), a.slave_state()];
++                    let turns = [master.r[12], slave.r[12]];
++                    assert!(
++                        turns[0] > previous[0] && turns[1] > previous[1],
++                        "{lean} {f} {turns:?}"
++                    );
++                    assert!(turns[0] >= turns[1] && turns[0] - turns[1] <= 1);
++                    assert!(master.r[11] > turns[0] && slave.r[11] > turns[1]);
++                    previous = turns;
++                }
 +                assert!(a.framebuffer() == b.framebuffer());
 +                assert!(a.drain_audio(8192) == b.drain_audio(8192));
 +                let (x, y) = (a.save_state().unwrap(), b.save_state().unwrap());
@@ -875,6 +1013,13 @@ new file mode 100644
 +            println!("{name} {lean} {elapsed:?} {sum:?}");
 +            if name == "cpu-dual" {
 +                assert!(sum[3] > 0)
++            }
++            if name == "shared-poll" {
++                println!(
++                    "turns {previous:?} polls {:?}",
++                    [a.cpu_state().r[11], a.slave_state().r[11]]
++                );
++                assert!(sum[6] > 0 && sum[4] > 0 && sum[2] > 0);
 +            }
 +            if name == "cpu-single" {
 +                assert_eq!(sum[6], 0)
@@ -970,7 +1115,7 @@ diff --git a/scripts/benchmark-player.mjs b/scripts/benchmark-player.mjs
        gpuDraws:s.gpuDraws-before.gpuDraws, uploads:s.uploads-before.uploads, uploadBytes:s.uploadBytes-before.uploadBytes,
        allocations:s.allocations-before.allocations, workerFrameBytes:s.frameBytes-before.frameBytes,
        audioBefore:audio,audioAfter:{...s.app.audio.stats},fps:(s.fields()-before.fields)*1000/elapsed,
-@@ -338,7 +370,11 @@
+@@ -338,7 +370,15 @@
      assert.equal(final.display.status, "", "CRT must render instead of falling back");
      assert(windows.every(window => window.gpuDraws >= window.fields && window.uploads === window.fields), "every field must be uploaded and drawn");
    }
@@ -978,6 +1123,10 @@ diff --git a/scripts/benchmark-player.mjs b/scripts/benchmark-player.mjs
 +  const [after,jit]=await report();
 +  if (after) assert.equal(after.errors,0);
 +  if (label.startsWith("B") && values.bios?.endsWith("-dual.bin")) assert(after.counters[3]>before.counters[3]);
++  if (label.startsWith("B") && values.bios?.endsWith("shared-poll.bin")) {
++    for (const i of [2,4,6]) assert(after.counters[i]>before.counters[i], "expected backoff, rollback and Worker jobs");
++    assert.equal(after.counters[16],before.counters[16]);
++  }
 +  const memory=await page.evaluate(()=>Object.values(playbackMeasurement.busy).map(d=>[d.worker,d.wasmBytes]));
 +  const result = { label, startup,before,after,memory,jit,initial,normalProductionUi:true,paced:!values.unpaced,cpuThrottle:throttle,throttledPages:throttled.size,localBiosProvided:Boolean(values.bios),localMediaProvided:Boolean(values.disc),AudioWorklet:true,notStrictPrivateStateDifferential:true,
      browser:browser.version(),displayFilter:values["display-filter"] ?? "default",hashes,warmup,fixedFields,inputEvents:events.length,windows,final,errors,

@@ -11,7 +11,7 @@ for (const [prefix,path] of [["/a",base],["",candidate]]) {
     assets.set(prefix+"/pkg/"+f,await readFile(path+"/pkg/"+f));
 }
 for (const f of ["slave.js","owner.js","oracle.js","capacity.js"]) assets.set("/"+f,await readFile(new URL(f,import.meta.url)));
-for (const f of ["cpu-dual","jit-dual","cpu-single","mixed-dual","reads","producer","consumer","writers","dual-poll","slave-raster","sh7604","dual-sh2"])
+for (const f of ["cpu-dual","jit-dual","cpu-single","mixed-dual","reads","producer","consumer","writers","dual-poll","shared-poll","slave-raster","sh7604","dual-sh2"])
   assets.set("/"+f,await readFile(guests+"/"+f+".bin"));
 assets.set("/","<!doctype html>");
 const server=createServer((req,res)=>{
@@ -27,7 +27,8 @@ try {
   const p=await browser.newPage();
   await p.goto("http://127.0.0.1:"+server.address().port);
   if (process.argv.includes("--capacity")) {
-    for (const name of ["cpu-dual","mixed-dual","producer","consumer","dual-poll","cpu-single","jit-dual"]) {
+    const workloads=["cpu-dual","mixed-dual","producer","consumer","dual-poll","shared-poll","cpu-single","jit-dual"];
+    for (const name of process.argv.includes("--shared-poll") ? ["shared-poll"] : workloads) {
       const warm=name==="jit-dual"?80:12;
       let reference;
       for(const arm of ["A","B","B","A"]){
@@ -40,6 +41,15 @@ try {
         reference??=row;
         for(const key of ["state","outputs","slave"]) assert.equal(row[key],reference[key],name+" "+key);
         if (arm==="B" && name.endsWith("-dual")) assert(row.commits>0);
+        if (name==="shared-poll") {
+          assert.deepEqual(row.turns, reference.turns);
+          assert.deepEqual(row.polls, reference.polls);
+          assert(row.turns.every((n,i)=>n>0 && row.polls[i]>n));
+          if (arm==="B") {
+            assert(row.jobs>0 && row.rollbacks>0 && row.cooldown>0 && !row.failed);
+            assert(row.predicted>0 && row.writes>0 && row.discardedClocks>0);
+          }
+        }
         console.log(JSON.stringify(row));
       }
     }
@@ -53,6 +63,7 @@ try {
     console.log(JSON.stringify({fault,rows}));
     for(const row of rows) {
       if(["failed","stale"].includes(fault))assert(row.errors===1 && row.commits===0);
+      else if (row.name==="shared-poll") assert(!row.errors && row.rollbacks>0);
       else if (row.name.endsWith("-dual"))assert(row.commits>0);
     }
   }

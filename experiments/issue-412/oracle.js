@@ -7,7 +7,7 @@ self.onmessage=async({data:fault})=>{
     await Promise.all([A.default(),B.default()]);
     await connect(fault);
     const rows=[];
-    for(const name of fault?["cpu-dual"]:["cpu-dual","jit-dual","mixed-dual","cpu-single","reads","producer","consumer","writers","dual-poll","slave-raster","sh7604","dual-sh2"]){
+    for(const name of fault?["cpu-dual"]:["cpu-dual","jit-dual","mixed-dual","cpu-single","reads","producer","consumer","writers","dual-poll","shared-poll","slave-raster","sh7604","dual-sh2"]){
       const rom=new Uint8Array(await (await fetch("/"+name)).arrayBuffer());
       for (const lean of fault?[true]:[true,false]){
         const before=report412().counters;
