@@ -1,0 +1,710 @@
+{
+  "delayed-prism-clean-observe64-1": {
+    "receipts": 120,
+    "streamOnly": [],
+    "rafOnly": [],
+    "neither": [
+      81,
+      90,
+      99,
+      108,
+      117,
+      126,
+      135,
+      144,
+      153,
+      162,
+      171,
+      180,
+      189,
+      198
+    ],
+    "both": 106
+  },
+  "delayed-prism-clean-observe64-2": {
+    "receipts": 120,
+    "streamOnly": [],
+    "rafOnly": [],
+    "neither": [
+      81,
+      82,
+      84,
+      87,
+      90,
+      91,
+      95,
+      99,
+      102,
+      104,
+      108,
+      114,
+      117,
+      122,
+      126,
+      135,
+      144,
+      153,
+      162,
+      171,
+      180,
+      189,
+      198
+    ],
+    "both": 97
+  },
+  "delayed-prism-clean-off-0": {
+    "receipts": 120,
+    "streamOnly": [],
+    "rafOnly": [],
+    "neither": [
+      81,
+      90,
+      99,
+      108,
+      117,
+      126,
+      135,
+      144,
+      153,
+      162,
+      171,
+      180,
+      189,
+      198,
+      199
+    ],
+    "both": 105
+  },
+  "delayed-prism-clean-off-3": {
+    "receipts": 120,
+    "streamOnly": [],
+    "rafOnly": [],
+    "neither": [
+      81,
+      82,
+      90,
+      99,
+      108,
+      112,
+      117,
+      126,
+      135,
+      144,
+      153,
+      162,
+      171,
+      180,
+      189,
+      198
+    ],
+    "both": 104
+  },
+  "delayed-sparse-clean-observe64-1": {
+    "receipts": 120,
+    "streamOnly": [],
+    "rafOnly": [],
+    "neither": [
+      81,
+      90,
+      99,
+      108,
+      117,
+      126,
+      135,
+      144,
+      153,
+      162,
+      171,
+      180,
+      189,
+      198
+    ],
+    "both": 106
+  },
+  "delayed-sparse-clean-observe64-2": {
+    "receipts": 120,
+    "streamOnly": [
+      91
+    ],
+    "rafOnly": [],
+    "neither": [
+      81,
+      82,
+      84,
+      87,
+      90,
+      95,
+      99,
+      106,
+      108,
+      117,
+      126,
+      135,
+      144,
+      153,
+      162,
+      171,
+      180,
+      189,
+      198
+    ],
+    "both": 100
+  },
+  "delayed-sparse-clean-off-0": {
+    "receipts": 120,
+    "streamOnly": [],
+    "rafOnly": [],
+    "neither": [
+      81,
+      90,
+      99,
+      108,
+      117,
+      126,
+      135,
+      144,
+      153,
+      162,
+      171,
+      180,
+      189,
+      190,
+      198,
+      199
+    ],
+    "both": 104
+  },
+  "delayed-sparse-clean-off-3": {
+    "receipts": 120,
+    "streamOnly": [],
+    "rafOnly": [],
+    "neither": [
+      81,
+      90,
+      99,
+      108,
+      117,
+      126,
+      135,
+      144,
+      153,
+      162,
+      171,
+      180,
+      189,
+      198
+    ],
+    "both": 106
+  },
+  "inputs-sparse-s-video-off-0": [
+    {
+      "id": 1,
+      "mask": 8,
+      "scheduled": 340,
+      "start": 1798214538259.6,
+      "status": "presented",
+      "forwarded": 1.099853515625,
+      "applied": 1.199951171875,
+      "field": 341,
+      "sampleMs": 15.39990234375,
+      "delay": 17.199951171875
+    },
+    {
+      "id": 2,
+      "mask": 0,
+      "scheduled": 348,
+      "start": 1798214538393.7,
+      "status": "presented",
+      "forwarded": 0.10009765625,
+      "applied": 0.10009765625,
+      "field": 349,
+      "sampleMs": 14.199951171875,
+      "delay": 15.900146484375
+    },
+    {
+      "id": 3,
+      "mask": 8,
+      "scheduled": 356,
+      "start": 1798214538526.6,
+      "status": "presented",
+      "forwarded": 0,
+      "applied": -0.10009765625,
+      "field": 357,
+      "sampleMs": 14.89990234375,
+      "delay": 16.599853515625
+    },
+    {
+      "id": 4,
+      "mask": 0,
+      "scheduled": 364,
+      "start": 1798214538660.3,
+      "status": "presented",
+      "forwarded": 0.099853515625,
+      "applied": 0,
+      "field": 365,
+      "sampleMs": 14.800048828125,
+      "delay": 16.5
+    },
+    {
+      "id": 5,
+      "mask": 8,
+      "scheduled": 372,
+      "start": 1798214538793.3,
+      "status": "presented",
+      "forwarded": 0.099853515625,
+      "applied": 0,
+      "field": 373,
+      "sampleMs": 15.699951171875,
+      "delay": 17.39990234375
+    },
+    {
+      "id": 6,
+      "mask": 0,
+      "scheduled": 380,
+      "start": 1798214538927.2,
+      "status": "presented",
+      "forwarded": 0,
+      "applied": -0.099853515625,
+      "field": 381,
+      "sampleMs": 14,
+      "delay": 15.699951171875
+    },
+    {
+      "id": 7,
+      "mask": 8,
+      "scheduled": 388,
+      "start": 1798214539061.1,
+      "status": "presented",
+      "forwarded": 0,
+      "applied": -0.10009765625,
+      "field": 389,
+      "sampleMs": 14.099853515625,
+      "delay": 15.7998046875
+    },
+    {
+      "id": 8,
+      "mask": 0,
+      "scheduled": 396,
+      "start": 1798214539194.1,
+      "status": "presented",
+      "forwarded": 0.099853515625,
+      "applied": 0,
+      "field": 397,
+      "sampleMs": 15.39990234375,
+      "delay": 17.099853515625
+    }
+  ],
+  "inputs-sparse-s-video-off-3": [
+    {
+      "id": 1,
+      "mask": 8,
+      "scheduled": 340,
+      "start": 1798214560093.2002,
+      "status": "presented",
+      "forwarded": 0.199951171875,
+      "applied": 0.39990234375,
+      "field": 341,
+      "sampleMs": 15.39990234375,
+      "delay": 16.699951171875
+    },
+    {
+      "id": 2,
+      "mask": 0,
+      "scheduled": 348,
+      "start": 1798214560227.3,
+      "status": "presented",
+      "forwarded": 0,
+      "applied": 0.099853515625,
+      "field": 349,
+      "sampleMs": 15.699951171875,
+      "delay": 16.800048828125
+    },
+    {
+      "id": 3,
+      "mask": 8,
+      "scheduled": 356,
+      "start": 1798214560361.1,
+      "status": "presented",
+      "forwarded": 0,
+      "applied": 0.099853515625,
+      "field": 357,
+      "sampleMs": 15,
+      "delay": 16.199951171875
+    },
+    {
+      "id": 4,
+      "mask": 0,
+      "scheduled": 364,
+      "start": 1798214560494.2002,
+      "status": "presented",
+      "forwarded": 0.099853515625,
+      "applied": 0.19970703125,
+      "field": 365,
+      "sampleMs": 15.599853515625,
+      "delay": 16.699951171875
+    },
+    {
+      "id": 5,
+      "mask": 8,
+      "scheduled": 372,
+      "start": 1798214560628.5,
+      "status": "presented",
+      "forwarded": 0,
+      "applied": 0.10009765625,
+      "field": 373,
+      "sampleMs": 15.60009765625,
+      "delay": 16.7001953125
+    },
+    {
+      "id": 6,
+      "mask": 0,
+      "scheduled": 380,
+      "start": 1798214560761.8,
+      "status": "presented",
+      "forwarded": 0,
+      "applied": 0.099853515625,
+      "field": 381,
+      "sampleMs": 16.300048828125,
+      "delay": 17.400146484375
+    },
+    {
+      "id": 7,
+      "mask": 8,
+      "scheduled": 388,
+      "start": 1798214560895.3,
+      "status": "presented",
+      "forwarded": 0,
+      "applied": 0.199951171875,
+      "field": 389,
+      "sampleMs": 17,
+      "delay": 18
+    },
+    {
+      "id": 8,
+      "mask": 0,
+      "scheduled": 396,
+      "start": 1798214561029.7002,
+      "status": "presented",
+      "forwarded": 0,
+      "applied": 0.19970703125,
+      "field": 397,
+      "sampleMs": 16.69970703125,
+      "delay": 17.699951171875
+    }
+  ],
+  "inputs-sparse-s-video-rows64-1": [
+    {
+      "id": 1,
+      "mask": 8,
+      "scheduled": 340,
+      "start": 1798214545618.3,
+      "status": "presented",
+      "forwarded": 0.199951171875,
+      "applied": 0.2998046875,
+      "field": 341,
+      "sampleMs": 16.7998046875,
+      "delay": 18.5
+    },
+    {
+      "id": 2,
+      "mask": 0,
+      "scheduled": 348,
+      "start": 1798214545750.6,
+      "status": "presented",
+      "forwarded": 0,
+      "applied": 0.099853515625,
+      "field": 349,
+      "sampleMs": 13.599853515625,
+      "delay": 15.39990234375
+    },
+    {
+      "id": 3,
+      "mask": 8,
+      "scheduled": 356,
+      "start": 1798214545884.3,
+      "status": "presented",
+      "forwarded": 0,
+      "applied": 0.099853515625,
+      "field": 357,
+      "sampleMs": 17.5,
+      "delay": 19.60009765625
+    },
+    {
+      "id": 4,
+      "mask": 0,
+      "scheduled": 364,
+      "start": 1798214546021.4001,
+      "status": "presented",
+      "forwarded": 0,
+      "applied": -0.000244140625,
+      "field": 365,
+      "sampleMs": 14.599853515625,
+      "delay": 16.199951171875
+    },
+    {
+      "id": 5,
+      "mask": 8,
+      "scheduled": 372,
+      "start": 1798214546154.9001,
+      "status": "presented",
+      "forwarded": 0.099853515625,
+      "applied": 0.099853515625,
+      "field": 373,
+      "sampleMs": 14.39990234375,
+      "delay": 16.2998046875
+    },
+    {
+      "id": 6,
+      "mask": 0,
+      "scheduled": 380,
+      "start": 1798214546287.3,
+      "status": "presented",
+      "forwarded": 0,
+      "applied": 0,
+      "field": 381,
+      "sampleMs": 14.39990234375,
+      "delay": 16.300048828125
+    },
+    {
+      "id": 7,
+      "mask": 8,
+      "scheduled": 388,
+      "start": 1798214546421.2,
+      "status": "presented",
+      "forwarded": 0,
+      "applied": 0,
+      "field": 389,
+      "sampleMs": 14.5,
+      "delay": 16
+    },
+    {
+      "id": 8,
+      "mask": 0,
+      "scheduled": 396,
+      "start": 1798214546554.1,
+      "status": "presented",
+      "forwarded": 0.099853515625,
+      "applied": 0.099853515625,
+      "field": 397,
+      "sampleMs": 14.7998046875,
+      "delay": 16.5
+    }
+  ],
+  "inputs-sparse-s-video-rows64-2": [
+    {
+      "id": 1,
+      "mask": 8,
+      "scheduled": 340,
+      "start": 1798214552890.3,
+      "status": "presented",
+      "forwarded": 0.199951171875,
+      "applied": 0.199951171875,
+      "field": 341,
+      "sampleMs": 12.89990234375,
+      "delay": 14.39990234375
+    },
+    {
+      "id": 2,
+      "mask": 0,
+      "scheduled": 348,
+      "start": 1798214553021.5,
+      "status": "presented",
+      "forwarded": 0,
+      "applied": 0.099853515625,
+      "field": 349,
+      "sampleMs": 17.800048828125,
+      "delay": 19.599853515625
+    },
+    {
+      "id": 3,
+      "mask": 8,
+      "scheduled": 356,
+      "start": 1798214553152.9,
+      "status": "presented",
+      "forwarded": 0.10009765625,
+      "applied": 0.10009765625,
+      "field": 357,
+      "sampleMs": 16.800048828125,
+      "delay": 18.300048828125
+    },
+    {
+      "id": 4,
+      "mask": 0,
+      "scheduled": 364,
+      "start": 1798214553287.9,
+      "status": "presented",
+      "forwarded": 0,
+      "applied": 0.10009765625,
+      "field": 365,
+      "sampleMs": 17.300048828125,
+      "delay": 18.800048828125
+    },
+    {
+      "id": 5,
+      "mask": 8,
+      "scheduled": 372,
+      "start": 1798214553424,
+      "status": "presented",
+      "forwarded": 0.099853515625,
+      "applied": 0.099853515625,
+      "field": 373,
+      "sampleMs": 12.699951171875,
+      "delay": 14.300048828125
+    },
+    {
+      "id": 6,
+      "mask": 0,
+      "scheduled": 380,
+      "start": 1798214553556.9,
+      "status": "presented",
+      "forwarded": 0,
+      "applied": 0.10009765625,
+      "field": 381,
+      "sampleMs": 12.199951171875,
+      "delay": 14.800048828125
+    },
+    {
+      "id": 7,
+      "mask": 8,
+      "scheduled": 388,
+      "start": 1798214553688.3,
+      "status": "presented",
+      "forwarded": 0,
+      "applied": 0,
+      "field": 389,
+      "sampleMs": 15.099853515625,
+      "delay": 16.599853515625
+    },
+    {
+      "id": 8,
+      "mask": 0,
+      "scheduled": 396,
+      "start": 1798214553824,
+      "status": "presented",
+      "forwarded": 0.099853515625,
+      "applied": 0.099853515625,
+      "field": 397,
+      "sampleMs": 15,
+      "delay": 16.699951171875
+    }
+  ],
+  "markers-prism-clean-observe64-1": {
+    "receipts": 120,
+    "streamOnly": [],
+    "rafOnly": [],
+    "neither": [
+      83,
+      90,
+      93,
+      98,
+      101,
+      104,
+      112,
+      117,
+      120,
+      122,
+      125,
+      139,
+      148,
+      185,
+      191,
+      197
+    ],
+    "both": 104
+  },
+  "markers-prism-clean-observe64-2": {
+    "receipts": 120,
+    "streamOnly": [
+      132,
+      174
+    ],
+    "rafOnly": [],
+    "neither": [
+      131,
+      138,
+      146,
+      148,
+      156,
+      163,
+      165,
+      169,
+      173,
+      178
+    ],
+    "both": 108
+  },
+  "markers-prism-clean-off-0": {
+    "receipts": 120,
+    "streamOnly": [],
+    "rafOnly": [],
+    "neither": [
+      84,
+      91
+    ],
+    "both": 118
+  },
+  "markers-prism-clean-off-3": {
+    "receipts": 120,
+    "streamOnly": [],
+    "rafOnly": [],
+    "neither": [
+      82,
+      85
+    ],
+    "both": 118
+  },
+  "markers-sparse-clean-observe64-1": {
+    "receipts": 120,
+    "streamOnly": [
+      80
+    ],
+    "rafOnly": [],
+    "neither": [
+      82,
+      87,
+      91,
+      99,
+      103,
+      108,
+      145
+    ],
+    "both": 112
+  },
+  "markers-sparse-clean-observe64-2": {
+    "receipts": 120,
+    "streamOnly": [
+      112
+    ],
+    "rafOnly": [],
+    "neither": [
+      80,
+      84,
+      87,
+      93,
+      111,
+      143
+    ],
+    "both": 113
+  },
+  "markers-sparse-clean-off-0": {
+    "receipts": 120,
+    "streamOnly": [],
+    "rafOnly": [],
+    "neither": [
+      81,
+      84,
+      86,
+      89,
+      100,
+      116
+    ],
+    "both": 114
+  },
+  "markers-sparse-clean-off-3": {
+    "receipts": 120,
+    "streamOnly": [],
+    "rafOnly": [],
+    "neither": [],
+    "both": 120
+  }
+}
