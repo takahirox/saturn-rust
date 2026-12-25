@@ -5954,20 +5954,56 @@ mod settled_dmac_grant_tests {
     /// (TVMD, cycle patterns, destination offset, starting line, video
     /// transport, stride, refresh timer)
     type Upload = (u16, [u16; 4], u32, u16, bool, u32, Option<(u32, u32)>);
+    const BSC: u32 = 0xFFFF_FFE0;
+    /// What surrounds an upload.
+    #[derive(Clone, Copy, Debug, PartialEq)]
+    enum Board {
+        Plain,
+        /// CS3 as the BIOS leaves it: synchronous DRAM, refreshed.
+        Retail,
+        /// The line renderer relaxed playback runs with.
+        Lines,
+        /// A 16-bit High Work RAM: each longword read is two beats.
+        Narrow,
+        /// The memory enters self-refresh during the upload, and leaves it.
+        SelfRefresh,
+        /// A CPU holds the bus lock for stretches of the upload.
+        Locked,
+        /// A second upload follows on the channel, between two longwords
+        /// of VRAM, while the read-ahead of the first still stands.
+        Again,
+    }
     /// An SCU upload of 3072 bytes from High Work RAM into VDP2 VRAM,
     /// begun in the middle of a line. NBG0 shows the start of VRAM as an
     /// opaque 512-dot RGB bitmap, so each written halfword is one dot.
-    fn bitmap_upload(single: bool, case: Upload) -> Bus {
+    fn bitmap_upload(single: bool, case: Upload, board: Board) -> Bus {
         use crate::devices::VDP2;
-        const BSC: u32 = 0xFFFF_FFE0;
         let (mode, cycles, offset, line, transport, stride, refresh) = case;
         let mut bus = Bus::default();
+        if board == Board::Lines {
+            bus.set_fast_video(true);
+        }
         if transport {
             assert!(bus.enable_video_transport(true));
         }
         bus.set_fast_running(true);
         bus.transactions.single_dma_beat = single;
-        bus.onchip[0].write32(BSC + 4, 0xA55A_00FC).unwrap();
+        let width = if board == Board::Narrow { 0xBC } else { 0xFC };
+        bus.onchip[0].write32(BSC + 4, 0xA55A_0000 | width).unwrap();
+        if board == Board::Retail {
+            for (register, value) in [
+                (0, 0x03F1),
+                (8, 0x5555),
+                (12, 0x0078),
+                (24, 0x36),
+                (20, 0),
+                (16, 0x08),
+            ] {
+                bus.onchip[0]
+                    .write32(BSC + register, 0xA55A_0000 | value)
+                    .unwrap();
+            }
+        }
         if let Some((control, compare)) = refresh {
             bus.onchip[0].write32(BSC, 0xA55A_0000 | control).unwrap();
             bus.onchip[0].write32(BSC + 12, 0xA55A_0048).unwrap();
@@ -6011,33 +6047,257 @@ mod settled_dmac_grant_tests {
         }
         bus
     }
-    /// A span composes the line up to the beam before its writes. With one
-    /// access timing in eight the beam overtakes the writes: a dot written
-    /// behind it shows a field later, as with single beats, wherever on the
-    /// line the transfer starts and whichever beat ends a window.
+    /// The flush of a span is the only one before its writes when a CPU
+    /// has changed the width of the picture since the last write of the
+    /// upload: the dots left of the beam are composed again from the start
+    /// of the line, and must not show what the span is about to write. The
+    /// slice before ends on a unit, so the span is the first thing the bus
+    /// does.
     #[test]
     fn relaxed_scu_vram_upload_composes_the_line_before_its_writes() {
-        let mut taken = 0;
-        for dot in 200..330 {
-            let case = (0x8000, RARE, ROW + 2 * dot, 100, false, 0x101, None);
+        use crate::devices::VDP2;
+        let make = |single, lines, journal| {
+            let mut bus = Bus::default();
+            if lines {
+                bus.set_fast_video(true);
+            }
+            if journal {
+                assert!(bus.enable_video_journal(true));
+            }
+            bus.set_fast_running(true);
+            bus.transactions.single_dma_beat = single;
+            bus.onchip[0].write32(BSC + 4, 0xA55A_00FC).unwrap();
+            // NBG0 reads its bitmap at T0 to T3 of bank A; the CPU has
+            // the rest.
+            for (register, value) in [
+                (0, 0x8000),
+                (0x20, 0x0101),
+                (0x28, 0x0032),
+                (0xF8, 7),
+                (0x78, 1),
+                (0x7C, 1),
+                (0x10, 0x4444),
+                (0x12, 0xEEEE),
+                (0x18, 0xEEEE),
+                (0x1A, 0xEEEE),
+            ] {
+                bus.write16(VDP2 + register, value).unwrap();
+            }
+            while bus.raster.fields == 0 || bus.raster.line != 100 {
+                bus.fast_advance(64).unwrap();
+            }
+            bus.fast_advance(1100).unwrap();
+            assert_eq!(bus.raster.line, 100);
+            for k in 0..256 {
+                bus.write32(HIGH_WRAM + 4 * k, 0xFFFF_FFFF).unwrap();
+            }
+            for (register, value) in [
+                (0, HIGH_WRAM),
+                (4, VRAM + ROW),
+                (8, 1024),
+                (12, 0x101),
+                (20, 7),
+                (16, 0x101),
+            ] {
+                bus.write32(SCU + register, value).unwrap();
+            }
+            bus
+        };
+        let mut lit = 0;
+        for (lines, journal) in [(false, false), (true, false), (true, true), (false, true)] {
             let (mut candidate, mut reference) =
-                (bitmap_upload(false, case), bitmap_upload(true, case));
-            for step in 0.. {
-                let clocks = if step % 6 == 5 { 64 } else { 1 };
-                candidate.fast_advance(clocks).unwrap();
-                reference.fast_advance(clocks).unwrap();
-                assert_eq!(candidate.main_clocks, reference.main_clocks);
-                if reference.raster.line > 101 {
+                (make(false, lines, journal), make(true, lines, journal));
+            // Single clocks to the end of the third unit: no beat is active.
+            let mut units = 0;
+            while units < 3 {
+                for bus in [&mut candidate, &mut reference] {
+                    bus.fast_advance(1).unwrap();
+                }
+                let transactions = &candidate.transactions;
+                units += u32::from(
+                    transactions.active.is_none()
+                        && candidate
+                            .scu
+                            .b_bus_words(transactions.scu_read_ahead, VRAM..VRAM + 0x80000)
+                            .is_some(),
+                );
+                assert!(candidate.main_clocks < reference.main_clocks + 200);
+            }
+            assert_eq!(candidate.transactions.scu_vram_words, 0);
+            assert!(candidate.transactions.active == reference.transactions.active);
+            // The CPU selects the 352-dot picture between two slices.
+            for bus in [&mut candidate, &mut reference] {
+                bus.write16(VDP2, 0x8001).unwrap();
+                bus.fast_advance(64).unwrap();
+            }
+            assert!(candidate.transactions.scu_vram_words > 10);
+            assert_eq!(candidate.main_clocks, reference.main_clocks);
+            // The picture of the field of the upload.
+            let fields = reference.raster.fields;
+            while reference.raster.line < 230 {
+                for bus in [&mut candidate, &mut reference] {
+                    bus.fast_advance(256).unwrap();
+                }
+            }
+            assert_eq!(reference.raster.fields, fields);
+            assert_eq!(candidate.main_clocks, reference.main_clocks);
+            assert_eq!(candidate.raster.counters(), reference.raster.counters());
+            assert!(candidate.vdp2.vram == reference.vdp2.vram);
+            let [a, b] = [&candidate, &reference].map(|bus| {
+                bus.queued_framebuffer()
+                    .unwrap_or_else(|| bus.vdp2.scanout(&bus.vdp1))
+                    .unwrap()
+            });
+            assert!(a == b, "line renderer {lines}, journal {journal}");
+            lit += b.chunks(4).filter(|dot| dot[..3] != [0, 0, 0]).count();
+        }
+        assert!(lit > 0);
+    }
+    /// One upload as whole longwords and as single beats, compared at
+    /// every cut. Returns the longwords taken in spans, the spans whose
+    /// writes waited and the pictures compared.
+    fn compare_upload(case: Upload, board: Board) -> (u64, u64, u32) {
+        let (mode, cycles, offset, _, transport, stride, _) = case;
+        let (mut candidate, mut reference) = (
+            bitmap_upload(false, case, board),
+            bitmap_upload(true, case, board),
+        );
+        let mut renderers = [
+            super::super::video_queue::Renderer::default(),
+            super::super::video_queue::Renderer::default(),
+        ];
+        let window = offset as usize & !0xFFF;
+        let window = window..(window + 0x2000).min(0x80000);
+        let picture = |bus: &Bus| {
+            bus.queued_framebuffer()
+                .unwrap_or_else(|| bus.vdp2.framebuffer())
+                .ok()
+        };
+        let blank = picture(&candidate);
+        // The pictures are compared until the field after the transfer
+        // has been composed.
+        let shown = offset >> 10 == 100;
+        let (mut done, mut pictures) = (None, 0);
+        let mut again = board == Board::Again;
+        for step in 0..40_000 {
+            let clocks = if done.is_some() {
+                256
+            } else {
+                [1, 3, 4, 11, 17, 2, 64, 256][step % 8]
+            };
+            for (bus, renderer) in [&mut candidate, &mut reference]
+                .into_iter()
+                .zip(&mut renderers)
+            {
+                if step == 40 {
+                    // A new, higher-priority channel can preempt the upload.
+                    for (offset, value) in [
+                        (0, HIGH_WRAM + 2048),
+                        (4, VRAM + offset + 0x1400),
+                        (8, 64),
+                        (12, stride),
+                        (20, 7),
+                        (16, 0x101),
+                    ] {
+                        bus.write32(SCU + 0x40 + offset, value).unwrap();
+                    }
+                }
+                if step % 23 == 9 {
+                    // An SH-2 used the external bus since the last beat.
+                    bus.claim_external_bus(Processor::Slave);
+                }
+                match (board, step % 61) {
+                    // MCR: self-refresh, and the refresh of the case again.
+                    (Board::SelfRefresh, 20) => {
+                        bus.onchip[0].write32(BSC + 12, 0xA55A_004C).unwrap()
+                    }
+                    (Board::SelfRefresh, 27) => {
+                        bus.onchip[0].write32(BSC + 12, 0xA55A_0048).unwrap()
+                    }
+                    (Board::Locked, 14) => bus.transactions.lock = Some(Processor::Master),
+                    (Board::Locked, 33) => bus.transactions.lock = None,
+                    _ => {}
+                }
+                bus.fast_advance(clocks).unwrap();
+                for chunk in bus.take_video_chunks() {
+                    renderer.replay_bytes(&chunk).unwrap();
+                }
+                if transport {
+                    assert!(renderer.vram()[window.clone()] == bus.vdp2.vram[window.clone()]);
+                }
+            }
+            assert_eq!(candidate.main_clocks, reference.main_clocks, "{step}");
+            assert_eq!(candidate.raster.counters(), reference.raster.counters());
+            assert!(candidate.transactions.active == reference.transactions.active);
+            assert!(candidate.same_active_cpu_transfers(&reference));
+            assert_eq!(candidate.external_owner, reference.external_owner);
+            candidate.onchip[0].assert_cached_read_bus_matches(&reference.onchip[0]);
+            assert_eq!(candidate.fast_vdp1_busy, reference.fast_vdp1_busy);
+            assert_eq!(candidate.fast_writes, reference.fast_writes);
+            assert!(candidate.vdp2.vram[window.clone()] == reference.vdp2.vram[window.clone()]);
+            assert_eq!(
+                candidate.transactions.scu_read_ahead,
+                reference.transactions.scu_read_ahead
+            );
+            assert_eq!(
+                candidate.sound_rendezvous.next_id,
+                reference.sound_rendezvous.next_id
+            );
+            for offset in [0, 4, 0x40, 0x44, 0x7c, 0xa4] {
+                assert_eq!(
+                    candidate.read32(SCU + offset),
+                    reference.read32(SCU + offset)
+                );
+            }
+            for register in [0, 8, 12, 16, 20, 24] {
+                assert_eq!(
+                    candidate.onchip[0].read32(BSC + register).ok(),
+                    reference.onchip[0].read32(BSC + register).ok()
+                );
+            }
+            if shown && step % 8 == 7 {
+                let [a, b] = if transport {
+                    [&renderers[0], &renderers[1]].map(|r| r.framebuffer().ok())
+                } else {
+                    [&candidate, &reference].map(picture)
+                };
+                assert!(a == b, "{board:?} {mode:#x} {cycles:x?} {offset:#x} {step}");
+                pictures += u32::from(a.is_some() && a != blank);
+            }
+            if again && !reference.scu.dma_pending() {
+                again = false;
+                assert_ne!(reference.transactions.scu_read_ahead[0], 0);
+                for bus in [&mut candidate, &mut reference] {
+                    for (register, value) in [
+                        (0, HIGH_WRAM + 1024),
+                        (4, VRAM + offset + 0x1802),
+                        (8, 1024),
+                        (16, 0x101),
+                    ] {
+                        bus.write32(SCU + register, value).unwrap();
+                    }
+                }
+            }
+            if !reference.scu.dma_pending() {
+                let fields = reference.raster.fields;
+                if !shown || *done.get_or_insert(fields) + 2 <= fields {
                     break;
                 }
             }
-            assert!(
-                candidate.vdp2.framebuffer() == reference.vdp2.framebuffer(),
-                "{dot}"
-            );
-            taken += candidate.transactions.scu_vram_words;
         }
-        assert!(taken > 0);
+        assert!(!candidate.scu.dma_pending() && !again);
+        assert_eq!(candidate.read32(SCU + 0xa4).unwrap() & 0xa00, 0xa00);
+        assert!(candidate.vdp2.vram == reference.vdp2.vram);
+        if transport {
+            assert!(renderers[0].vram() == &candidate.vdp2.vram[..]);
+        }
+        assert_eq!(reference.transactions.scu_vram_words, 0);
+        (
+            candidate.transactions.scu_vram_words,
+            // A span whose writes wait takes more than three clocks a word.
+            u64::from(candidate.transactions.scu_vram_waited),
+            pictures,
+        )
     }
     /// An SCU transfer from High Work RAM into VDP2 VRAM takes whole
     /// longwords and equals the single beats at every cut: in a bank the
@@ -6086,106 +6346,53 @@ mod settled_dmac_grant_tests {
             (0x8000, RARE, AHEAD, 100, true, 0x101, None, true),
         ] {
             let case = (mode, cycles, offset, line, transport, stride, refresh);
-            let (mut candidate, mut reference) =
-                (bitmap_upload(false, case), bitmap_upload(true, case));
-            let mut renderers = [
-                super::super::video_queue::Renderer::default(),
-                super::super::video_queue::Renderer::default(),
-            ];
-            let window = offset as usize & !0xFFF;
-            let window = window..(window + 0x2000).min(0x80000);
-            let blank = candidate.vdp2.framebuffer().ok();
-            // The pictures are compared until the field after the
-            // transfer has been composed.
-            let shown = offset >> 10 == 100;
-            let mut done = None;
-            for step in 0..40_000 {
-                let clocks = if done.is_some() {
-                    256
-                } else {
-                    [1, 3, 4, 11, 17, 2, 64, 256][step % 8]
-                };
-                for (bus, renderer) in [&mut candidate, &mut reference]
-                    .into_iter()
-                    .zip(&mut renderers)
-                {
-                    if step == 40 {
-                        // A new, higher-priority channel can preempt the upload.
-                        for (offset, value) in [
-                            (0, HIGH_WRAM + 2048),
-                            (4, VRAM + offset + 0x1400),
-                            (8, 64),
-                            (12, stride),
-                            (20, 7),
-                            (16, 0x101),
-                        ] {
-                            bus.write32(SCU + 0x40 + offset, value).unwrap();
-                        }
-                    }
-                    if step % 23 == 9 {
-                        // An SH-2 used the external bus since the last beat.
-                        bus.claim_external_bus(Processor::Slave);
-                    }
-                    bus.fast_advance(clocks).unwrap();
-                    for chunk in bus.take_video_chunks() {
-                        renderer.replay_bytes(&chunk).unwrap();
-                    }
-                    if transport {
-                        assert!(renderer.vram()[window.clone()] == bus.vdp2.vram[window.clone()]);
-                    }
-                }
-                assert_eq!(candidate.main_clocks, reference.main_clocks, "{step}");
-                assert_eq!(candidate.raster.counters(), reference.raster.counters());
-                assert!(candidate.transactions.active == reference.transactions.active);
-                assert!(candidate.same_active_cpu_transfers(&reference));
-                assert_eq!(candidate.external_owner, reference.external_owner);
-                candidate.onchip[0].assert_cached_read_bus_matches(&reference.onchip[0]);
-                assert_eq!(candidate.fast_vdp1_busy, reference.fast_vdp1_busy);
-                assert_eq!(candidate.fast_writes, reference.fast_writes);
-                assert!(candidate.vdp2.vram[window.clone()] == reference.vdp2.vram[window.clone()]);
-                assert_eq!(
-                    candidate.transactions.scu_read_ahead,
-                    reference.transactions.scu_read_ahead
-                );
-                assert_eq!(
-                    candidate.sound_rendezvous.next_id,
-                    reference.sound_rendezvous.next_id
-                );
-                for offset in [0, 4, 0x40, 0x44, 0x7c, 0xa4] {
-                    assert_eq!(
-                        candidate.read32(SCU + offset),
-                        reference.read32(SCU + offset)
-                    );
-                }
-                if shown && step % 8 == 7 {
-                    let [a, b] = if transport {
-                        [&renderers[0], &renderers[1]].map(|r| r.framebuffer().ok())
-                    } else {
-                        [&candidate, &reference].map(|bus| bus.vdp2.framebuffer().ok())
-                    };
-                    assert!(a == b, "{mode:#x} {cycles:x?} {offset:#x} {step}");
-                    pictures += u32::from(a.is_some() && a != blank);
-                }
-                if !reference.scu.dma_pending() {
-                    let fields = reference.raster.fields;
-                    if !shown || *done.get_or_insert(fields) + 2 <= fields {
-                        break;
-                    }
-                }
-            }
-            assert!(!candidate.scu.dma_pending());
-            assert_eq!(candidate.read32(SCU + 0xa4).unwrap() & 0xa00, 0xa00);
-            let words = candidate.transactions.scu_vram_words;
+            let (words, waits, shown) = compare_upload(case, Board::Plain);
             assert_eq!(words > 0, eligible, "{mode:#x} {cycles:x?} {offset:#x}");
-            assert_eq!(reference.transactions.scu_vram_words, 0);
             taken += words;
-            // A span whose writes wait takes more than three clocks a word.
-            waited += u64::from(candidate.transactions.scu_vram_waited);
+            waited += waits;
+            pictures += shown;
         }
         assert!(
             taken > 5000 && waited > 0 && pictures > 0,
             "{taken} {waited} {pictures}"
         );
+    }
+    /// The upload equals the single beats with the memory set-up every
+    /// retail title runs under and with the line renderer of relaxed
+    /// playback, and its spans decline where a beat would not start as
+    /// they assume: a High Work RAM read in two beats, a memory in
+    /// self-refresh, a CPU that holds the bus lock, a transfer that does
+    /// not stand on a longword.
+    #[test]
+    fn relaxed_scu_vram_upload_follows_the_board_around_it() {
+        for (board, eligible) in [
+            (Board::Retail, true),
+            (Board::Lines, true),
+            (Board::Narrow, false),
+            (Board::SelfRefresh, true),
+            (Board::Locked, true),
+            (Board::Again, true),
+        ] {
+            let refresh = (board == Board::SelfRefresh).then_some((4, 40));
+            let (mut taken, mut pictures) = (0, 0);
+            for (cycles, offset, transport) in [
+                (SHOWN, ROW, false),
+                (SHOWN, ROW, true),
+                (RARE, AHEAD, false),
+                (MIXED, 0x3_FE00, true),
+                (OPEN, 0x100, false),
+            ] {
+                let case = (0x8000, cycles, offset, 100, transport, 0x101, refresh);
+                let (words, _, shown) = compare_upload(case, board);
+                assert_eq!(words > 0, eligible, "{board:?} {cycles:x?} {offset:#x}");
+                taken += words;
+                pictures += shown;
+            }
+            assert!(
+                pictures > 0 && (taken > 1000 || !eligible),
+                "{board:?} {taken}"
+            );
+        }
     }
     /// The whole longwords of an upload stop at the end of VDP1 VRAM: the
     /// framebuffer behind it is another port.

@@ -10081,19 +10081,47 @@ bus state, the read-ahead credits, the sound rendezvous identifiers, SCU
 registers and VRAM, on the board and as the renderer replays it. Six
 cases show the destination as a bitmap screen and compare the composed
 picture until the field after the transfer.
-`relaxed_scu_vram_upload_composes_the_line_before_its_writes` starts the
-upload at 130 places on the line being drawn, under one access timing in
-eight, and compares the picture of that line.
-`relaxed_scu_upload_stops_at_the_end_of_vdp1_vram` covers the shared
-bound of the VDP1 path. Sixteen of nineteen deliberate faults fail a
-test. Three pass:
+`relaxed_scu_vram_upload_follows_the_board_around_it` repeats five of
+them with CS3 as the BIOS sets it up (synchronous DRAM, refreshed), with
+the line renderer relaxed playback runs with, with a 16-bit High Work
+RAM, with a memory that enters and leaves self-refresh, with a CPU that
+holds the bus lock for stretches, and with a second upload that follows
+on the channel between two longwords while the read-ahead of the first
+still stands; the BSC's registers are compared too, and all of VRAM at
+the end. `relaxed_scu_vram_upload_composes_the_line_before_its_writes`
+changes the width of the picture between two slices of an upload, so
+that the span's flush is the only one before its writes, and compares
+the picture of that field with and without the line renderer and the
+video journal. `relaxed_scu_upload_stops_at_the_end_of_vdp1_vram` covers
+the shared bound of the VDP1 path.
 
-- a read-ahead credit of two clocks instead of twice the write, and
-  leaving the other channels' credits alone: the credit is only tested
-  for zero and taken by the read that follows the span, and a channel
-  can only reach a span after a write of its own cleared the others;
-- leaving out the flush before the span. The single beats flush before
-  each write and the span does it once. The same omission in the block
-  path of #374 passes its tests too: the operands of the dots between
-  the last flush and the beam were acquired by the clock, and no case
-  was found in which the later VRAM contents reach them.
+Twenty-five of twenty-seven deliberate faults fail a test, eight of them
+taken from the independent review (the lock, self-refresh and bus-width
+conditions, the flush left out or moved behind the writes, a source
+access not marked as the last of its cycle, and the two alignment
+conditions). Two pass, and change nothing a later step can see: a
+read-ahead credit of two clocks instead of twice the write, and leaving
+the other channels' credits alone. The credit is only tested for zero
+and taken by the read that follows the span, and a channel can only
+reach a span after a write of its own cleared the others.
+
+The review ran about 16,400 random uploads (board set-up, display mode,
+cycle patterns, indirect tables, start factors, preempting channels,
+refresh, pipeline waits, an SH-2 DMAC beside the upload) and a guest
+loop on a whole machine against single beats, and found no difference
+in board state, replayed VRAM or pictures. Its limits:
+
+- The video journal is coarser than with single beats: a span sends one
+  flush and one VRAM range where the beats send two commands a halfword.
+  The chunk boundaries inside a field and the clocks pending in the
+  video domain at an arbitrary instant therefore differ; the replayed
+  VRAM and the pictures do not.
+- The conditions for a busy SCU unit, a cached pipeline wait and an
+  external monitor are kept from `fast_scu_words`; no case was found in
+  which leaving one out changes a result, and none is proven redundant.
+- A hand-over to the exact scheduler in the middle of an upload was not
+  tested.
+- With an SH-2 DMAC block beside the upload, `main` and this change
+  agree with each other and differ from single beats in the DMAC's
+  timing in a few of the random cases. It exists without this change
+  and was not analysed; #375 records such a drift of single beats.
