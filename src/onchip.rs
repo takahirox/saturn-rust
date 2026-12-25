@@ -209,10 +209,10 @@ impl OnChip {
     /// Time one whole unit on `plan` from its first read: the clocks to
     /// the last write. A 16-bit source gives eight read beats, as
     /// `commit_dmac_prefix` times them, and a 32-bit source four: the
-    /// caller admits no other width. The destination takes eight halfwords. With `claim` its first beat on
-    /// the shared bus takes the bus back, as `Bus::claim_external_bus`
-    /// does before that beat's grant. The caller commits the plan only if
-    /// the unit is taken.
+    /// caller admits no other width. The destination takes eight
+    /// halfwords. With `claim` its first beat on the shared bus takes the
+    /// bus back, as `Bus::claim_external_bus` does before that beat's
+    /// grant. The caller commits the plan only if the unit is taken.
     pub(crate) fn plan_dmac_unit(
         &self,
         plan: &BusProtocol,

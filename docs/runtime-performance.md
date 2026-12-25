@@ -10283,9 +10283,10 @@ the BSC has it as longword synchronous DRAM, as the BIOS leaves it.
 `plan_dmac_unit` times the reads at the width of the source: four
 longwords, the first and the fourth marked as the DMAC's `dma_read32`
 marks them. A unit is twelve grants then, not sixteen, for the grant
-count the sound thread follows. High Work RAM as an ordinary 16-bit
-area, which only a guest that reprograms the BSC has, stays on the
-ordinary path, and so do the partial units of `block_prefix`.
+count the sound thread follows. High Work RAM in any other set-up
+stays on the ordinary path: the ordinary 32-bit area a reset leaves,
+which a boot without a BIOS keeps, DRAM, pseudo-SRAM and a 16-bit area.
+So do the partial units of `block_prefix`.
 
 Board time a field over 6,000 fields of the Fighting Vipers route, lean
 tier, native, against the branch of #451, both builds at the same time:
@@ -10300,6 +10301,20 @@ tier, native, against the branch of #451, both builds at the same time:
 The figures are the lower mean of three runs each; the three runs of a
 build differ by at most 0.02 ms. The BIOS logo, which has no such block,
 is unchanged (1.04 ms).
+
+In the web player in Chrome on the same machine, the same route, this
+change and #451 together against the build before both, both players
+running at the same time, three windows of ten seconds in the first
+fight each:
+
+| | before both | #451 and this change |
+| --- | --- | --- |
+| Playback Worker busy | 0.66–0.68 | 0.54–0.57 |
+| Fields presented a second at a CPU slowdown of 2 | 42.9–44.0 | 49.5–51.1 |
+
+The guest's pace is the same in both: the VDP1 command table changes in
+the same number of fields and the master runs the same instructions a
+field. The video Worker is not affected (0.51 busy).
 
 ### Compatibility and evidence
 
@@ -10316,34 +10331,63 @@ blocked local DMA write was off in it):
 - `relaxed_whole_units_equal_the_single_beats_through_refresh`: outside
   lean playback whole units equal the single beats in every compared
   part of the bus at every step, with refresh periods of 9, 40 and 54
-  counts; without the synchronous DRAM set-up no unit is taken.
+  counts. No unit is taken from High RAM as a 16-bit area, nor as a
+  32-bit ordinary area, DRAM or pseudo-SRAM.
 - `relaxed_whole_units_keep_burst_tail_and_peer_order`: burst mode, a
   count that leaves less than a unit, and the slave reading between the
   master's units.
-- `lean_whole_units_cross_device_edges_at_most_one_unit_early`: lean
-  playback is never behind the single beats, at most one unit ahead, and
-  ends the block at their clock; a save state keeps a held unit.
+- `lean_whole_units_cross_device_edges_at_most_one_unit_early`: in its
+  set-ups lean playback is never behind the single beats, at most one
+  unit ahead, and ends the block at their clock; a save state keeps a
+  held unit. This is not a bound against the single beats in general,
+  which run ahead of the exact scheduler themselves (#375): over random
+  blocks under the BIOS's BSC set-up the review below saw lean playback
+  a unit behind them at some step in 425 of 2,875 cases from High RAM
+  and in 602 of 2,875 from Low RAM, which is `main`'s.
 - `lean_whole_units_follow_the_exact_scheduler_over_a_page_upload`: the
   same bound against the exact scheduler over a block of 9,200 units,
   and the block ends in the same step.
 - `a_lean_machine_uploads_a_page_in_whole_units_and_restores_a_hold`: a
-  whole machine ends with the same VRAM as one that takes no unit. From
-  High RAM the page ends within its first field, so the state saved
-  inside a held unit is the Low RAM one's; the bus-level test above saves
-  and restores a hold from High RAM.
+  whole machine ends with the same VRAM as one that takes no unit, from
+  either RAM. A page from High RAM ends within its first field, so a
+  block of 50,000 units from High RAM to one destination gives the field
+  that ends inside a held unit; the state saved there continues as the
+  machine it came from.
 - `lean_whole_units_end_a_block_at_the_exact_scheduler_s_clock`: against
   the exact scheduler lean playback is never behind and at most one unit
   ahead at every step, over 46 set-ups from High RAM beside the 166 from
   Low RAM. From High RAM it ends the block at the exact scheduler's
-  clock in 45 of them and one clock early in one. The
-  last unit of a block is not a whole one, and from High RAM its relaxed
-  beats can end a clock early; the single beats that `main` uses for the
-  whole block end up to 24 clocks early in the same set-ups.
+  clock in 45 of them and one clock early in one. The last unit of a
+  block is not a whole one and its relaxed beats can end early; the
+  single beats that `main` uses for the whole block end up to 24 clocks
+  early in the same set-ups. One clock is what these set-ups show, not a
+  bound: over random blocks the review saw one clock in 20 of 7,700
+  cases from High RAM and in 21 of 2,875 from Low RAM under the BIOS's
+  set-up, and two clocks in 9 of about 12,900 with other wait settings.
 
-Eight faults injected one at a time all fail a test: sixteen grants
-counted for a unit, the first or the last read not marked, the reads
-timed as halfwords or the Low RAM reads as longwords (a test then does
-not end), a 16-bit High RAM or any width admitted, and High RAM refused.
+Nine faults were injected one at a time. Eight fail a test: sixteen
+grants counted for a unit, the first or the last read not marked, the
+reads timed as halfwords or the Low RAM reads as longwords (a test then
+does not end), High RAM admitted at any width or at any 32-bit set-up,
+and High RAM refused. The ninth, Low RAM admitted at any width, passes
+and cannot do otherwise: area 0 is always sixteen bits wide, and the
+condition is `main`'s.
 
-Not measured: the web player and a phone. The longword units into VDP1
+An independent review compared whole units with the single beats
+outside lean playback over about 120,000 random bus-level cases (BSC
+set-ups, sources and destinations at the ends of their memories and in
+mirrors, both channels, the slave's DMAC, SCU transfers, CPUs reading
+memory) and 1,200 whole machines under a guest loop, and lean playback
+with the exact scheduler over about 31,000 cases, and found no
+difference and no case outside the bound of one unit where High RAM is
+synchronous DRAM. It found that the change first admitted every 32-bit
+High RAM, where lean playback with DRAM or pseudo-SRAM drifts as the
+single beats do, and that no test covered those set-ups; the admission
+is now the synchronous DRAM alone and the first test has their rows.
+With a CPU's write or on-chip read in flight during a span the review
+saw relaxed spans differ from single beats in 335 of 6,000 cases, the
+same with this change switched off; playback takes spans only at a CPU
+boundary and does not reach that state.
+
+Not measured: a phone. The longword units into VDP1
 VRAM (CHCR `5A01H`, 1,024 a field) still go beat by beat.
