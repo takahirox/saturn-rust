@@ -175,10 +175,11 @@ button.primary:hover:not(:disabled) { background: #24407d; }
 #player-options :is(.display-filter, .audio-controls) { flex-wrap: wrap; }
 #player-options :is(#volume, select) { flex: 1; }
 #player-options #volume { min-width: 64px; }
-#player-options label:not(.visually-hidden) { font-size: .9rem; color: var(--muted); }
 .wake-lock label { display: flex; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; }
 #keep-awake { margin: 0; min-height: 0; width: 18px; height: 18px; flex-shrink: 0; accent-color: var(--accent); }
 #wake-lock-status { margin-left: 26px; font-size: .85rem; color: var(--muted); }
+#player-options label:not(.visually-hidden) { font-size: .9rem; color: var(--muted); }
+.slide-setting { display: flex; align-items: center; gap: 6px; }
 .audio-controls, .display-filter { display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; }
 #mute, #fullscreen { display: grid; place-items: center; width: 44px; padding: 0; }
 .player-toolbar svg { pointer-events: none; }
@@ -277,7 +278,7 @@ dialog p { margin: 5px 0 14px; }
 .touch-left, .touch-right { display: grid; gap: 8px; margin-top: 8px; align-content: start; }
 .shoulder { width: 72px; }
 .touch-start { justify-self: center; width: 72px; border-radius: 24px; }
-#touch-controls button, .dpad, #screen { touch-action: none; }
+#touch-controls button, .face-buttons, .dpad, #screen { touch-action: none; }
 #touch-controls button { min-width: 44px; padding: 0 6px; }
 #touch-controls .pressed { background: var(--accent); color: white; border-color: var(--accent); }
 .dpad, .face-buttons { display: grid; grid-template-columns: repeat(3, 44px); }
@@ -292,9 +293,16 @@ dialog p { margin: 5px 0 14px; }
 .dpad .left { grid-area: left; }
 .dpad .right { grid-area: right; }
 .dpad .down { grid-area: down; }
-.face-buttons { gap: 4px; }
-.face-buttons button { border-radius: 50%; }
-.face-buttons button:nth-child(n+4) { color: #193b83; background: #e0e8fb; border-color: #b5c6ec; }
+/* Reserve the arc and lower row's stagger inside the 140px thumb region. */
+.face-buttons {
+  --rise: 15px;
+  gap: 3px 2px;
+  padding: 0 4px var(--rise) 0;
+}
+.face-buttons button { position: relative; border-radius: 50%; }
+.face-buttons button:nth-child(3n+1) { top: var(--rise); }
+.face-buttons button:nth-child(3n+2) { top: calc(var(--rise) / 4); }
+.face-buttons button:nth-child(n+4) { left: 4px; color: #193b83; background: #e0e8fb; border-color: #b5c6ec; }
 
 .dpad[data-style="dpad"] #stick, .dpad:not([data-style="dpad"]) button { display: none; }
 .dpad:not([data-style="dpad"]) {
@@ -357,8 +365,8 @@ body:has(.full-window, dialog[open]) { overflow: hidden; }
   grid-template-areas: "picture picture" "left right" "toolbar toolbar";
   grid-template-columns: minmax(0, 1fr) max-content;
   align-items: stretch;
-  /* Two 44px rows, two face rows with a 4px gap, three 8px gaps and the 60px toolbar. */
-  grid-template-rows: minmax(min-content, min(75cqw, var(--usable-height) - 264px)) auto auto;
+  /* Two 44px rows, the 106px face group, three 8px gaps and the 60px toolbar. */
+  grid-template-rows: minmax(min-content, min(75cqw, var(--usable-height) - 278px)) auto auto;
 }
 .player-shell:is(.compact, :fullscreen, .full-window) .picture-stack {
   min-height: 0;
@@ -422,9 +430,8 @@ body:has(.full-window, dialog[open]) { overflow: hidden; }
       --minimum-rail: 140px;
       min-height: 240px;
     }
-    @container player (width < 820px) {
-      .compact .face-buttons { gap: 2px; }
-    }
+    /* A 240px stage leaves 94px for the arc after the actions, R and Start. */
+    .compact .face-buttons { --rise: clamp(3px, (var(--usable-height) - 236px) * .75, 15px); }
     .compact:not(.with-pads) #play { min-width: 60px; font-size: 13px; padding-inline: 2px; }
     .compact .player-toolbar { display: contents; }
     .compact .play-actions { grid-area: play; }
@@ -444,7 +451,7 @@ body:has(.full-window, dialog[open]) { overflow: hidden; }
       margin: 0;
       gap: clamp(4px, (var(--usable-height) - 232px) / 2, 16px);
     }
-    .compact .touch-right { row-gap: clamp(6px, (var(--usable-height) - 228px) / 2, 16px); }
+    .compact .touch-right { row-gap: clamp(6px, (var(--usable-height) - 244px) / 2, 8px); }
     .compact .touch-start { margin-top: 2px; }
   }
 }

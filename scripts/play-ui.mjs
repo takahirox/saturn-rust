@@ -906,6 +906,10 @@ async function playerLayouts(browser, desktop, url) {
     await setPageHidden(mobile, false);
     assert.deepEqual(await machine(), paused, "Closing Help never resumes");
     assert.equal(await play.textContent(), "Resume");
+    // Exercise all 13 individual targets, including the optional D-pad.
+    await mobile.locator("#more").tap();
+    await mobile.locator("#direction").selectOption("dpad");
+    await mobile.keyboard.press("Escape");
 
     const check = async (page, width, height, coarse, fullscreen = false, sideInset = 0) => {
       // Let the volume control settle after resizing the usable stage.
@@ -972,9 +976,15 @@ async function playerLayouts(browser, desktop, url) {
           assert(controls.find(b => b.mask === 2048).right <= picture.left);
           assert(controls.find(b => b.mask === 4096).left >= picture.right);
         } else assert(controls.every(b => b.top >= picture.bottom));
-        for (const mask of [1024, 512, 256]) {
-          assert(controls.find(b => b.mask === mask).bottom <= controls.find(b => b.mask === 64).top);
+        const button = mask => controls.find(b => b.mask === mask);
+        const upper = [1024, 512, 256].map(button), lower = [64, 16, 32].map(button);
+        for (const [left, middle, right] of [upper, lower]) {
+          assert(left.left < middle.left && middle.left < right.left);
+          assert(left.top - middle.top > middle.top - right.top && middle.top > right.top,
+            "Both rows rise and flatten toward the right");
         }
+        assert(upper.every((box, i) => box.bottom < lower[i].top && box.left < lower[i].left));
+        assert(button(4096).bottom + 6 <= upper[2].top, "R stays clear of Z");
       }
       if (fullscreen) {
         assert(picture.top >= 0 && picture.bottom <= height && disjoint(result.exit, picture));
@@ -1186,6 +1196,9 @@ async function restoredAudio(browser, url) {
     assert(await page.locator("#mute .sound-start").isVisible());
     const before = await playerGeometry(page);
     await page.keyboard.down("ArrowRight");
+    assert(await page.locator("#screen").evaluate(node => node.matches(":focus-visible")), "Automatic resume retains keyboard focus");
+    assert.deepEqual(await page.locator("#screen, #crt-screen").evaluateAll(nodes =>
+      nodes.map(node => getComputedStyle(node).outlineStyle)), ["none", "none"]);
     assert.equal(await page.evaluate(async () => (await import("./app.js")).emulator.input.buttons), 8);
     await page.keyboard.up("ArrowRight");
     await rendered("keydown");

@@ -85,6 +85,7 @@ export async function wakeLockPlayback(browser, url) {
     await check(2, 1, "lock active.");
     await page.locator("#exit-fullscreen").click();
     await more.click();
+    await page.locator("#direction").selectOption("dpad");
     assert(await toggle.isChecked());
     await fields();
     await check(2, 1, "lock active.");

@@ -43,9 +43,9 @@ export async function mobilePlayer(browser, url) {
     const settings = () => page.evaluate(async () => {
       const { audio } = await import("./app.js");
       const $ = id => document.getElementById(id);
-      return [audio.volume, audio.muted, $("display-filter").value, $("direction").value, $("touch-controls").hidden];
+      return [audio.volume, audio.muted, $("display-filter").value, $("direction").value, $("slide-input").checked, $("touch-controls").hidden];
     });
-    const defaults = [1, false, "s-video", "dpad", false];
+    const defaults = [1, false, "s-video", "fixed", true, false];
     const play = page.locator("#play");
     const playAndSave = async () => {
       await play.tap();
@@ -84,10 +84,11 @@ export async function mobilePlayer(browser, url) {
     await page.keyboard.press("Enter");
     assert(await menu.isVisible());
     await page.locator("#direction").selectOption("floating");
+    await menu.getByLabel("Slide input").uncheck();
     await page.locator("#display-filter").selectOption("clean");
     await toggle.tap();
     await load("pending");
-    assert.deepEqual(await settings(), [.01, true, "clean", "floating", true]);
+    assert.deepEqual(await settings(), [.01, true, "clean", "floating", false, true]);
     assert.equal(await page.locator("#volume-value").textContent(), "1%");
     assert.equal(await page.locator("#mute").getAttribute("aria-pressed"), "true");
     assert.equal(await page.locator("#persist, #persist-status").count(), 0);
@@ -132,6 +133,7 @@ export async function mobilePlayer(browser, url) {
       const small = await picture.boundingBox();
       visible ??= await geometry();
       assert.deepEqual(await geometry(), visible, "Same pads, actions and image as the normal page");
+      assert.deepEqual(await settings(), [.01, true, "clean", "floating", false, false]);
       assert.equal(small.x + small.width / 2, 284);
       assert.equal(small.y + small.height / 2, 157);
       assert(large.width > small.width && Math.abs(large.width / large.height - 4/3) < .001);
@@ -156,8 +158,9 @@ export async function mobilePlayer(browser, url) {
 
     await cdp.send("Emulation.setSafeAreaInsetsOverride", { insets: {} });
     await page.evaluate(() => localStorage.setItem("saturn-rust-player", JSON.stringify({
-      muted: "false", volume: -1, filter: "invalid", padsVisible: 1, direction: "analog", syncClock: "false", keepAwake: "false",
+      muted: "false", volume: -1, filter: "invalid", padsVisible: 1, direction: "analog", slideInput: "false", syncClock: "false",
     })));
+    await page.evaluate(async () => (await import("./player-settings.js")).savePreferences({ keepAwake: "false" }));
     await load("granted");
     assert.deepEqual(await settings(), defaults);
     assert(await page.locator("#sync-startup").isChecked(), "Only boolean false opts out");
@@ -169,9 +172,12 @@ export async function mobilePlayer(browser, url) {
     assert.deepEqual(await settings(), defaults);
     await playAndSave();
     assert.deepEqual(await calls(), ["check", "request"], "Rejection does not block playback or saving");
+    // Existing profiles can have an explicit D-pad choice and no slide preference.
+    await page.evaluate(() => localStorage.setItem("saturn-rust-player", JSON.stringify({ direction: "dpad" })));
     await load("unsupported");
-    assert.match(await page.locator("#wake-lock-status").textContent(), /unavailable/);
+    assert.deepEqual(await settings(), [1, false, "s-video", "dpad", true, false]);
     assert.equal(await play.textContent(), "Resume");
+    assert.match(await page.locator("#wake-lock-status").textContent(), /unavailable/);
     await importDisc();
     await playAndSave();
     assert.deepEqual(await calls(), []);
@@ -312,7 +318,7 @@ export async function mobilePlayer(browser, url) {
     }
     await page.locator("#mute").tap();
     await more.tap();
-    assert.deepEqual(await settings(), [1, true, "s-video", "dpad", false]);
+    assert.deepEqual(await settings(), [1, true, "s-video", "fixed", true, false]);
     await page.keyboard.press("Escape");
     assert(await menu.isHidden());
 
