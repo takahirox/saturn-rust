@@ -6808,6 +6808,14 @@ the window and normal mixed Canvas and CRT playback showed no repeatable
 gain. The prototype and measurements are archived outside the production
 build. Related to #138 and #288.
 
+## Rejected slave SH-2 Worker projection
+
+The [Issue #281 experiment](sh2-worker-experiment.md) evaluated parallel slave
+register execution with a shared Wasm mailbox. In the normal player, the mixed
+dual-CPU guest fell from 59.81 to 19.97 presented fields/s on desktop Chrome.
+The findings, differential controls and reproduction patch are archived with
+the report. Related to #138 and #17.
+
 ## Predicting and forwarding SH-2 loads (#424)
 
 [The communication experiment](sh2-value-communication.md) recovered
@@ -6817,14 +6825,6 @@ but the checkpoint traffic and waits cut paced random-input playback to
 24–25 fields/s with severe audio starvation. Reject production adoption.
 The prototype requires isolation unavailable on the normal Pages path.
 Related to #138 and #288.
-
-## Rejected slave SH-2 Worker projection
-
-The [Issue #281 experiment](sh2-worker-experiment.md) evaluated parallel slave
-register execution with a shared Wasm mailbox. In the normal player, the mixed
-dual-CPU guest fell from 59.81 to 19.97 presented fields/s on desktop Chrome.
-The findings, differential controls and reproduction patch are archived with
-the report. Related to #138 and #17.
 
 ## Adaptive dual-SH-2 lookahead (#408)
 
