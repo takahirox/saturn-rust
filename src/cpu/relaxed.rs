@@ -126,7 +126,9 @@ impl Cpu {
     /// Retire one instruction directly, returning its execution states and
     /// whether it accessed a device or on-chip register, or decline with no
     /// side effect. A device access fails as in the ordinary step. The caller
-    /// has checked that no break comparison is armed or pending.
+    /// has checked that no break is pending and no comparison observes
+    /// instruction fetches; an operand an armed comparison can meet
+    /// declines.
     #[inline(always)]
     pub(crate) fn step_relaxed(
         &mut self,

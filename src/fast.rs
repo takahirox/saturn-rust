@@ -359,8 +359,9 @@ impl Machine {
             // workload leaves the lean tier for it.
             // Generated code makes no break comparison: while one is
             // armed, the lean tier keeps the workload. One that the tier
-            // cannot run under leaves every instruction to the ordinary
-            // step, which is timed over the cache model.
+            // cannot run under, or a pending break, leaves every
+            // instruction to the ordinary step, which is timed over the
+            // cache model.
             let lean = self.fast.lean
                 && self.bus.lean_tier_available()
                 && !(self.fast.resident

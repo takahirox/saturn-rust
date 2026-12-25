@@ -326,6 +326,39 @@ fn a_break_on_every_instruction_returns_lean_playback_to_modelled_timing() {
     assert_eq!(lean.clocks(), modelled.clocks());
 }
 
+#[test]
+fn a_break_pending_behind_the_mask_returns_lean_playback_to_modelled_timing() {
+    // Power-on leaves the mask at 15: the break the first read of the
+    // table raises stays pending, and no tier runs past a pending break.
+    let watch = [(WINDOW, 0, 0x64), (0, 0, 0)];
+    let run = |lean: bool| {
+        let mut m = machine(&summing_loop(), false);
+        m.set_lean_cpu(lean);
+        // CCR: the program enables its cache, which modelled timing uses.
+        let mut bus = m.bus.for_cpu(Processor::Master);
+        bus.write8(0xFFFF_FE92, 0x11).unwrap();
+        arm(&mut m, watch, 0x1000, (0, 0));
+        let mut fields = [0; 3];
+        for field in &mut fields {
+            m.advance_frame().unwrap();
+            *field = m.cpu_state().instructions;
+        }
+        (m, fields)
+    };
+    let ((mut lean, pace), (_, modelled)) = (run(true), run(false));
+    assert!(pending(&mut lean));
+    assert_eq!(lean.cpu_state().exceptions, 0);
+    assert!(!lean.lean_tier());
+    assert!(!lean.bus.caches_bypassed());
+    // From the field after the break was raised the pace is the
+    // modelled one, not that of bus fetches behind bypassed caches.
+    let (pace, modelled) = (pace[2] - pace[1], modelled[2] - modelled[1]);
+    assert!(
+        pace.abs_diff(modelled) < modelled / 100,
+        "{pace} {modelled}"
+    );
+}
+
 /// Point VBR at work RAM and lower the mask to 14, so that a break, at
 /// level 15, is taken. Eight instructions: PC-relative loads after them
 /// keep their alignment.
@@ -392,67 +425,78 @@ fn a_wait_learned_under_other_conditions_is_executed_under_new_ones() {
     // The wait times out, the program arms a read break and waits again:
     // first on address 0, which nothing reads, then on FLAG. The third
     // wait is known from the second and stands on the same values, and
-    // its iterations are applied until the break is armed.
+    // its iterations are applied until the break is armed. `padding`
+    // moves the arming write through the slice: written early, the wait
+    // is known again within the slice, and the next one would apply a
+    // whole slice of iterations past the armed comparison.
     let long = |value: u32| [(value >> 16) as u16, value as u16];
-    let mut code = vec![
-        0xD60E, // MOV.L @(FLAG,PC),R6
-        0xD70F, // MOV.L @(limit,PC),R7
-        0xD90F, // MOV.L @(BARA,PC),R9
-        0xE800, // MOV #0,R8
-        0xE440, // MOV #0x40,R4
-        0xE300, // again: MOV #0,R3
-        0x6161, // loop: MOV.W @R6,R1
-    ];
-    code.extend(BODY);
-    code.extend([
-        0x2118, // TST R1,R1
-        0x8D01, // BT/S count
-        0x7301, // ADD #1,R3
-        0xA00D, // BRA found
-        0x3377, // count: CMP/GT R7,R3
-        0x8BF5, // BF loop
-        0x2982, // MOV.L R8,@R9 (BARA)
-        0xE064, // MOV #0x64,R0: CPU data reads
-        0x8194, // MOV.W R0,@(8,R9) (BBRA)
-        0xE010, // MOV #0x10,R0
-        0x4018, // SHLL8 R0: native mode
-        0x6593, // MOV R9,R5
-        0x7538, // ADD #0x38,R5
-        0x2501, // MOV.W R0,@R5 (BRCR)
-        0x0009, // NOP: no read-back, the on-chip clock arms the break
-        0x6863, // MOV R6,R8: FLAG next time
-        0xAFE9, // BRA again
-        0x0009, // NOP
-        0xAFFE, // found: BRA found
-        0x0009,
-    ]);
-    code.extend(long(FLAG));
-    code.extend(long(20_000));
-    code.extend(long(0xFFFF_FF40));
-    let [mut applied, mut executed] = waiting_machines(&code);
-    for field in 0..8 {
-        for m in [&mut applied, &mut executed] {
-            m.advance_frame().unwrap();
+    for (padding, iterations) in [(0, 4), (18, 16), (30, 11), (44, 5)] {
+        let mut code = vec![
+            0xD60E + padding, // MOV.L @(FLAG,PC),R6
+            0xD70F + padding, // MOV.L @(limit,PC),R7
+            0xD90F + padding, // MOV.L @(BARA,PC),R9
+            0xE800,           // MOV #0,R8
+            0xE440,           // MOV #0x40,R4
+            0xE300,           // again: MOV #0,R3
+            0x6161,           // loop: MOV.W @R6,R1
+        ];
+        code.extend(BODY);
+        code.extend([
+            0x2118,               // TST R1,R1
+            0x8D01,               // BT/S count
+            0x7301,               // ADD #1,R3
+            0xA00D + 2 * padding, // BRA found
+            0x3377,               // count: CMP/GT R7,R3
+            0x8BF5,               // BF loop
+            0x2982,               // MOV.L R8,@R9 (BARA)
+            0xE064,               // MOV #0x64,R0: CPU data reads
+            0x8194,               // MOV.W R0,@(8,R9) (BBRA)
+            0xE010,               // MOV #0x10,R0
+            0x4018,               // SHLL8 R0: native mode
+            0x6593,               // MOV R9,R5
+            0x7538,               // ADD #0x38,R5
+            0x2501,               // MOV.W R0,@R5 (BRCR)
+            0x0009,               // NOP: no read-back, the on-chip clock arms the break
+        ]);
+        code.extend(std::iter::repeat_n(0x0009, 2 * usize::from(padding)));
+        code.extend([
+            0x6863,                                                 // MOV R6,R8: FLAG next time
+            0xA000 | (0u16.wrapping_sub(23 + 2 * padding) & 0xFFF), // BRA again
+            0x0009,                                                 // NOP
+            0xAFFE,                                                 // found: BRA found
+            0x0009,
+        ]);
+        code.extend(long(FLAG));
+        code.extend(long(20_000));
+        code.extend(long(0xFFFF_FF40));
+        let [mut applied, mut executed] = waiting_machines(&code);
+        for field in 0..8 {
+            for m in [&mut applied, &mut executed] {
+                m.advance_frame().unwrap();
+            }
+            // Registers, counters and clocks. An ordinary step's retained
+            // EX clock, which lean steps neither use nor clear, is shifted
+            // by applied iterations alone.
+            assert!(
+                applied.cpu_state() == executed.cpu_state(),
+                "{padding} field {field}"
+            );
+            assert_eq!(
+                applied.cpu.retired_clocks(),
+                executed.cpu.retired_clocks(),
+                "{padding} field {field}"
+            );
+            assert_eq!(applied.clocks(), executed.clocks(), "{padding} {field}");
+            assert_eq!(applied.fast.time, executed.fast.time, "{padding} {field}");
         }
-        // Registers, counters and clocks. An ordinary step's retained
-        // EX clock, which lean steps neither use nor clear, is shifted by
-        // applied iterations alone.
-        assert!(applied.cpu_state() == executed.cpu_state(), "field {field}");
-        assert_eq!(
-            applied.cpu.retired_clocks(),
-            executed.cpu.retired_clocks(),
-            "field {field}"
-        );
-        assert_eq!(applied.clocks(), executed.clocks(), "field {field}");
-        assert_eq!(applied.fast.time, executed.fast.time, "field {field}");
+        assert!(applied.fast.poll_repeats > 30_000);
+        let state = applied.cpu_state();
+        assert_eq!(state.exceptions, 1);
+        assert!((HANDLER..HANDLER + 4).contains(&state.pc));
+        // The break came in the third wait, at the first read after the
+        // on-chip clock armed it: no known iteration was applied past it.
+        assert_eq!((state.r[3], state.r[8]), (iterations, FLAG), "{padding}");
     }
-    assert!(applied.fast.poll_repeats > 30_000);
-    let state = applied.cpu_state();
-    assert_eq!(state.exceptions, 1);
-    assert!((HANDLER..HANDLER + 4).contains(&state.pc));
-    // The break came in the third wait, at the first read after the
-    // on-chip clock armed it: no known iteration was applied past it.
-    assert_eq!((state.r[3], state.r[8]), (4, FLAG));
 }
 
 #[test]
@@ -542,4 +586,35 @@ fn either_cpus_break_on_every_instruction_ends_lean_playback() {
     assert!(m.bus.lean_tier_available());
     m.advance_frame().unwrap();
     assert!(m.lean_tier());
+}
+
+#[test]
+fn the_slave_cpu_declines_on_its_own_comparisons() {
+    // The master spins; the slave reads the watched longword once.
+    for lean in [false, true] {
+        let mut slave = TAKE_BREAKS.to_vec();
+        slave.extend([
+            0xD101, // MOV.L @(4,PC),R1
+            0x6012, // MOV.L @R1,R0
+            0xAFFE, // BRA self
+            0x0009,
+            (WINDOW >> 16) as u16,
+            WINDOW as u16,
+        ]);
+        let mut m = crate::scheduling_tests::cached_pair(&[0xAFFE, 0x0009], &slave);
+        m.set_fast_mode(true);
+        m.set_lean_cpu(lean);
+        m.bus.write32(HIGH_WRAM + 12 * 4, HANDLER).unwrap();
+        m.bus.write16(HANDLER, 0xAFFE).unwrap();
+        m.bus.write16(HANDLER + 2, 0x0009).unwrap();
+        let mut bus = m.bus.for_cpu(Processor::Slave);
+        bus.write32(0xFFFF_FF40, WINDOW).unwrap();
+        bus.write16(0xFFFF_FF48, 0x64).unwrap();
+        bus.write16(BRCR, 0x1000).unwrap();
+        bus.read16(BRCR).unwrap();
+        m.advance_frame().unwrap();
+        let state = m.slave_state();
+        assert_eq!(state.exceptions, 1, "{lean}");
+        assert!((HANDLER..HANDLER + 4).contains(&state.pc), "{lean}");
+    }
 }

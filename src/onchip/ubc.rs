@@ -198,12 +198,6 @@ impl Ubc {
     pub fn comparisons_disabled(&self) -> bool {
         self.active.get().cycle == [0; 2] && !self.pending
     }
-    /// A channel compares the CPU's instruction fetches: every
-    /// instruction needs `observe` for as long as the program leaves the
-    /// conditions set.
-    pub fn observes_instructions(&self) -> bool {
-        self.active_watch().is_none()
-    }
     /// The comparisons a CPU operand can meet while no break is pending
     /// and no channel compares the CPU's instruction fetches. `None`
     /// otherwise: every CPU cycle then needs `observe`.

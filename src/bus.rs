@@ -1327,8 +1327,9 @@ impl Bus {
         Some(self.fast_watch[processor as usize].replace(watch) != watch)
     }
     /// Lean playback can issue both CPUs from its tier. While a comparison
-    /// observes every instruction of one, each takes the ordinary step,
-    /// whose fetches the bypassed caches would all send to the bus.
+    /// observes every instruction of one, or its break is pending, each
+    /// takes the ordinary step, whose fetches the bypassed caches would
+    /// all send to the bus.
     pub(crate) fn lean_tier_available(&self) -> bool {
         !self.onchip.iter().any(OnChip::break_observes_instructions)
     }
@@ -3883,7 +3884,8 @@ impl Memory for CpuBus<'_> {
     }
     #[inline(always)]
     fn relaxed_commit_fetch(&self, pc: u32, fetch: RelaxedFetch) -> Result<(), BusError> {
-        // As `fetch16`; the caller checked that no break comparison is armed.
+        // As `fetch16`; the caller checked that no break comparison
+        // observes instruction fetches.
         let retained = &self.bus.instruction_word[self.processor as usize];
         match fetch.0 {
             RelaxedSource::Retained => retained.set(None),

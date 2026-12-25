@@ -1129,10 +1129,10 @@ impl OnChip {
     pub(crate) fn relaxed_tier_allowed(&self) -> bool {
         self.standby || self.ubc.borrow().comparisons_disabled()
     }
-    /// A break comparison observes every instruction this CPU issues, so
-    /// no direct tier can run it.
+    /// A break comparison observes every instruction this CPU issues, or
+    /// a break is pending, so no direct tier can run it.
     pub(crate) fn break_observes_instructions(&self) -> bool {
-        !self.standby && self.ubc.borrow().observes_instructions()
+        !self.standby && self.direct_tier_watch().is_none()
     }
     /// The relaxed direct tier can issue this CPU's instructions if each
     /// operand that meets the returned watch goes through the ordinary
