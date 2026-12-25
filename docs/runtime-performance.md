@@ -9,6 +9,10 @@ separate requirements. This local follow-up does not close the hardware tracker.
 The desktop WebGPU experiment compares VDP2 color calculation against the
 production software renderer. [Issue #280 experiment](gpu-rendering-issue-280.md)
 
+The [field composition follow-up for #409](gpu-rendering-issue-409.md)
+compares bitmap and sprite composition on WebGPU with software replay,
+including retained lines, GPU-resident presentation and audio pacing.
+
 ## Problem and expected outcome
 
 At upstream `e69250e`, a release native run of 60 fields of authorized local
