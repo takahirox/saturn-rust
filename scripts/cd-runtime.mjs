@@ -49,12 +49,23 @@ export async function cdRuntime(page) {
       }
     };
     if(args.resetTransfer) {
-      let reached=false;
-      for(let i=0;i<1600000;i++) {
-        (await m.step());
-        if((await m.read_long(O+4))===2 && ((await m.read_word(0x25890008))&2)!==0){reached=true;break;}
+      // The first instruction after which the FIFO holds a sector. Stepping
+      // with one transport message per call took most of this module's time:
+      // each batch below steps and reads 1,024 instructions in one message.
+      // The reads are passive, so the same count of single steps from a cold
+      // boot then stops the machine at that instruction.
+      const state=()=>[m.read_long(O+4),m.read_word(0x25890008)];
+      const ready=v=>v[0]===2 && (v[1]&2)!==0;
+      let steps=0;
+      for(let done=0;done<1600000 && !steps;done+=1024) {
+        const values=await Promise.all(Array.from({length:1024},()=>[m.step(),...state()]).flat());
+        for(let i=0;i<1024 && !steps;i++)if(ready(values.slice(i*3+1,i*3+3)))steps=done+i+1;
       }
-      if(!reached)throw new Error("runtime FIFO boundary not reached");
+      if(!steps)throw new Error("runtime FIFO boundary not reached");
+      (await m.reset_bios(rom));
+      (await m.mount_disc(Uint8Array.from(args.image)));
+      for(let done=0;done<steps;done+=4096)await Promise.all(Array.from({length:Math.min(4096,steps-done)},()=>m.step()));
+      if(!ready(await Promise.all(state())))throw new Error("runtime FIFO boundary changed between boots");
       (await m.reset_bios(rom));
       if((await m.read_long(O))!==0 || (await m.read_long(0x25818000))!==0xFFFFFFFF)throw new Error("stale runtime reset bytes");
     }

@@ -934,3 +934,40 @@ would have about 289 seconds left for `hardwareBoundaries` after setup.
 Actual runner speeds vary. The 35/44 split retains all 79 groups, the
 original serial order, two workers, the 1,200-second limit and the same
 revision and artifact checks. The new PR head still needs to pass CI.
+
+## Batch the transfer-boundary searches of the CD modules (2026-12-25)
+
+On 2026-12-24 a browser shard reached the unchanged 1,200-second worker budget
+in nine hosted jobs across five runs, on unrelated changes and on main (runs
+[51602847865](https://github.com/takahirox/saturn-rust/actions/runs/51602847865),
+[51610655963](https://github.com/takahirox/saturn-rust/actions/runs/51610655963),
+[51610638777](https://github.com/takahirox/saturn-rust/actions/runs/51610638777),
+[51617985715](https://github.com/takahirox/saturn-rust/actions/runs/51617985715) and
+[51629045827](https://github.com/takahirox/saturn-rust/actions/runs/51629045827)).
+No assertion had failed when the budget ended, and against a passing attempt of
+the same revision every group was slower by a similar factor (median 1.3 for
+`scenarios`, 1.5 to 1.9 for the larger `shared` groups): the runners differed,
+not one test. Passing attempts took 718 to 889 seconds for `scenarios` and 774
+seconds or more for `shared`, so a runner 1.4 times slower no longer fits.
+
+Two groups held almost a third of that time: `cdStream` took 249 of the 774
+seconds of `shared`, and `cdRuntime` 221 of the 718 seconds of `scenarios`.
+Timed locally run by run, one page evaluation in each took 95% and 75% of the
+group (104.4 of 110.0 seconds, 84.4 of 112.2): the search for the instruction
+after which a transfer is in flight, before the reset under test. It awaited
+`step()` and two to seven reads for each instruction, one transport message a
+call, over 1,504,863 and 1,208,268 instructions.
+
+The searches now step and read 512 or 1,024 instructions in one transport
+message. Debugger reads are passive, which the same modules already assert, so
+the count of steps to the boundary is the same; the machine then boots cold
+again, takes that count of single steps, and the module checks the condition
+before the reset. Run once side by side, the earlier loop and the batched one
+stopped at the same counts. Locally `cdStream` takes 16.5 seconds instead of
+110.0 and `cdRuntime` 33.0 instead of 112.2.
+
+All 79 groups, their assertions and guest intervals, the two workers, the
+1,200-second limit and the absence of retries are unchanged. Other groups were
+profiled the same way and left alone: `largeMedia` waits on real 552,960,000-byte
+selections, and `hardwareBoundaries`, `externalDiscovery` and
+`ui-bios-and-exceptions` spread their time over many short evaluations.
