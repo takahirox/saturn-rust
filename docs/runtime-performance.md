@@ -6770,14 +6770,6 @@ already fails on main 4af2a21.
 
 Related to #138 and #17. Private media and raw captures stay local.
 
-## Hot-block SH-2-to-Wasm experiment (#279)
-
-The generated blocks improved a dense ALU guest by 59.1% in a same-binary
-comparison. Paced Prism Courier playback presented 59.79–59.85 fields/s
-per launch across the production baseline and both experiment settings,
-with zero audio underflows. The experiment was rejected for
-production adoption. See the [evaluation, correctness checks and reproduction steps](validation-issue-279.md).
-
 ## Adaptive SH-2 synchronization (#413)
 
 The [hybrid experiment](hybrid-synchronization.md) tested conservative
@@ -6788,6 +6780,14 @@ On mixed dual-CPU CRT playback at unity audio rate the hybrid delivered
 59.9 fields/s and the #412 optimistic batches delivered 59.9–61.5.
 The experiment was rejected. Its source and measurements live outside
 the runtime. Related to #138 and #288.
+
+## Hot-block SH-2-to-Wasm experiment (#279)
+
+The generated blocks improved a dense ALU guest by 59.1% in a same-binary
+comparison. Paced Prism Courier playback presented 59.79–59.85 fields/s
+per launch across the production baseline and both experiment settings,
+with zero audio underflows. The experiment was rejected for
+production adoption. See the [evaluation, correctness checks and reproduction steps](validation-issue-279.md).
 
 ## Rejected slave SH-2 Worker projection
 
