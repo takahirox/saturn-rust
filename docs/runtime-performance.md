@@ -23,6 +23,10 @@ The [retained WebGPU experiment for #420](gpu-rendering-issue-420.md)
 measures persistent VDP2 output with unchanged, partially changed and
 fully redrawn fields. Mixed-mode regressions rule out adoption.
 
+[Direct WebGPU presentation for #445](gpu-rendering-issue-445.md)
+compares Worker and page ownership, same-device CRT, bounded asynchronous
+submission, early replay batches and mixed software/GPU presentation.
+
 ## Problem and expected outcome
 
 At upstream `e69250e`, a release native run of 60 fields of authorized local

@@ -1,0 +1,266 @@
+diff --git a/web/app.js b/web/app.js
+index 567270e..d9f9d6a 100644
+--- a/web/app.js
++++ b/web/app.js
+@@ -973,4 +973,5 @@ function presentFrame({ direct, pixels, width, height }) {
+   // The transferred frame remains owned by this page. ImageData can use the
+   // same storage for the raw display and the optional shader upload.
++  if (!direct && $("direct")) $("direct").hidden=true;
+   if (direct) crtDisplay.clear();
+   else {
+diff --git a/web/display.js b/web/display.js
+index 4a21b7f..5d17327 100644
+--- a/web/display.js
++++ b/web/display.js
+@@ -80,4 +80,5 @@ export async function createDisplay(canvas, mode) {
+   const result = timed && device.createBuffer({size:32,usage:GPUBufferUsage.MAP_READ|GPUBufferUsage.COPY_DST});
+   const stamp = i => timed ? {timestampWrites:{querySet,beginningOfPassWriteIndex:i,endOfPassWriteIndex:i+1}} : {};
++  const sources=new Map();
+   let software, last, config, depth=0;
+   function compose(encoder, bytes, s) {
+@@ -147,5 +148,5 @@ export async function createDisplay(canvas, mode) {
+     s.adapter=[a.vendor,a.architecture,a.isFallbackAdapter,format];
+     if (failure) throw failure;
+-    const marker = mode==="observe" ? sequence%256 : -1;
++    const marker = mode.includes("observe") ? sequence%256 : -1;
+     const key=JSON.stringify(view);
+     if (!redraw && raw && !raw.length && !s.dirty && last===rgb && config===key) {
+@@ -154,4 +155,8 @@ export async function createDisplay(canvas, mode) {
+       return;
+     }
++    if (packet.ranges?.length===0 && last===sources.get(w+"x"+h) && config===key) {
++      s.reuse=1;
++      return;
++    }
+     device.pushErrorScope("validation");
+     const encoder=device.createCommandEncoder();
+@@ -162,5 +167,12 @@ export async function createDisplay(canvas, mode) {
+         last=rgb;
+       } else {
+-        if (software?.w!==w || software.h!==h) {
++        if (packet.ranges) {
++          const key=w+"x"+h;
++          if (!sources.has(key)) {
++            sources.set(key,source(w,h));
++            s.alloc=1;
++          }
++          software=sources.get(key);
++        } else if (software?.w!==w || software.h!==h) {
+           software?.texture.destroy();
+           software=source(w,h);
+@@ -168,8 +180,12 @@ export async function createDisplay(canvas, mode) {
+         }
+         const start=now();
+-        queue.writeTexture({texture:software.texture},pixels,{bytesPerRow:w*4},[w,h]);
++        let offset=0;
++        for(const [y,count] of packet.ranges??[[0,h]]) {
++          queue.writeTexture({texture:software.texture,origin:[0,y]},pixels,{offset,bytesPerRow:w*4},[w,count]);
++          offset+=count*w*4;
++          add(s,"writes");
++        }
+         add(s,"uploadMs",now()-start);
+         add(s,"upload",pixels.length);
+-        add(s,"writes");
+         last=software;
+       }
+@@ -198,11 +214,11 @@ export async function createDisplay(canvas, mode) {
+       encoder.copyBufferToBuffer(resolve,0,result,0,32);
+     }
+-    if (mode==="invalid" && sequence===24) encoder.clearBuffer(input,size+4,4);
++    if (mode.endsWith("invalid") && sequence===24) encoder.clearBuffer(input,size+4,4);
+     s.depth=++depth;
+     const done=submit(encoder,s);
+-    if (mode==="loss" && sequence===24) device.destroy();
++    if (mode.endsWith("loss") && sequence===24) device.destroy();
+     try {
+       await done;
+-      if (mode==="loss" && sequence===24) throw Error("device lost");
++      if (mode.endsWith("loss") && sequence===24) throw Error("device lost");
+       if (timed) {
+         await result.mapAsync(GPUMapMode.READ);
+diff --git a/web/worker.js b/web/worker.js
+index cbc5340..6177352 100644
+--- a/web/worker.js
++++ b/web/worker.js
+@@ -7,4 +7,34 @@ export function connect(port, mode, fail) {
+   const group=Number(mode.match(/32|64/)?.[0]);
+   let display, view, previous, reason, stats={}, prefix=[], admitted=0, wake;
++  const history=new Map();
++  // Preserve separate generations across software sizes and intervening
++  // resident fields. Compare the deinterlaced presentation, never guest VRAM.
++  function spans(packet) {
++    const {width,height,pixels}=packet;
++    const key=width+"x"+height;
++    const current=new Uint32Array(pixels.buffer,pixels.byteOffset,width*height);
++    const old=history.get(key);
++    history.set(key,current);
++    const ranges=[];
++    let rows=0;
++    for (let y=0;y<height;y++) {
++      let x=y*width;
++      if (old) while (x<(y+1)*width && old[x]===current[x]) x++;
++      if (x===(y+1)*width) continue;
++      const prev=ranges.at(-1);
++      if (prev && prev[0]+prev[1]===y) prev[1]++;
++      else ranges.push([y,1]);
++      rows++;
++    }
++    const bytes=new Uint8Array(rows*width*4);
++    let offset=0;
++    for(const [y,count] of ranges) {
++      bytes.set(pixels.subarray(y*width*4,(y+count)*width*4),offset);
++      offset+=count*width*4;
++    }
++    packet.pixels=bytes;
++    packet.ranges=ranges;
++    packet.stats.softwareRows=rows;
++  }
+   let retirement=Promise.resolve(), partial=false, enabled=false;
+   let initialize;
+@@ -21,5 +51,5 @@ export function connect(port, mode, fail) {
+     } else if (data.type==="view") {
+       view=data.view;
+-      if (!partial) display?.redraw(view)?.catch(fail);
++      if (enabled && !partial) display?.redraw(view)?.catch(fail);
+     } else if (data.type==="admit") {
+       if (data.sequence!==admitted++) return fail(Error("admission order"));
+@@ -57,5 +87,5 @@ export function connect(port, mode, fail) {
+       const consecutive=previous && previous.sequence+1===id.sequence && previous.epoch===id.epoch &&
+         previous.fields+1===id.fields;
+-      const raw=this.capture && renderer.resident_field(!consecutive && !partial);
++      const raw=!stale && this.capture && renderer.resident_field(!consecutive && !partial);
+       const packet={...id,type:"frame",width,height,stats:s,direct:enabled && !stale};
+       if (raw?.length) {
+@@ -65,4 +95,5 @@ export function connect(port, mode, fail) {
+       } else {
+         packet.pixels=renderer.presentation();
++        if (packet.direct && mode.includes("rows")) spans(packet);
+         s.reason=reason??"software";
+       }
+@@ -71,5 +102,15 @@ export function connect(port, mode, fail) {
+       partial=false;
+       if (reference) packet.oracle=reference.presentation();
++      // Fault probes alone retain a software copy for each queued field.
++      const fault=enabled && mode.startsWith("queued");
++      const backup=fault && renderer.presentation();
++      const recover=()=>{
++        packet.direct=false;
++        delete packet.raw;
++        packet.pixels=backup;
++        s.reason=reason;
++      };
+       const send=()=>{
++        if (packet.direct && fault && !enabled) recover();
+         if (s.firstBatch) {
+           s.lead=id.started+id.fieldMs-s.firstBatch;
+@@ -89,7 +130,15 @@ export function connect(port, mode, fail) {
+         if (!packet.direct || local) return;
+         try {
++          if (mode==="queuedport" && id.sequence===24) throw Error("injected transport failure");
+           if (mode==="transport" && id.sequence===24) throw Error("injected transfer failure");
+           await Promise.all([...jobs,display.frame(packet,view)]);
+         } catch (error) {
++          if (fault) {
++            enabled=false;
++            reason=String(error.message??error).slice(0,120);
++            renderer.resident_mode(false);
++            recover();
++            return;
++          }
+           // Fault trials serialize replay at the boundary, preserving the
+           // exact field for the original software presenter.
+diff --git a/scripts/benchmark-player.mjs b/scripts/benchmark-player.mjs
+index bf7e159..1234ff0 100644
+--- a/scripts/benchmark-player.mjs
++++ b/scripts/benchmark-player.mjs
+@@ -142,4 +142,17 @@ if (values.unpaced && process.env.CAPACITY409) {
+   }
+ }
++// Stamp the actual input forwarded by WorkerEmulator. Return that
++// stamp on the first field starting after the Machine applies it.
++if (process.env.INPUT445) {
++  for (const [name,before,after] of [
++    ["playback-client","epoch: this.epoch, input }","epoch: this.epoch, input:{...input,stamp:performance.timeOrigin+performance.now()} }"],
++    ["playback-worker","const beforeField =", "const stamp=input.stamp; const beforeField ="],
++    ["playback-worker","const identity = {","const identity = { stamp,"],
++  ]) {
++    const key="/"+name+".js", source=assets.get(key).toString();
++    assert(source.includes(before));
++    assets.set(key,Buffer.from(source.replace(before,after)));
++  }
++}
+ for (const [name,data] of assets) hashes[name.slice(1)]=createHash("sha256").update(data).digest("hex");
+ const server = createServer((req, res) => {
+@@ -231,5 +244,6 @@ try {
+       .observe({type:"longtask"});
+     state.observed=[];
+-    if (document.querySelector("#direct") && self.directTest==="observe") {
++    state.inputs=[];
++    if (document.querySelector("#direct") && self.directTest?.includes("observe")) {
+       const track=document.querySelector("#direct").captureStream().getVideoTracks()[0];
+       const reader=new MediaStreamTrackProcessor({track}).readable.getReader();
+@@ -314,4 +328,9 @@ try {
+           delete packet.stats.oracle;
+         }
++        if(packet.stamp && packet.stamp!==state.stamp) {
++          state.stamp=packet.stamp;
++          state.inputs.push([packet.fields,performance.timeOrigin+performance.now()-packet.stamp]);
++        }
++        if (events.length && packet.fields%8===0) m.set_buttons(packet.fields%16?8:0);
+         if (packet.stats) packet.stats.sequence=packet.sequence;
+         state.submissions.push(performance.now() - started);
+@@ -323,5 +342,5 @@ try {
+     }
+     state.timer = setInterval(() => state.ticks++, 1);
+-  }, events);
++  }, process.env.INPUT445?[ [1e9,0] ]:events);
+   if (values["display-filter"]) await page.getByLabel("Display filter", { exact: true }).selectOption(values["display-filter"]);
+   const producer = page.workers().find(worker => worker.url().endsWith("/playback-worker.js"));
+@@ -406,5 +425,5 @@ try {
+       if (f.completed && f.dirty && (!f.dispatch || f.upload!==1576*f.dirty || f.copies || f.transfers))
+         throw Error("bad direct work");
+-      if (!f.completed && f.dirty && (!f.dispatch || !f.waits || f.upload!==1576*f.dirty || !f.transfers || !f.copies))
++      if (!f.completed && f.reason==="resident" && f.dirty && (!f.dispatch || !f.waits || f.upload!==1576*f.dirty || !f.transfers || !f.copies))
+         throw Error("incomplete dirty field");
+     }
+@@ -448,5 +467,5 @@ try {
+     const gl = crt && !crt.hidden ? crt.getContext("webgl2") : null;
+     const info = gl?.getExtension("WEBGL_debug_renderer_info");
+-    return {observed:s.observed, sequences:s.observed.length?s.frames.map(f=>f.sequence):[],
++    return {inputs:s.inputs,observed:s.observed, sequences:s.observed.length?s.frames.map(f=>f.sequence):[],
+       fields:s.fields(),draws:s.draws,inputEvents:s.events,colors:colors.size,audio:{...s.app.audio.stats},
+       display: { status: document.getElementById("display-filter-status")?.textContent,
+@@ -492,4 +511,33 @@ try {
+     });
+   }
++  if (process.env.UI445) {
++    const screen=page.locator("#screen");
++    await screen.focus();
++    const shots=[];
++    for(const filter of ["clean","rgb","composite","s-video"]) {
++      await page.locator("#display-filter").selectOption(filter);
++      await page.waitForTimeout(150);
++      const image=await screen.screenshot();
++      shots.push(createHash("sha256").update(image).digest("hex"));
++    }
++    assert.equal(new Set(shots).size,4);
++    final.shots=shots;
++    await page.locator("#fullscreen").click();
++    await page.waitForTimeout(200);
++    final.geometry=await page.evaluate(()=>{
++      const r=document.querySelector("#screen").getBoundingClientRect();
++      const d=document.querySelector("#direct").getBoundingClientRect();
++      return [r.width,r.height,d.width,d.height,devicePixelRatio,!!document.fullscreenElement];
++    });
++    await page.evaluate(async()=>{if(document.fullscreenElement) await document.exitFullscreen()});
++    await page.waitForTimeout(200);
++    await page.evaluate(async()=>{
++      const m=playbackMeasurement.app.emulator;
++      await m.advanceField();
++      await m.play();
++      await new Promise(ok=>setTimeout(ok,240));
++      await m.pause({checkpoint:false});
++    });
++  }
+   if (values.capture) await page.locator("#screen").screenshot({path:resolve(values.capture)});
+   assert(windows.every(w=>w.range[1]-w.range[0]===w.fields && w.metrics.latency[0]>0));
