@@ -133,8 +133,10 @@ lean selection, local video and sound. Each stream uses A C N P F B then
 B F P N C A. Other guests use A C B then B C A. Hashing happens outside
 the window. All 156 runs matched their guest's final serialized state,
 ordered pixel and PCM hashes and slave retirement. No region instructions
-retired in this harness. Boundary fixtures can finish before sampling,
-so timing them mainly measures the cost of probing an ineligible CPU.
+retired in this harness. The last three guests finished before sampling.
+They retired zero slave instructions and provide no active boundary timing.
+See the [sustained runs](#active-instruction-cache-dma-and-irq-boundaries)
+for those costs.
 
 | Fields/s, both orders | A | C | N | P | F | B |
 |---|---:|---:|---:|---:|---:|---:|
@@ -195,6 +197,61 @@ so timing them mainly measures the cost of probing an ineligible CPU.
   work (107 / 107 against 70 / 66). Independent C reached 102 / 110.
   Random reached only 28 / 35 against 73 / 71 and producer 27 / 29
   against 92 / 91. The large regressions survive a different Wasm variant.
+
+### Active instruction-cache, DMA and IRQ boundaries
+
+The [additional capacity runs](../experiments/issue-424/boundaries.jsonl)
+use the same host, browser, build settings and isolation as above. Each
+rebuilt package matched its archived JS and Wasm hashes. Each guest runs
+A C B B C A twice, always six warm-up fields followed by 16 timed fields.
+The driver samples CPU retirement, guest events and fallback counters
+after warm-up and again at the end. The [guests](../experiments/issue-424/guests.py)
+run continuously.
+
+* **icache** uses the relaxed cache model on all three arms. The slave
+  changes a WRAM instruction through the uncached alias, calls it through
+  the cached alias, purges with CCR 0x11 and calls again. R11 advances
+  only if the first call sees the old opcode and the second sees the new
+  one. Changing `mov #17,r6` to `mov #1,r6` in the generator removed
+  the purge and tripped the driver's progress assertion on stock Chrome.
+  The timed Worker can speculate on resident instructions. The uncached
+  write and purge sequence requires serial execution. This exercises
+  unsupported-slice fallback (counter 20). Counter 14 instead checks for
+  a cache revision change between checkpoint and validation.
+* **dma** and **irq** use lean playback and the MIT guest programs from
+  #421 at `6a1097a`, with no #421 runtime changes. The DMA master checks
+  the new first word of each 64-byte SCU channel 0 copy through the
+  uncached alias while the slave reads the destination. The IRQ slave
+  counts level-6 VBlank entries and waits for blanking to end before RTE.
+  The driver requires DMA and IRQ rejections respectively (12 and 18).
+
+All 36 samples matched stock per guest on master and slave retirement,
+event counts, final save hash and ordered pixel and PCM hash. No region
+instructions retired. C and B committed identical work and had identical
+fallback counts in every repeat. Guest events and rejected slices count
+different things. A purge can straddle a window edge, and an IRQ can
+arrive while speculation is already on cooldown.
+
+| Guest | R11 delta | Slave retired | C and B committed instructions | C and B rejected slices by reason |
+|---|---:|---:|---:|---|
+| icache | 1,816 | 5,968,242 | 5,469,110 | 1,817 unsupported, zero revision conflicts |
+| dma | 1,872 | 4,153,115 | 3,833,003 | 1,872 DMA |
+| irq | 16 | 5,971,971 | 3,719,396 | 10 IRQ, 174 state |
+
+| Fields/s in trial order per arm | A stock | C frozen #412 | B combined #424 |
+|---|---|---|---|
+| icache | 156.5 / 138.5 / 133.9 / 153.9 | 88.4 / 82.7 / 83.0 / 94.4 | 82.8 / 78.8 / 83.6 / 87.9 |
+| dma | 91.8 / 94.5 / 90.9 / 86.6 | 82.4 / 86.6 / 82.5 / 84.2 | 81.7 / 82.6 / 79.3 / 80.6 |
+| irq | 61.8 / 52.7 / 54.8 / 70.5 | 68.4 / 69.9 / 76.8 / 84.7 | 62.7 / 68.8 / 79.0 / 82.9 |
+
+B lost to A in all cache and DMA trials despite committing over 90% of
+slave instructions. Median receive time was 85.1 ms on icache and 54.2 ms
+on dma per 16 fields. DMA also discarded 6,474,642 predicted instructions
+per trial. IRQ had much lower receive cost (7.0 ms) and higher median
+throughput than stock, with substantial spread and similar results on C.
+B tested no load predictions and committed no forwards on these guests.
+They measure the cost of the underlying optimistic path at active
+boundaries and give no additional reason to adopt value communication.
 
 ### Failure and boundary checks
 

@@ -5,6 +5,15 @@ import { readFile } from "node:fs/promises";
 import assert from "node:assert/strict";
 
 const [base,candidate,guests,frozen]=process.argv.slice(2);
+// R11 counts completed guest events. Counter indices follow player.csv.
+// The timed Worker only handles cache hits. Replacement and purge require
+// serial execution, so check the unsupported-slice counter.
+const boundaries={
+  icache:{cpu:"slave",guard:20,lean:false},
+  dma:{cpu:"master",guard:12,lean:true},
+  irq:{cpu:"slave",guard:18,lean:true},
+};
+const boundaryRun=process.argv.includes("--boundaries");
 const assets=new Map();
 for (const [prefix,path] of [["/a",base],["/c",frozen],["",candidate]]) {
   for (const f of ["saturn_rust.js","saturn_rust_bg.wasm","saturn_rust_compatible_bg.wasm"])
@@ -12,7 +21,8 @@ for (const [prefix,path] of [["/a",base],["/c",frozen],["",candidate]]) {
 }
 for (const f of ["slave.js","owner.js","oracle.js","capacity.js"]) assets.set("/"+f,await readFile(new URL(f,import.meta.url)));
 for(const file of ["owner.js","slave.js"]) assets.set("/c/"+file,await readFile(new URL("../issue-412/"+file,import.meta.url)));
-for (const f of ["stable","stride","alternate","random","dependent","cache","interrupt-entry","dmac-bus","cpu-dual","jit-dual","cpu-single","mixed-dual","reads","producer","consumer","writers","dual-poll","shared-poll","slave-raster","sh7604","dual-sh2"])
+const fixtures=["stable","stride","alternate","random","dependent","cache","interrupt-entry","dmac-bus","cpu-dual","jit-dual","cpu-single","mixed-dual","reads","producer","consumer","writers","dual-poll","shared-poll","slave-raster","sh7604","dual-sh2"];
+for (const f of boundaryRun?Object.keys(boundaries):fixtures)
   assets.set("/"+f,await readFile(guests+"/"+f+".bin"));
 assets.set("/","<!doctype html>");
 const server=createServer((req,res)=>{
@@ -28,22 +38,37 @@ try {
   browser=await chromium.launch({channel:process.env.BROWSER_CHANNEL});
   const p=await browser.newPage();
   await p.goto("http://127.0.0.1:"+server.address().port);
-  if (process.argv.includes("--capacity")) {
+  if (boundaryRun || process.argv.includes("--capacity")) {
     const streams=["stable","stride","alternate","random","dependent","producer","shared-poll"];
     const workloads=[...streams,"cpu-dual","mixed-dual","consumer","writers","reads","dual-poll","cpu-single","jit-dual","slave-raster","cache","dmac-bus","interrupt-entry"];
-    for (const name of workloads.filter(n=>!process.env.ONLY || process.env.ONLY.split(",").includes(n))) {
+    const selected=boundaryRun?Object.keys(boundaries)
+      :workloads.filter(n=>!process.env.ONLY || process.env.ONLY.split(",").includes(n));
+    for (const name of selected) {
+      const boundary=boundaries[name];
       const warm=name==="jit-dual"?80:6;
       let reference;
       const arms=streams.includes(name)?"ACNPFB":"ACB";
-      for(const arm of [...arms,...[...arms].reverse()]){
+      const order=arms+[...arms].reverse().join("");
+      for(const arm of order.repeat(boundary?2:1)){
         const row=await p.evaluate(data=>new Promise((resolve,reject)=>{
           const w=new Worker("/capacity.js",{type:"module"});
           w.onerror=e=>reject(Error(e.message));
           w.onmessage=({data})=>{w.terminate();data.error?reject(Error(data.error)):resolve(data)};
           w.postMessage(data);
-        }),{arm,name,lean:true,warm});
+        }),{arm,name,lean:boundary?.lean??true,warm,eventCPU:boundary?.cpu});
         reference??=row;
         for(const key of ["state","outputs","slave"]) assert.equal(row[key],reference[key],name+" "+key);
+        if (boundary) {
+          assert(row.master>0 && row.slave>0 && row.events>0,name+" progress");
+          for (const key of ["master","events","jit"]) assert.equal(row[key],reference[key],name+" "+key);
+          if (name==="irq") assert.equal(row.events,16);
+          if (arm!=="A") {
+            assert(row.stats[6]>0 && row.commits>0 && row.instructions>0,name+" activation");
+            assert(row.stats[4]>0 && row.stats[boundary.guard]>0,name+" fallback");
+            assert.equal(row.stats[16],0);
+            assert.equal(row.stats[25],boundary.lean?row.commits:0);
+          }
+        }
         if (arm==="B" && name.endsWith("-dual")) assert(row.commits>0);
         if (arm==="B" && ["stride","alternate","shared-poll"].includes(name)) assert(row.stats[28]>0);
         if (arm==="B" && ["random","dependent"].includes(name)) assert(row.stats[30]>0);
