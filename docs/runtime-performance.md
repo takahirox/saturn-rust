@@ -6845,6 +6845,16 @@ dual-CPU guest fell from 59.81 to 19.97 presented fields/s on desktop Chrome.
 The findings, differential controls and reproduction patch are archived with
 the report. Related to #138 and #17.
 
+## Predicting and forwarding SH-2 loads (#424)
+
+[The communication experiment](sh2-value-communication.md) recovered
+changed-value commits on bidirectional WRAM polling and improved uncapped
+throughput there. One-turn forwarding also committed unpredictable inputs,
+but the checkpoint traffic and waits cut paced random-input playback to
+24–25 fields/s with severe audio starvation. Reject production adoption.
+The prototype requires isolation unavailable on the normal Pages path.
+Related to #138 and #288.
+
 ## Adaptive dual-SH-2 lookahead (#408)
 
 The [conservative lookahead experiment](sh2-lookahead.md) ran proven
