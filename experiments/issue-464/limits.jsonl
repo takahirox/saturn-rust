@@ -1,0 +1,8 @@
+{"tree":"exp","bytes":8388608,"guard":"accepted","wire":"accepted","before":3735552,"after":22216704}
+{"tree":"exp","bytes":8388609,"guard":"Error: video journal capacity exceeded","wire":"accepted","before":22216704,"after":23920640}
+{"tree":"exp","bytes":16777216,"guard":"Error: video journal capacity exceeded","wire":"accepted","before":23920640,"after":42205184}
+{"tree":"exp","bytes":16777217,"guard":"Error: video journal capacity exceeded","wire":"invalid video command envelope","before":42205184,"after":42205184}
+{"tree":"stage","bytes":8388608,"guard":"accepted","wire":"accepted","before":3735552,"after":20709376}
+{"tree":"stage","bytes":8388609,"guard":"Error: video journal capacity exceeded","wire":"accepted","before":20709376,"after":20709376}
+{"tree":"stage","bytes":16777216,"guard":"Error: video journal capacity exceeded","wire":"accepted","before":20709376,"after":37486592}
+{"tree":"stage","bytes":16777217,"guard":"Error: video journal capacity exceeded","wire":"invalid video command envelope","before":37486592,"after":37486592}

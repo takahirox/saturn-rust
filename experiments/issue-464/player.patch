@@ -1,0 +1,782 @@
+diff --git a/scripts/benchmark-player.mjs b/scripts/benchmark-player.mjs
+index 6bf8df9..03bbdb9 100644
+--- a/scripts/benchmark-player.mjs
++++ b/scripts/benchmark-player.mjs
+@@ -537,6 +537,8 @@ try {
+       .map(k=>[k,distribution(frames.map(f=>f[k]).filter(Number.isFinite))]));
+     const generations=frames.map(f=>[f.sequence,f.sourceId,f.outputId,f.depth,f.dirty,f.gpuRows,f.composed,f.motion,f.odd,f.height,f.updated,f.retained]);
+     return {
++      ownership:frames.map(f=>[f.sequence,f.privateId,f.privateReady-performance.timeOrigin,
++        f.opportunities,f.phaseLeft,f.batchSize,f.notifications,f.deepRows,f.hop]),
+       phases:frames.map(f=>[f.available-performance.timeOrigin,f.waitOpportunity,f.rotationMs,f.resolveMs,f.serializeMs,
+         f.sealMs,f.pageMs,f.metadata,f.rows,f.compared,f.copied,f.planes,f.pooled,f.journalCount,f.wasmBytes,f.clears]),
+       preparation:frames.map(f=>[f.sequence,f.prepared-performance.timeOrigin,f.drawBegin-performance.timeOrigin,f.fieldMs,f.archiveBytes]),
+diff --git a/src/bus/video_queue/checkpoint.rs b/src/bus/video_queue/checkpoint.rs
+index 3e9961e..2e1295e 100644
+--- a/src/bus/video_queue/checkpoint.rs
++++ b/src/bus/video_queue/checkpoint.rs
+@@ -4,11 +4,33 @@ use super::Renderer;
+
+ #[derive(Default)]
+ pub(crate) struct Checkpoint {
+-    planes: [Vec<u8>; 7],
++    planes: [Plane; 7],
+     header: Vec<u8>,
+     rows: crate::vdp2::FrozenRows,
+ }
+
++// Absent pages represent all-zero bytes. Each slot independently owns
++// non-zero pages. Never reference a mutable live plane during restore.
++#[derive(Default)]
++struct Plane {
++    len: usize,
++    pages: Vec<Option<Box<[u8]>>>,
++}
++const BLOCK: usize = 4096;
++const ZERO: [u8; BLOCK] = [0; BLOCK];
++
++impl Plane {
++    fn materialize(&self) -> Vec<u8> {
++        let mut out = vec![0; self.len];
++        for (dst, page) in out.chunks_mut(BLOCK).zip(&self.pages) {
++            if let Some(bytes) = page {
++                dst.copy_from_slice(bytes);
++            }
++        }
++        out
++    }
++}
++
+ impl Renderer {
+     fn swap_planes(&mut self, planes: &mut [Vec<u8>; 7]) {
+         let [front, back] = &mut self.sprites.buffers;
+@@ -54,26 +76,35 @@ impl Checkpoint {
+         let mut copied = 0;
+         let mut allocated = 0;
+         for (src, dst) in bulk.iter().zip(&mut self.planes) {
+-            if src.len() != dst.len() {
+-                dst.clone_from(src);
+-                copied += src.len();
+-            } else {
+-                for (s, d) in src.chunks(4096).zip(dst.chunks_mut(4096)) {
+-                    compared += s.len();
+-                    if s != d {
+-                        d.copy_from_slice(s);
++            dst.len = src.len();
++            dst.pages.resize_with(src.len().div_ceil(BLOCK), || None);
++            allocated += dst.pages.capacity() * std::mem::size_of::<Option<Box<[u8]>>>();
++            for (s, page) in src.chunks(BLOCK).zip(&mut dst.pages) {
++                let zero = &ZERO[..s.len()];
++                compared += s.len();
++                if page.as_deref().unwrap_or(zero) != s {
++                    if page.is_some() {
++                        compared += s.len();
++                    }
++                    if page.is_some() && s == zero {
++                        *page = None;
++                    } else {
+                         copied += s.len();
++                        match page {
++                            Some(old) if old.len() == s.len() => old.copy_from_slice(s),
++                            _ => *page = Some(s.into()),
++                        }
+                     }
+                 }
++                allocated += page.as_ref().map_or(0, |p| p.len());
+             }
+-            allocated += dst.capacity();
+         }
+         live.swap_planes(&mut bulk);
+         [compared, copied, allocated]
+     }
+     pub(crate) fn restore(&self) -> Renderer {
+         let mut renderer: Renderer = bincode::deserialize(&self.header).unwrap();
+-        renderer.swap_planes(&mut self.planes.clone());
++        renderer.swap_planes(&mut self.planes.each_ref().map(Plane::materialize));
+         renderer.video.thaw_rows(&self.rows);
+         renderer.video.resolve_all();
+         renderer
+@@ -84,6 +115,21 @@ impl Checkpoint {
+ mod tests {
+     use super::Renderer;
+     use crate::bus::video_queue::Checkpoint;
++    #[test]
++    fn zero_pages_and_short_tails() {
++        let mut r = Renderer::default();
++        let mut c = Checkpoint::default();
++        for n in [4097, 4096, 4321, 1, 0] {
++            r.video.vram = vec![7; n];
++            c.update(&mut r);
++            assert_eq!(c.planes[3].materialize(), r.video.vram);
++            r.video.vram.fill(0);
++            c.update(&mut r);
++            assert!(c.planes[3].pages.iter().all(Option::is_none));
++            assert_eq!(c.planes[3].materialize(), r.video.vram);
++        }
++    }
++
+     #[test]
+     fn sealed_pages_survive_live_mutation_and_reuse() {
+         let mut r = Renderer::default();
+diff --git a/src/vdp2/resident.rs b/src/vdp2/resident.rs
+index ea2985c..02446bd 100644
+--- a/src/vdp2/resident.rs
++++ b/src/vdp2/resident.rs
+@@ -87,7 +87,7 @@ impl Sent {
+                 return;
+             }
+             let base = old.as_deref().filter(|_| delta && !force);
+-            let byte = row.bitmap.len() == 1024;
++            let byte = row.bitmap.len() >= 1024;
+             let base = base.filter(|r| r.bitmap.len() == row.bitmap.len());
+             let end = if byte { 512 } else { row.bitmap.len() };
+             let a = Self::span(base.map(|r| &r.bitmap[..end]), &row.bitmap[..end]);
+@@ -109,6 +109,7 @@ impl Sent {
+                         && r.bitmap[512..] == row.bitmap[512..]
+                 });
+             let tag = y as u32
++                | (u32::from(row.bitmap.len() == 1536) << 25)
+                 | (u32::from(clear) << 26)
+                 | (u32::from(byte) << 28)
+                 | (u32::from(shared) << 27)
+@@ -217,9 +218,9 @@ impl Resident {
+                 continue;
+             }
+             v.pal = row.pal;
+-            if row.bitmap.len() == 1024 {
++            if row.bitmap.len() >= 1024 {
+                 v.vram[row.address..row.address + 512].copy_from_slice(&row.bitmap[..512]);
+-                v.cram[..512].copy_from_slice(&row.bitmap[512..]);
++                v.cram[..row.bitmap.len() - 512].copy_from_slice(&row.bitmap[512..]);
+             } else if row.registers[0x28 / 2] & 255 == 2 {
+                 v.vram[row.address..row.address + 256].copy_from_slice(&row.bitmap[..256]);
+                 let n = if row.registers[7] & 0x3000 == 0x2000 {
+@@ -436,9 +437,9 @@ impl Vdp2 {
+         } else {
+             line
+         };
+-        // 512-dot NBG0 bitmap, bank zero, RGB555 CRAM, no special priority.
++        // 512-dot NBG0 bitmap, bank zero, RGB555 or RGB888 CRAM, no special priority.
+         let byte = self.resident.byte_index && self.resident.delta && self.word(0x28) & 255 == 0x12;
+-        let rgba = self.resident.color && !byte && self.word(0xe) & 0x3000 == 0x2000;
++        let rgba = self.resident.color && self.word(0xe) & 0x3000 == 0x2000;
+         let indexed = self.resident.indexed
+             && (byte || self.word(0x28) & 255 == 2)
+             && (rgba || self.word(0xe) & 0x3000 == 0)
+@@ -493,12 +494,13 @@ impl Vdp2 {
+         let front = &row[..width * 2];
+         // Version the physical row and palette at the beam boundary. Pad
+         // to the common plane stride so format changes use the same diff.
+-        let mut plane = [0; 1024];
++        let mut plane = [0; 1536];
+         let (address, bitmap) = if byte && indexed {
+             let start = sy * 512;
+             plane[..512].copy_from_slice(&self.vram[start..start + 512]);
+-            plane[512..].copy_from_slice(&self.cram[..512]);
+-            (start, &plane[..])
++            let n = if rgba { 1024 } else { 512 };
++            plane[512..512 + n].copy_from_slice(&self.cram[..n]);
++            (start, &plane[..512 + n])
+         } else if indexed {
+             let start = sy * 256;
+             plane[..256].copy_from_slice(&self.vram[start..start + 256]);
+@@ -647,9 +649,7 @@ mod tests {
+     fn indexed_beam_owns_vram_and_cram() {
+         for (format, stride) in [(2, 256), (0x12, 512)] {
+             check_indexed(format, stride, 0);
+-            if format == 2 {
+-                check_indexed(format, stride, 0x2000);
+-            }
++            check_indexed(format, stride, 0x2000);
+         }
+     }
+     fn check_indexed(format: u16, stride: usize, ramctl: u16) {
+@@ -667,7 +667,7 @@ mod tests {
+                 v.write16(VDP2 + 0x28, format).unwrap();
+                 v.write16(VDP2 + 0xec, 0).unwrap();
+                 v.write16(VDP2 + 0x70, (y as u16 & 63) * 2).unwrap();
+-                for (i, c) in v.cram[..512].iter_mut().enumerate() {
++                for (i, c) in v.cram[..1024].iter_mut().enumerate() {
+                     *c = (y + i) as u8;
+                 }
+                 v.begin_scanline(y);
+@@ -676,7 +676,7 @@ mod tests {
+             assert!(b.capture_row(&s, y));
+             for v in [&mut a, &mut b] {
+                 v.vram[y * stride..(y + 1) * stride].fill(0);
+-                v.cram[..512].fill(0);
++                v.cram[..1024].fill(0);
+             }
+         }
+         a.finish_field();
+diff --git a/web/display.js b/web/display.js
+index 864306a..c43334f 100644
+--- a/web/display.js
++++ b/web/display.js
+@@ -118,7 +118,7 @@ export async function createDisplay(canvas, mode) {
+     const key=w+"x"+h;
+     if (!residents.has(key)) {
+       const raw=source(w,h);
+-      const records=delta?storage((4*w+296+(byte?512:0))*h):input;
++      const records=delta?storage((4*w+296+(byte?1024:0))*h):input;
+       if(delta){
+         buffers+=records.size;
+         if(!fused) raw.expand=device.createBindGroup({layout:expand.getBindGroupLayout(0),entries:[
+@@ -253,6 +253,7 @@ export async function createDisplay(canvas, mode) {
+         const latch=(tag>>>29)&1;
+         const indexed8=(tag>>>28)&1, ref=(tag>>>27)&1;
+         if(tag&0x04000000) add(s,"clears");
++        if(tag&0x02000000) add(s,"deepRows");
+         if(indexed8) add(s,"byteRows");
+         if(ref) add(s,"shared");
+         if(mode.includes("index") && !indexed8 && latch && !(tag&0x40000000)
+@@ -268,7 +269,7 @@ export async function createDisplay(canvas, mode) {
+         add(s,"bitmapBytes",4*(a>>>16));
+         add(s,"frontBytes",4*(b>>>16));
+         add(s,"latches",latch);
+-        offset+=12+4*((a>>>16)+(b>>>16)+(ref?1:(73+128*indexed8)*latch));
++        offset+=12+4*((a>>>16)+(b>>>16)+(ref?1:(73+((tag&0x02000000)?256:128)*indexed8)*latch));
+       }
+       if(offset>bytes.length) throw Error("truncated packet");
+     }
+@@ -340,7 +341,9 @@ export async function createDisplay(canvas, mode) {
+   const grouped=!mode.includes("each");
+   let open=false;
+   function begin(s) {
+-    if (!open) device.pushErrorScope("validation");
++    if (!open && !batchPending.length) {
++      device.pushErrorScope("validation");
++    }
+     open=s;
+   }
+   function submit(encoder,s,early=false) {
+@@ -354,33 +357,89 @@ export async function createDisplay(canvas, mode) {
+     if (early && grouped) return;
+     return fence(s);
+   }
++  // Only the single-encoder control groups validation and completion.
++  // No private scope can straddle the flush. Limit a batch to the two
++  // existing credits. A queued task flushes even when playback stops.
++  const flushPort=mode.includes("pair") && new MessageChannel();
++  let batchPending=[];
++  if (flushPort) flushPort.port1.onmessage=flush;
++  function flush() {
++    if (!batchPending.length || open) return;
++    const entries=batchPending;
++    batchPending=[];
++    const checked=device.popErrorScope().then(error=>{
++      if (error) failure=error;
++      for(const {s,start} of entries) {
++        add(s,"validated");
++        add(s,"validation",now()-start);
++      }
++    });
++    const done=queue.onSubmittedWorkDone();
++    entries[0].s.notifications=1;
++    if(entries.length===2) entries[1].s.notifications=0;
++    Promise.allSettled([done,checked]).then(results=>{
++      const error=results.find(r=>r.status==="rejected")?.reason ?? failure;
++      for(const {s,start,promise} of entries) {
++        s.batchSize=entries.length;
++        add(s,"notified");
++        add(s,"completion",now()-start);
++        add(s,"wait",now()-start);
++        if(error) promise.reject(error);
++        else promise.resolve();
++      }
++    });
++  }
+   function fence(s) {
+     if (!open) return;
+     open=false;
+     add(s,"fences");
+     const at=now();
+-    const scope=device.popErrorScope().then(error=>{
++    if (mode.includes("pair")) {
++      const promise=Promise.withResolvers();
++      batchPending.push({s,start:at,promise});
++      if (batchPending.length===2) flush();
++      else flushPort.port2.postMessage(0);
++      return promise.promise;
++    }
++    s.notifications=1;
++    const validated=device.popErrorScope().then(error=>{
+       add(s,"validated");
+       add(s,"validation",now()-at);
+       if (error) failure=error;
+     });
+     const done=queue.onSubmittedWorkDone().then(()=>{add(s,"notified");add(s,"completion",now()-at)});
+-    return Promise.all([scope,done]).then(()=>{
++    return Promise.all([validated,done]).then(()=>{
+       add(s,"wait",now()-at);
+       if (failure) throw Error(failure.message??String(failure));
+     });
+   }
+-  function prefix(bytes,s,w=320,h=224) {
++  // The queue consumes each version before a later write to that
++  // surface. A CPU receipt never establishes this dependency.
++  const versions = new WeakMap();
++  function prefix(bytes,s,w=320,h=224,identity) {
+     begin(s);
+     const encoder=device.createCommandEncoder();
+-    compose(encoder,bytes,s,target(w,h,s));
++    const rgb=target(w,h,s);
++    compose(encoder,bytes,s,rgb);
++    if (identity && !mode.includes("encode")) {
++      const shown=presentRows(encoder,rgb,{...identity,stats:s});
++      versions.set(s,{shown,sequence:identity.sequence,epoch:identity.epoch,id:rgb.generation});
++      s.privateId=rgb.generation;
++    }
+     if(mode.includes("encode")){
++      // No asynchronous admission between begin and submit in pair mode.
++      if(mode.includes("pair")) throw Error("unexpected early pair encoder");
+       prepared.set(s,encoder);
+       s.prepared=performance.timeOrigin+now();
+       return;
+     }
+     add(s,"early");
+-    return submit(encoder,s,true)?.then(()=>s.firstDone ??= performance.timeOrigin+now())
++    const job=submit(encoder,s,true);
++    // Extra notification only for an explicit overlap diagnostic.
++    if(mode.includes("probe"))
++      queue.onSubmittedWorkDone().then(()=>s.privateReady=performance.timeOrigin+now(),
++        error=>{failure=error});
++    return job?.then(()=>s.firstDone ??= performance.timeOrigin+now())
+       .catch(error=>{failure=error});
+   }
+   function observe(encoder, texture) {
+@@ -409,7 +468,7 @@ export async function createDisplay(canvas, mode) {
+     if (rgba.length!==packet.oracle.length || rgba.some((v,i)=>v!==packet.oracle[i]))
+       throw Error("source mismatch "+packet.sequence);
+   }
+-  let acquired, pendingOpportunity;
++  let acquired, pendingOpportunity, blocked;
+   // A page rAF is a scheduling hint only. Bound waits if rendering
+   // opportunities disappear while hidden. No queue token is released.
+   function markCanvas(s){
+@@ -431,7 +490,42 @@ export async function createDisplay(canvas, mode) {
+       setTimeout(finish,0);
+     }
+   }
++  // No page pulses. Clock sampling is independent of playback. The phase
++  // control yields only inside the last 2 ms of the measured interval.
++  let tick, period, count=0;
++  const callbacks=new Set();
++  if (mode.includes("phase") || mode.includes("raf")) {
++    try {
++      requestAnimationFrame(function sample(t) {
++        if (tick && t>tick && t-tick<50) period=t-tick;
++        tick=t;
++        count++;
++        // Do not acquire in the rAF microtask. Chrome can return that
++        // very same texture in the following message event.
++        for (const ready of callbacks) {
++          callbacks.delete(ready);
++          setTimeout(ready,0);
++        }
++        requestAnimationFrame(sample);
++      });
++    } catch (error) { failure=error; }
++  }
+   async function opportunity(s){
++    const startAt=now();
++    s.opportunities=count;
++    s.phaseLeft=tick+period-startAt;
++    if (mode.includes("raf") || (mode.includes("phase") && s.phaseLeft>0 && s.phaseLeft<=2)) {
++      await new Promise(resolve=>{
++        const finish=()=>{
++          callbacks.delete(finish);
++          clearTimeout(timer);
++          resolve();
++        };
++        const timer=setTimeout(finish,mode.includes("raf")?24:2);
++        callbacks.add(finish);
++      });
++      s.waitOpportunity=now()-startAt;
++    }
+     if(!pendingOpportunity) return;
+     const start=now();
+     await pendingOpportunity.promise;
+@@ -470,7 +564,11 @@ export async function createDisplay(canvas, mode) {
+     if (!redraw) {
+       if (raw) {
+         if (raw.length) compose(encoder,raw,s,rgb);
+-        last=presentRows(encoder,rgb,packet);
++        const version=versions.get(s);
++        if (version && (version.sequence!==sequence || version.epoch!==packet.epoch ||
++                        version.id!==rgb.generation)) throw Error("expired private surface");
++        last=version?.shown ?? presentRows(encoder,rgb,packet);
++        versions.delete(s);
+       } else {
+         if (packet.ranges) {
+           const key=w+"x"+h;
+@@ -515,7 +613,25 @@ export async function createDisplay(canvas, mode) {
+     }
+     if (mode.endsWith("context") && sequence===24) context.unconfigure();
+     const acquire=now();
+-    const texture=context.getCurrentTexture();
++    let texture=context.getCurrentTexture();
++    // A MessagePort callback can run before the previous canvas resource
++    // expires, even across tasks. Do not encode against that texture.
++    if (texture===acquired && mode.includes("early")) {
++      const gate=Promise.withResolvers();
++      blocked=gate.promise;
++      try {
++        for (let i=0;texture===acquired && i<8;i++) {
++          texture=null;
++          await new Promise(resolve=>setTimeout(resolve,1));
++          if (failure) throw failure;
++          texture=context.getCurrentTexture();
++          add(s,"retries");
++        }
++      } finally {
++        blocked=null;
++        gate.resolve();
++      }
++    }
+     s.acquire=now()-acquire;
+     if(mode.includes("early") && texture===acquired) throw Error("canvas generation reused");
+     acquired=texture;
+@@ -540,6 +656,7 @@ export async function createDisplay(canvas, mode) {
+     s.drawBegin=performance.timeOrigin+now();
+     const done=submit(encoder,s);
+     s.drawSubmit=performance.timeOrigin+now();
++    s.submittedAt=s.drawSubmit;
+     markCanvas(s);
+     const pending=packet.oracle && Promise.withResolvers();
+     if(pending){
+@@ -583,5 +700,5 @@ export async function createDisplay(canvas, mode) {
+   async function abort(s){
+     if(open===s) await fence(s).catch(()=>{});
+   }
+-  return {prefix,frame,fence,abort,opportunity,pulse,redraw:view=>last && frame({stats:{}},view,true)};
++  return {get blocked(){return blocked},prefix,frame,fence,abort,opportunity,pulse,redraw:view=>last && frame({stats:{}},view,true)};
+ }
+diff --git a/web/playback-client.js b/web/playback-client.js
+index c6b5e99..9a8dc83 100644
+--- a/web/playback-client.js
++++ b/web/playback-client.js
+@@ -122,7 +122,17 @@ export class PlaybackClient {
+       channel.port1.onmessage = receive;
+       if (self.directTest) this.show=attach(channel.port1,receive,error=>this.fail(error),self.directTest,
+         epoch=>!this.error && !this.closed && this.epoch===epoch);
+-      this.worker.postMessage({ type: "presentation", port: channel.port2, persistSaves }, [channel.port2]);
++      const transfer = [channel.port2];
++      let machine;
++      if (self.directTest?.includes("solo")) {
++        const link = new MessageChannel();
++        this.video = new Worker(new URL("./video-worker.js", import.meta.url), {type:"module"});
++        this.video.onerror = event => this.fail(Error(event.message || "Video Worker failed"));
++        this.video.postMessage(link.port1, [link.port1]);
++        machine = link.port2;
++        transfer.push(machine);
++      }
++      this.worker.postMessage({type:"presentation", port:channel.port2, machine, persistSaves}, transfer);
+     } else this.worker.postMessage({ type: "presentation", persistSaves });
+   }
+   fail(error, notify = true) {
+@@ -130,7 +140,7 @@ export class PlaybackClient {
+     this.error = error; this.rejectReady(error);
+     for (const item of this.pending.values()) item.reject(error);
+     this.releaseFrames();
+-    this.pending.clear(); this.presentationPort?.close(); this.worker.terminate(); if (notify) this.onError(error);
++    this.pending.clear(); this.presentationPort?.close(); this.video?.terminate(); this.worker.terminate(); if (notify) this.onError(error);
+   }
+   async call(command, args = {}) {
+     await this.ready;
+diff --git a/web/playback-worker.js b/web/playback-worker.js
+index e727cc1..5e50fda 100644
+--- a/web/playback-worker.js
++++ b/web/playback-worker.js
+@@ -52,9 +52,9 @@ function playbackError(error) {
+ const ready = init().then(async () => {
+   machine = new Emulator();
+   if (!machine.enable_video_transport) throw new Error("Use the renderer-enabled Wasm build");
+-  const { port, persistSaves } = await presentation;
++  const { port, persistSaves, machine: link } = await presentation;
+   directPresentation = Boolean(port);
+-  video = new VideoRenderClient({ presentationPort: port });
++  video = new VideoRenderClient({ presentationPort: port, link });
+   // A port failure may arrive after both replay receipts. Reject the
+   // separate presentation waits without fabricating displayed fields.
+   video.onFailure=error=>{
+@@ -538,7 +538,7 @@ async function dispatch(data) {
+ }
+ self.onmessage = ({ data }) => {
+   if (data.type === "presentation") {
+-    resolvePresentation({ port: data.port, persistSaves: data.persistSaves });
++    resolvePresentation({ machine: data.machine, port: data.port, persistSaves: data.persistSaves });
+     return;
+   }
+   if (data.type === "presented") {
+diff --git a/web/resident.js b/web/resident.js
+index 3521cb5..64b9975 100644
+--- a/web/resident.js
++++ b/web/resident.js
+@@ -88,7 +88,7 @@ fn main(@builtin(global_invocation_id) id:vec3u) {
+ // distinct row. Index entries are offsets in words in the packed input.
+ // Worst case, 448 distinct byte rows, each with its own palette,
+ // registers, VRAM, front and span headers. 352-wide has only 240 rows.
+-export const capacity=448*(512+640+512+292+12);
++export const capacity=448*(512+704+1024+292+12);
+ export const scatter=`
+ @group(0) @binding(0) var<storage,read> packet:array<u32>;
+ @group(0) @binding(1) var<storage,read_write> records:array<u32>;
+@@ -158,17 +158,18 @@ export function tiled(code) {
+       let r=row`);
+ }
+
+-// Extend each record with 128 CRAM words (two RGB555 entries per u32).
++// Extend each record with up to 256 CRAM words.
+ // Payload references point back into the same immutable packet. The first
+ // row always begins at packed[2], after the compact offset directory.
+-export const byteScatter = scatter.replace("w+74","w+202").replace(
++export const byteScatter = scatter.replace("w+74","w+330").replace(
+   "for(var x=i;x<73;x+=64){records[dst+1+w+x]=packet[off+3+(a>>16)+(b>>16)+x];}", `
+     let end=off+3+(a>>16)+(b>>16);
+     var latch=end;
+     if (tag&0x10000000)!=0 {
+       if (tag&0x08000000)!=0 { latch=packet[2]+packet[end]; }
+-      for(var x=i;x<128;x+=64){records[dst+1+w+73+x]=packet[latch+x];}
+-      latch+=128;
++      let words=select(128u,256u,(tag&0x02000000)!=0);
++      for(var x=i;x<words;x+=64){records[dst+1+w+73+x]=packet[latch+x];}
++      latch+=words;
+     }
+     for(var x=i;x<73;x+=64){records[dst+1+w+x]=packet[latch+x];}`);
+
+@@ -176,14 +177,15 @@ export const byteScatter = scatter.replace("w+74","w+202").replace(
+ // is admitted only without color calculation. Preserve all eight bits.
+ export const byteCode = paletteCode.replace("var c=rgb(a);",`
+   var c=rgb(a);
+-  if show && !sprite && (reg(r,0x28)&255)==2 && (reg(r,0xe)&0x3000)==0x2000 {
++  if show && !sprite && ((reg(r,0x28)&255)==2 || (data[r-1]&0x02000000)!=0) && (reg(r,0xe)&0x3000)==0x2000 {
+     c=(vec3u(wide)>>vec3u(24,16,8))&vec3u(255);
+-  }`).replace("w+74","w+202").replace(
++  }`).replace("w+74","w+330").replace(
+   "var bg=dot16(r,x);",`
+   var bg=dot16(r,x);
+   if (data[r-1]&0x10000000)!=0 {
+     let sx=(reg(r,0x70)+x)&511;
+     let index=(data[r+sx/4]>>(8*(sx&3)))&255;
++    wide=data[r+w+73+index];
+     bg=(dot16(r+w+73,index)&32767) | select(0u,32768u,index!=0);
+   }`);
+
+@@ -202,7 +204,7 @@ fn main(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) i:u3
+   storageBarrier();
+   let w=textureDimensions(output).x;
+   let row=packed[packed[${capacity/4}u+group.x]]&65535;
+-  for(var x=i;x<w;x+=64) { shade(x,row*(w+${decode===byteCode?202:74})+1,w,row); }
++  for(var x=i;x<w;x+=64) { shade(x,row*(w+${decode===byteCode?330:74})+1,w,row); }
+ }
+ fn shade(x:u32,r:u32,w:u32,y:u32) {`);
+ }
+diff --git a/web/video-render-client.js b/web/video-render-client.js
+index 84147d7..728526d 100644
+--- a/web/video-render-client.js
++++ b/web/video-render-client.js
+@@ -1,7 +1,7 @@
+ // Optional renderer transport. Call waitForCapacity before advancing a field,
+ // activate while running that producer, then submit its ordered field marker.
+ export class VideoRenderClient {
+-  constructor({ maxFrames = 2, maxBytes = 64 * 1024 * 1024, presentationPort = null } = {}) {
++  constructor({ maxFrames = 2, maxBytes = 64 * 1024 * 1024, link, presentationPort = null } = {}) {
+     if (!Number.isInteger(maxFrames) || maxFrames < 1 || maxFrames > 8
+         || !Number.isSafeInteger(maxBytes) || maxBytes < 1048576) {
+       throw new Error("Invalid video queue capacity");
+@@ -25,8 +25,9 @@ export class VideoRenderClient {
+       this.rejectReady = reject;
+     });
+     this.ready.catch(() => {});
+-    this.worker = new Worker(new URL("./video-worker.js", import.meta.url), { type: "module" });
++    this.worker = link ?? new Worker(new URL("./video-worker.js", import.meta.url), { type: "module" });
+     if (presentationPort) this.worker.postMessage({ type: "presentation-port", port: presentationPort }, [presentationPort]);
++    this.worker.onmessageerror = () => this.fail(Error("Video message decode failed"));
+     this.worker.onerror = event => this.fail(new Error(event.message || "Video Worker failed"));
+     this.worker.onmessage = ({ data }) => {
+       if (this.closed || this.error) return;
+@@ -82,7 +83,8 @@ export class VideoRenderClient {
+     for (const item of this.pending.values()) item.reject(error);
+     this.pending.clear();
+     if (!this.closed) this.onFailure?.(error);
+-    this.worker?.terminate();
++    if (this.worker instanceof MessagePort) this.worker.close();
++    else this.worker?.terminate();
+   }
+
+   activate() {
+@@ -100,7 +102,7 @@ export class VideoRenderClient {
+       const owned = bytes.slice();
+       this.postedBytes += owned.byteLength;
+       this.peakPendingBytes = Math.max(this.peakPendingBytes, this.postedBytes - this.acknowledgedBytes);
+-      this.worker.postMessage({ type: "chunk", sequence: this.chunkSequence++, bytes: owned }, [owned.buffer]);
++      this.worker.postMessage({ type: "chunk", sequence: this.chunkSequence++, sent: performance.timeOrigin + performance.now(), bytes: owned }, self.directTest?.includes("clone") ? [] : [owned.buffer]);
+     };
+   }
+
+@@ -128,6 +130,6 @@ export class VideoRenderClient {
+     if (this.closed) return;
+     this.closed = true;
+     this.fail(new Error("Video Worker closed"));
+-    this.worker.terminate();
++
+   }
+ }
+diff --git a/web/video-worker.js b/web/video-worker.js
+index f58f8b7..985fcaa 100644
+--- a/web/video-worker.js
++++ b/web/video-worker.js
+@@ -3,6 +3,13 @@
+ import init, { VideoCheckpoint, VideoRenderer } from "./pkg/saturn_rust.js";
+
+ import { connect } from "./worker.js";
++// Only the bootstrap port comes through the document. All subsequent
++// chunks, commands and receipts use a single FIFO with the Machine.
++const machine = self.directTest?.includes("solo")
++  ? await new Promise(resolve => self.onmessage = event => resolve(event.data))
++  : self;
++machine.onmessageerror = () => reportError(Error("Machine message decode failed"));
++let hop = 0;
+ let owner;
+ let renderer, presentationPort, staged;
+ let replayMs = 0;
+@@ -17,7 +24,7 @@ function discardStaged() {
+
+ function reportError(error) {
+   console.error(String(error));
+-  self.postMessage({ type: "error", message: String(error?.message ?? error) });
++  machine.postMessage({ type: "error", message: String(error?.message ?? error) });
+   self.close();
+ }
+
+@@ -38,10 +45,10 @@ let chain = init().then(async wasm => {
+       reason="unsupported";
+     } catch (error) { reason=String(error); }
+   }
+-  self.postMessage({ type: "ready" });
++  machine.postMessage({ type: "ready" });
+ }).catch(reportError);
+
+-self.onmessage = ({ data }) => {
++machine.onmessage = ({ data }) => {
+   chain = chain.then(async () => {
+     if (data.type === "presentation-port") {
+       if (presentationPort || nextFrame !== 0 || !data.port) throw new Error("Unexpected presentation port");
+@@ -97,11 +104,11 @@ self.onmessage = ({ data }) => {
+             throw new Error("Invalid state image");
+           }
+         }
+-        self.postMessage({ type: "state", bytes, pixels, width, height },
++        machine.postMessage({ type: "state", bytes, pixels, width, height },
+           [bytes?.buffer, pixels?.buffer].filter(Boolean));
+       } catch (error) {
+         discardStaged();
+-        self.postMessage({ type: "state", error: String(error?.message ?? error) });
++        machine.postMessage({ type: "state", error: String(error?.message ?? error) });
+       }
+       return;
+     }
+@@ -110,6 +117,7 @@ self.onmessage = ({ data }) => {
+         throw new Error("Video chunk order changed");
+       }
+       receivedBytes += data.bytes.byteLength;
++      hop += performance.timeOrigin + performance.now() - data.sent;
+       const start = performance.now();
+       if (render || owner?.capture) renderer.resident_mode(true);
+       renderer.experiment(self.directTest?.includes("delta"),self.directTest?.includes("rot"),self.directTest?.includes("index"));
+@@ -132,12 +140,13 @@ self.onmessage = ({ data }) => {
+     // A playback field goes to the screen; an explicit capture reads the
+     // renderer's own pixels.
+     let pixels;
+-    const stats = {replayMs,receivedBytes,nextChunk,reason};
++    const stats = {replayMs,receivedBytes,nextChunk,reason,hop};
++    hop = 0;
+     const start=performance.now();
+     const direct = Boolean(presentationPort && data.presentation);
+     if (direct && data.capture && owner) {
+       await owner.present(renderer,data.presentation,width,height,stats,reference);
+-      self.postMessage({ type:"frame", sequence:data.sequence, frames, width, height,
++      machine.postMessage({ type:"frame", sequence:data.sequence, frames, width, height,
+         replayMs, chunks:nextChunk, bytes:receivedBytes });
+       replayMs=0;
+       return;
+@@ -216,7 +225,7 @@ self.onmessage = ({ data }) => {
+         send();
+       }
+     }
+-    self.postMessage({ type: "frame", sequence: data.sequence, frames, width, height,
++    machine.postMessage({ type: "frame", sequence: data.sequence, frames, width, height,
+       replayMs, chunks: nextChunk, bytes: receivedBytes, pixels: direct ? undefined : pixels }, pixels && !direct ? [pixels.buffer] : []);
+     replayMs = 0;
+   }).catch(reportError);
+diff --git a/web/worker.js b/web/worker.js
+index b5d19c8..6e3dbed 100644
+--- a/web/worker.js
++++ b/web/worker.js
+@@ -231,6 +231,7 @@ export function connect(port, mode, fail, VideoCheckpoint) {
+       previous=null;
+     },
+     async present(renderer, id, width, height, meta, reference) {
++      if(display?.blocked) await display.blocked;
+       const s=Object.assign(stats,meta);
+       atBoundary=true;
+       // A previous fence can reject while we wait for PCM. If we
+@@ -280,18 +281,18 @@ export function connect(port, mode, fail, VideoCheckpoint) {
+       s.available=absolute();
+       let header=raw?.[0];
+       let prepareError;
+-      if(early && raw?.length>1){
++      if(early && raw?.length>1 && !mode.includes("pair")){
+         partial=true;
+         s.beforeAdmitMessage=Number(!epochs.has(id.sequence));
+         try {
+-          display.prefix(raw.subarray(1),s,width,height);
++          display.prefix(raw.subarray(1),s,width,height,{...id,parity:header-2});
+         } catch(error) {
+           prepareError=error;
+           await display.fence(s)?.catch(()=>{});
+         }
+         raw=null;
+       }
+-      if(mode.includes("local")) partial=true;
++      if(/local|raf|phase|pair/.test(mode)) partial=true;
+       const wait=performance.now();
+       if (!epochs.has(id.sequence)) await new Promise(resolve=>wake=resolve);
+       s.admission=performance.now()-wait;
+@@ -303,7 +304,7 @@ export function connect(port, mode, fail, VideoCheckpoint) {
+       wake=null;
+       // While the previous changed canvas is awaiting a browser render
+       // opportunity, independent private work above is still allowed.
+-      if(enabled && !prepareError && mode.includes("local"))
++      if(enabled && !prepareError && /local|raf|phase/.test(mode))
+         await display.opportunity(s);
+       const stale=admission.epoch!==id.epoch || ((paced || early) && id.epoch!==generation);
+       epochs.delete(id.sequence);
+@@ -372,7 +373,7 @@ export function connect(port, mode, fail, VideoCheckpoint) {
+           if(fault) throw fault;
+           if(!enabled) throw Error("retired device");
+           const draw=display.frame(packet,view);
+-          s.submittedAt=absolute();
++          s.submittedAt??=absolute();
+           if (jobs.length) await Promise.all([...jobs,draw]);
+           else await draw;
+         } catch (error) {
+@@ -417,6 +418,7 @@ export function connect(port, mode, fail, VideoCheckpoint) {
+               renderer.constructor.prepare_state(checkpoint.base);
+             const replay=performance.now();
+             s.restoreMs=replay-start;
++            s.restoreLinear=self.packetMemory.buffer.byteLength;
+             try {
+               const prior=checkpoint.ends.get(id.fields-1)??0;
+               for(let i=0;i<prior;i++) restored.replay(checkpoint.chunks[i]);
+@@ -443,6 +445,9 @@ export function connect(port, mode, fail, VideoCheckpoint) {
+           checkpoint.bytes=0;
+         }
+       }).catch(stop);
++      // Hand off the queue-ordered source after submission, before its
++      // completion. Never let a newer upload race a retrying final draw.
++      if(display?.blocked) await display.blocked;
+       if (["sync","loss","invalid","transport","timestamps"].includes(mode) || mode.includes("timestamps") || (reference && !paced && !early)) await retirement;
+     }
+   };
