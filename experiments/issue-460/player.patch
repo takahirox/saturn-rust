@@ -1,5 +1,5 @@
 diff --git a/src/vdp2/resident.rs b/src/vdp2/resident.rs
-index 54bdd5d..6e66ff3 100644
+index 54bdd5d..b5b37c9 100644
 --- a/src/vdp2/resident.rs
 +++ b/src/vdp2/resident.rs
 @@ -24,6 +24,9 @@ type Slot = Option<Arc<Row>>;
@@ -145,11 +145,11 @@ index 54bdd5d..6e66ff3 100644
 
      #[test]
      fn indexed_beam_owns_vram_and_cram() {
-+        for format in [2, 0x12] {
-+            check_indexed(format);
++        for (format, stride) in [(2, 256), (0x12, 512)] {
++            check_indexed(format, stride);
 +        }
 +    }
-+    fn check_indexed(format: u16) {
++    fn check_indexed(format: u16, stride: usize) {
          let mut a = display();
          let mut b = display();
          b.resident.enabled = true;
@@ -172,7 +172,7 @@ index 54bdd5d..6e66ff3 100644
              for v in [&mut a, &mut b] {
 -                v.vram[y * 256..y * 256 + 256].fill(0);
 -                v.cram[..32].fill(0);
-+                v.vram[y * 512..y * 512 + 512].fill(0);
++                v.vram[y * stride..(y + 1) * stride].fill(0);
 +                v.cram[..512].fill(0);
              }
          }
