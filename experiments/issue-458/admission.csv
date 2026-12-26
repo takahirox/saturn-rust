@@ -1,9 +1,0 @@
-run,private,beforeAdmission,afterAdmission,uncertain
-control-mixed-s-video-rowsrotdeltalabearly-4,48,0,37,11
-control-mixed-s-video-rowsrotdeltalabearly-7,48,0,35,13
-control-mixed-s-video-rowsrotdeltalabearlyindexbatcharenatile-5,48,0,45,3
-control-mixed-s-video-rowsrotdeltalabearlyindexbatcharenatile-6,48,0,20,28
-control-sparse-s-video-rowsrotdeltalabearly-4,48,0,0,48
-control-sparse-s-video-rowsrotdeltalabearly-7,48,0,3,45
-control-sparse-s-video-rowsrotdeltalabearlyindexbatcharenatile-5,48,0,0,48
-control-sparse-s-video-rowsrotdeltalabearlyindexbatcharenatile-6,48,0,2,46
