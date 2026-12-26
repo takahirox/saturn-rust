@@ -1,0 +1,430 @@
+diff --git a/web/display.js b/web/display.js
+index 6921e47..944c68d 100644
+--- a/web/display.js
++++ b/web/display.js
+@@ -124,6 +124,7 @@ export async function createDisplay(canvas, mode) {
+         if(!fused) raw.expand=device.createBindGroup({layout:expand.getBindGroupLayout(0),entries:[
+           {binding:0,resource:{buffer:input}},{binding:1,resource:{buffer:records}}]});
+       }
++      raw.records=records;
+       raw.rows=device.createBindGroup({layout:compute.getBindGroupLayout(0),entries:[
+         {binding:0,resource:{buffer:records}},{binding:1,resource:raw.view},
+         ...(delta?[{binding:2,resource:{buffer:input}}]:[])]});
+@@ -148,7 +149,7 @@ export async function createDisplay(canvas, mode) {
+     return residents.get(key);
+   }
+   function presentRows(encoder,rgb,packet) {
+-    if (!rgb.groupMotion) return rgb;
++    if (!rgb.groupMotion) return rgb.current??rgb;
+     const valid=rgb.epoch===packet.epoch && rgb.field+1===packet.fields;
+     const fresh=packet.parity;
+
+@@ -171,6 +172,7 @@ export async function createDisplay(canvas, mode) {
+         rgb.corrected.push(n);
+       }
+     }
++    rotateOutput(encoder,rgb,affected,packet.stats);
+     const lines=Uint32Array.from(affected);
+     if(lines.length){
+       queue.writeBuffer(parity,0,new Uint32Array([(lines.length<<8)|(valid?fresh:2)]));
+@@ -274,6 +276,7 @@ export async function createDisplay(canvas, mode) {
+       if(offset>bytes.length) throw Error("truncated packet");
+     }
+     if(delta && bytes.length>capacity) throw Error("oversized packet");
++    if (!rgb.groupMotion) rotateOutput(encoder,rgb,rows,s);
+     const start=now();
+     let bins=0;
+     let shared;
+@@ -389,6 +392,33 @@ export async function createDisplay(canvas, mode) {
+       }
+     });
+   }
++  // Scope results belong to a specific submission. Defer the queue
++  // watermark until both slots need retirement or one idle task, whichever
++  // comes first. No notification is needed to begin the next private pass.
++  const deferred=mode.includes("defer") && new MessageChannel();
++  const waiters=[];
++  function notify() {
++    if(!waiters.length) return;
++    const pending=waiters.splice(0);
++    pending[0].s.notifications=1;
++    for(const {s} of pending) s.batchSize=pending.length;
++    try {
++      const watermark=queue.onSubmittedWorkDone();
++      for(const {promise} of pending) promise.resolve(watermark);
++    } catch(error) {
++      for(const {promise} of pending) promise.reject(error);
++    }
++  }
++  if(deferred) deferred.port1.onmessage=notify;
++  function completion(s) {
++    if(!deferred) return queue.onSubmittedWorkDone();
++    const promise=Promise.withResolvers();
++    s.notifications=0;
++    waiters.push({s,promise});
++    if(waiters.length===2) notify();
++    else deferred.port2.postMessage(0);
++    return promise.promise;
++  }
+   function fence(s) {
+     if (!open) return;
+     open=false;
+@@ -407,7 +437,7 @@ export async function createDisplay(canvas, mode) {
+       add(s,"validation",now()-at);
+       if (error) failure=error;
+     });
+-    const done=queue.onSubmittedWorkDone().then(()=>{add(s,"notified");add(s,"completion",now()-at)});
++    const done=completion(s).then(()=>{add(s,"notified");add(s,"completion",now()-at)});
+     return Promise.all([validated,done]).then(()=>{
+       add(s,"wait",now()-at);
+       if (failure) throw Error(failure.message??String(failure));
+@@ -415,8 +445,49 @@ export async function createDisplay(canvas, mode) {
+   }
+   // The queue consumes each version before a later write to that
+   // surface. A CPU receipt never establishes this dependency.
++  let version=0;
+   const versions = new WeakMap();
+-  const banks = new Map();
++  // Two destinations per geometry. A row differs in the alternate
++  // image only if the preceding update wrote it. Restore just those
++  // rows which the current pass won't overwrite. Records and motion
++  // history stay in queue order, separate from canvas ownership.
++  function rotateOutput(encoder,rgb,dirty,s) {
++    const motion=!!rgb.groupMotion;
++    const old=rgb.current??(motion?rgb.shown:rgb);
++    if (!rgb.alternate) {
++      const other=rgb.alternate=source(rgb.w,rgb.h);
++      if(motion) {
++        old.motion=rgb.groupMotion;
++        other.motion=device.createBindGroup({layout:motionPipeline.getBindGroupLayout(0),
++          entries:[rgb.view,rgb.prior.view,{buffer:rgb.lines},other.view,{buffer:parity}]
++            .map((resource,binding)=>({binding,resource}))});
++      } else {
++        old.binding=rgb.rows;
++        other.binding=device.createBindGroup({layout:compute.getBindGroupLayout(0),entries:[
++          {binding:0,resource:{buffer:rgb.records}},{binding:1,resource:other.view},
++          {binding:2,resource:{buffer:input}}]});
++      }
++      add(s,"alloc");
++    }
++    const next=rgb.alternate;
++    rgb.current=next;
++    rgb.alternate=old;
++    s.bankCopy=0;
++    for (let y=0;y<rgb.h;) {
++      if (!rgb.changed?.has(y) || dirty.has(y)) {y++;continue}
++      const start=y++;
++      while(y<rgb.h && rgb.changed.has(y) && !dirty.has(y)) y++;
++      encoder.copyTextureToTexture({texture:old.texture,origin:[0,start]},
++        {texture:next.texture,origin:[0,start]},[rgb.w,y-start]);
++      s.bankCopy+=(y-start)*rgb.w*4;
++    }
++    rgb.changed=dirty;
++    if(motion) {
++      rgb.groupMotion=next.motion;
++      rgb.shown=next;
++    } else rgb.rows=next.binding;
++  }
++  const motionPipeline=motion;
+   function prefix(bytes,s,w=320,h=224,identity) {
+     begin(s);
+     const encoder=device.createCommandEncoder();
+@@ -424,15 +495,11 @@ export async function createDisplay(canvas, mode) {
+     compose(encoder,bytes,s,rgb);
+     if (identity && !mode.includes("encode")) {
+       const shown=presentRows(encoder,rgb,{...identity,stats:s});
+-      const key=w+"x"+h+":"+(identity.sequence%2);
+-      if (!banks.has(key)) banks.set(key,source(w,h));
+-      const image=banks.get(key);
+-      image.generation=rgb.generation;
+-      encoder.copyTextureToTexture({texture:shown.texture},{texture:image.texture},[w,h]);
+-      s.bankCopy=w*h*4;
++      const image=shown;
++      image.version=++version;
+       const woven=identity.verify && identity.parity>=0 ? observe(encoder,rgb.texture) : null;
+-      versions.set(s,{shown:image,sequence:identity.sequence,epoch:identity.epoch,id:rgb.generation,woven});
+-      s.privateId=rgb.generation;
++      versions.set(s,{shown:image,sequence:identity.sequence,epoch:identity.epoch,id:image.version,woven});
++      s.privateId=image.version;
+     }
+     if(mode.includes("encode")){
+       // No asynchronous admission between begin and submit in pair mode.
+@@ -504,9 +571,9 @@ export async function createDisplay(canvas, mode) {
+   }
+   // No page pulses. Clock sampling is independent of playback. The phase
+   // control yields only inside the last 2 ms of the measured interval.
+-  let tick, period, count=0;
++  let tick, period, count=0, lastDraw=-Infinity;
+   const callbacks=new Set();
+-  if (mode.includes("phase") || mode.includes("raf")) {
++  if (mode.includes("deadline")) {
+     try {
+       requestAnimationFrame(function sample(t) {
+         if (tick && t>tick && t-tick<50) period=t-tick;
+@@ -526,14 +593,14 @@ export async function createDisplay(canvas, mode) {
+     const startAt=now();
+     s.opportunities=count;
+     s.phaseLeft=tick+period-startAt;
+-    if (mode.includes("raf") || (mode.includes("phase") && s.phaseLeft>0 && s.phaseLeft<=2)) {
++    if (lastDraw>=tick && s.phaseLeft>0 && s.phaseLeft<=5) {
+       await new Promise(resolve=>{
+         const finish=()=>{
+           callbacks.delete(finish);
+           clearTimeout(timer);
+           resolve();
+         };
+-        const timer=setTimeout(finish,mode.includes("raf")?24:2);
++        const timer=setTimeout(finish,s.phaseLeft);
+         callbacks.add(finish);
+       });
+       s.waitOpportunity=now()-startAt;
+@@ -555,7 +622,7 @@ export async function createDisplay(canvas, mode) {
+     s.outputId=output;
+     s.textureBytes=allocated;
+     s.storageBytes=buffers;
+-    const residentReuse=raw && !raw.length && !s.dirty && last?.generation===rgb.generation && !rgb.groupMotion;
++    const residentReuse=raw && !raw.length && !s.dirty && last===(rgb.current??rgb) && !rgb.groupMotion;
+     if (!redraw && (marker<0 || marker===previousMarker) && !s.commands && config===key && (residentReuse || packet.ranges?.length===0 && last===sources.get(w+"x"+h)) &&
+         (!packet.oracle || verified)) {
+       s.reuse=1;
+@@ -578,7 +645,7 @@ export async function createDisplay(canvas, mode) {
+         if (raw.length) compose(encoder,raw,s,rgb);
+         const version=versions.get(s);
+         if (version && (version.sequence!==sequence || version.epoch!==packet.epoch ||
+-                        version.id!==version.shown.generation)) throw Error("expired private surface");
++                        version.id!==version.shown.version)) throw Error("expired private surface");
+         last=version?.shown ?? presentRows(encoder,rgb,packet);
+         s.bankId=version?.id;
+       } else {
+@@ -654,7 +721,7 @@ export async function createDisplay(canvas, mode) {
+     pass.draw(3);
+     pass.end();
+     s.render=1;
+-    s.sourceId=s.bankId??(rgb||last).generation;
++    s.sourceId=s.bankId??last.version??last.generation;
+     s.outputId=++output;
+     s.textureBytes=allocated;
+     s.storageBytes=buffers;
+@@ -669,6 +736,7 @@ export async function createDisplay(canvas, mode) {
+     const done=submit(encoder,s);
+     s.drawSubmit=performance.timeOrigin+now();
+     s.submittedAt=s.drawSubmit;
++    lastDraw=now();
+     markCanvas(s);
+     const pending=packet.oracle && Promise.withResolvers();
+     if(pending){
+diff --git a/web/page.js b/web/page.js
+index 9f25e86..444ec4d 100644
+--- a/web/page.js
++++ b/web/page.js
+@@ -16,9 +16,12 @@ export function attach(port, receive, fail, mode, current) {
+   const measure = () => {
+     const {width:w,height:h}=raw.getBoundingClientRect();
+     const ratio=Math.min(devicePixelRatio,8192/w,8192/h,Math.sqrt(3840*2160/(w*h)));
++    const prior=view;
+     view={width:Math.max(1,Math.floor(w*ratio)),height:Math.max(1,Math.floor(h*ratio)),filter:selector.value};
+     if (local) {
+-      if (visible) display?.redraw(view)?.catch(fail);
++      // The first ResizeObserver delivery may follow the first draw.
++      if (visible && (prior?.width!==view.width || prior?.height!==view.height ||
++                      prior?.filter!==view.filter)) display?.redraw(view)?.catch(fail);
+     } else if(mode.includes("ring")) {
+       requestAnimationFrame(tick=>port.postMessage({type:"view",view,tick}));
+     } else port.postMessage({type:"view",view});
+diff --git a/web/worker.js b/web/worker.js
+index 11af934..3a9a697 100644
+--- a/web/worker.js
++++ b/web/worker.js
+@@ -25,9 +25,49 @@ export function connect(port, mode, fail, VideoCheckpoint) {
+     Object.assign(stats,{metadata,rows,compared,copied,planes,
+       sealMs:middle-start,pageMs:performance.now()-middle});
+     next.size=allocated+rows+planes;
+-    if(next.size>8*1024*1024) throw Error("checkpoint snapshot capacity exceeded");
+     return Object.assign(next,{chunks:[],fields:0,bytes:0,ends:new Map()});
+   }
++  // Crossing the byte or entry budget changes only the representation
++  // of the recovery prefix. No consumer reads or mutates live video RAM.
++  let shadow;
++  function releaseShadow(){
++    shadow?.free();
++    shadow=null;
++  }
++  function reconstruct(segment,prior,end,prime){
++    const copy=segment.base.restore();
++    try {
++      for(let i=0;i<prior;i++) copy.replay(segment.chunks[i]);
++      if(prime && Number(copy.frames())===previous?.fields) copy.presentation();
++      for(let i=prior;i<end;i++) copy.replay(segment.chunks[i]);
++      return copy;
++    } catch(error) { copy.free(); throw error; }
++  }
++  function stream(bytes){
++    const start=performance.now();
++    if(!shadow){
++      const prior=archive.ends.get(previous?.fields)??0;
++      shadow=reconstruct(archive,prior,archive.chunks.length,!!previous);
++      stats.prefixBytes=archive.bytes;
++      stats.prefixCount=archive.chunks.length;
++      // Earlier retirements retain a pinned prefix independently.
++      if(archive.size>limit){
++        // Sealing is also the only operation that knows the exact charge.
++        // Never retain an over-budget base or recycle a pinned one.
++        if(archive.pins) throw Error("pinned oversized base");
++        archive.base.free();
++        pool.splice(pool.indexOf(archive),1);
++      }
++      if(!archive.pins){
++        archive.chunks=[];
++        archive.bytes=0;
++      }
++      archive=null;
++    }
++    shadow.replay(bytes);
++    stats.streamBytes=(stats.streamBytes??0)+bytes.length;
++    stats.streamMs=(stats.streamMs??0)+performance.now()-start;
++  }
+   const paced=mode.includes("ring");
+   const slots=[null,null];
+   const absolute=()=>performance.timeOrigin+performance.now();
+@@ -36,6 +76,7 @@ export function connect(port, mode, fail, VideoCheckpoint) {
+     if(epoch<=generation) return;
+     generation=epoch;
+     previous=archive=null;
++    releaseShadow();
+     history.clear();
+     // Wake a cancelled request even if the page has stopped animating.
+     if(ticket && ticket.epoch<epoch){
+@@ -189,9 +230,14 @@ export function connect(port, mode, fail, VideoCheckpoint) {
+   };
+   return {
+     ready,
+-    invalidate(){archive=null},
++    invalidate(){
++      archive=previous=null;
++      releaseShadow();
++      atBoundary=true;
++    },
+     remember(renderer,bytes){
+       if(!recovery) return;
++      if(shadow) return stream(bytes);
+       // Snapshot at a chunk boundary. Outstanding slots retain their
+       // earlier snapshot and immutable chunk prefix until FIFO release.
+       if(!archive || atBoundary && (archive.fields>=32 || archive.bytes>=limit/2)){
+@@ -208,9 +254,9 @@ export function connect(port, mode, fail, VideoCheckpoint) {
+         stats.rotated=1;
+       }
+       atBoundary=false;
+-      if(bytes.length>limit-archive.bytes) throw Error("video journal capacity exceeded");
+-      if(incremental && (archive.chunks.length>=4096 || bytes.buffer.byteLength!==bytes.length))
+-        throw Error("journal ownership or count");
++      if(archive.size>limit || bytes.length>limit-archive.bytes || archive.chunks.length>=4096 ||
++         bytes.buffer.byteLength!==bytes.length || mode.includes("allstream"))
++        return stream(bytes);
+       archive.chunks.push(bytes);
+       archive.bytes+=bytes.length;
+     },
+@@ -242,7 +288,23 @@ export function connect(port, mode, fail, VideoCheckpoint) {
+       // captured on that device we still owe this slot reconstruction,
+       // even if the live renderer has already moved back to software.
+       const captured=enabled;
++      // Freeze only the exact presented bytes for an overflow field.
++      // Seed the next journal from the live renderer at the next boundary.
++      let frozenPixels;
++      if(shadow){
++        const start=performance.now();
++        try {
++          if(Number(shadow.frames())!==id.fields) throw Error("wrong streamed boundary");
++          frozenPixels=shadow.presentation();
++          s.streamMs+=performance.now()-start;
++          s.streamImage=frozenPixels.byteLength;
++        } finally {releaseShadow()}
++      }
+       const checkpoint=archive, end=archive?.chunks.length;
++      if(frozenPixels){
++        s.pooled=pool.reduce((sum,x)=>sum+x.size+x.bytes,0)+s.streamImage;
++        s.journalCount=s.prefixCount;
++      }
+       if(checkpoint){
+         // Save chunk positions only. On a fault, re-establish the previous
+         // presentation at the exact prior field boundary before replaying
+@@ -297,14 +359,14 @@ export function connect(port, mode, fail, VideoCheckpoint) {
+         }
+         raw=null;
+       }
+-      if(/local|raf|phase|pair/.test(mode)) partial=true;
++      if(/local|raf|deadline|pair/.test(mode)) partial=true;
+       const ahead=retiring;
+       const priorCanvas=canvasTail;
+       const turn=Promise.withResolvers();
+       canvasTail=turn.promise;
+       s.ahead=ahead;
+       s.pendingAdmission=Number(ahead>0 && !epochs.has(id.sequence-1) && !epochs.has(id.sequence));
+-      const frozen=!!s.bankCopy && !prepareError;
++      const frozen=s.bankCopy!==undefined && !prepareError;
+       const admitted=async()=>{
+         await priorCanvas;
+         const wait=performance.now();
+@@ -318,7 +380,7 @@ export function connect(port, mode, fail, VideoCheckpoint) {
+         wake=null;
+         // While the previous changed canvas is awaiting a browser render
+         // opportunity, independent private work above is still allowed.
+-        if(enabled && !prepareError && /local|raf|phase/.test(mode))
++        if(enabled && !prepareError && /local|raf|deadline/.test(mode))
+           await display.opportunity(s);
+         const stale=admission.epoch!==id.epoch || ((paced || early) && id.epoch!==generation);
+         epochs.delete(id.sequence);
+@@ -383,7 +445,17 @@ export function connect(port, mode, fail, VideoCheckpoint) {
+           const current=await admitted();
+           if (!packet.direct || local || !current) {
+             await Promise.all(jobs);
+-            if(!current && frozen) await display.discard(s);
++            if(!current){
++              s.cancelled=1;
++              if(frozen) await display.discard(s);
++              // A local owner needs the CPU packet shape even for a
++              // cancelled epoch. It cannot have handed off replay yet.
++              if(local){
++                packet.direct=false;
++                delete packet.raw;
++                packet.pixels=renderer.presentation();
++              }
++            }
+             return;
+           }
+           if(prepareError) throw prepareError;
+@@ -396,7 +468,7 @@ export function connect(port, mode, fail, VideoCheckpoint) {
+           if (jobs.length) await Promise.all([...jobs,draw]);
+           else await draw;
+         } catch (error) {
+-          if(checkpoint){
++          if(checkpoint || frozenPixels){
+             // A synchronous canvas/encoding failure can leave the scope
+             // open. Never close a newer slot's validation scope.
+             await display.abort(s);
+@@ -424,7 +496,7 @@ export function connect(port, mode, fail, VideoCheckpoint) {
+       retirement=retirement.then(()=>done).then(result=>{
+         if(packet.direct && (fault || result)){
+           const error=fault??=result;
+-          if(checkpoint){
++          if(checkpoint || frozenPixels){
+             // The live renderer can already be at the next field. Prime
+             // its own presenter once before continuing in software.
+             if(enabled){
+@@ -435,6 +507,17 @@ export function connect(port, mode, fail, VideoCheckpoint) {
+             }
+             enabled=recovery=false;
+             archive=null;
++            releaseShadow();
++            if(frozenPixels){
++              s.restoreMs=s.rebuildMs=0;
++              s.restoreLinear=self.packetMemory.buffer.byteLength;
++              packet.pixels=frozenPixels;
++              packet.direct=false;
++              delete packet.raw;
++              s.reason=reason=String(error);
++              s.recovered=1;
++              return send();
++            }
+             const start=performance.now();
+             const restored=incremental ? checkpoint.base.restore() :
+               renderer.constructor.prepare_state(checkpoint.base);
