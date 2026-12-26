@@ -17,6 +17,13 @@ out.mkdir(exist_ok=True)
 archive = "windows.jsonl.gz"
 manifest = {path: digest for digest, path in
             (line.split() for line in (here / "SHA256SUMS").read_text().splitlines())}
+# Archive only. The original windows outside the paced control comparison
+# predate page timestamps. Their worker message flags cannot establish order.
+original_lab = {
+    "display.js": "50ba488e40e991f07e5ecc2e1476f4925e1b2e70870675f2b9df8da389fc9df8",
+    "worker.js": "6596852aa7595e791fdf188e0121b47d703d17ef8c5e8aa6987d922c1876de0f",
+}
+CLOCK_SLACK = .31  # ms across timeOrigin + now() clocks
 
 
 def windows():
@@ -32,7 +39,7 @@ def windows():
                 yield data
 
 
-def check_build(data):
+def check_build(data, original):
     tree = data["tree"]
     pkg = "target/409/pkg" if tree == "target/445/new" else tree + "/target/409/pkg"
     wasm = manifest[pkg + "/saturn_rust_bg.wasm"]
@@ -41,13 +48,16 @@ def check_build(data):
     assert f'-{data["resident"]}-' in data["label"]
     if tree != "target/445/new":
         assets = ["worker.js", "display.js", "resident.js"]
+        expected = {asset: manifest[f"{tree}/web/{asset}"] for asset in assets}
+        if original and tree.endswith("/lab"):
+            expected.update(original_lab)
         if data["label"].startswith("profile-"):
             # The profiling hook transforms just the scheduler and display.
             for asset in assets[:2]:
-                assert hashes[asset] != manifest[f"{tree}/web/{asset}"]
+                assert hashes[asset] != expected[asset]
             assets = assets[2:]
         for asset in assets:
-            assert hashes[asset] == manifest[f"{tree}/web/{asset}"], data["label"]
+            assert hashes[asset] == expected[asset], data["label"]
 
 
 def dist(values):
@@ -108,11 +118,35 @@ def observations(data, timeline):
     return row
 
 
-results, probes = [], []
+def admission_order(label, w):
+    # Only order disjoint intervals. A call straddling admission or within
+    # the cross-thread clock margin is ambiguous even if its start was early.
+    before = after = uncertain = 0
+    for event, dep, sample in zip(w["timeline"], w["dependencies"], w["pcmOrder"], strict=True):
+        sequence, page, start, end = sample
+        assert sequence == event[0] and start == dep[0]
+        assert event[2] - CLOCK_SLACK <= page <= event[3] + CLOCK_SLACK
+        if start is None:
+            assert end is None
+            continue
+        assert start <= end <= event[3]
+        if end < page - CLOCK_SLACK:
+            before += 1
+        elif start > page + CLOCK_SLACK:
+            after += 1
+        else:
+            uncertain += 1
+    assert before + after + uncertain == w["totals"]["early"]
+    return dict(run=label, private=w["totals"]["early"], beforeAdmission=before,
+                afterAdmission=after, uncertain=uncertain)
+
+
+results, probes, admissions = [], [], []
 for data in windows():
-    check_build(data)
     label = data["label"]
     w, = data["windows"]
+    original = args.archive and "pcmOrder" not in w and not label.startswith("control-")
+    check_build(data, original)
     t, m, final = w["totals"], w["metrics"], data["final"]
     n = w["fields"]
     assert data["AudioWorklet"] and n == data["fixedFields"] == w["direct"] + w["draws"]
@@ -158,6 +192,9 @@ for data in windows():
     deps = w["dependencies"]
     assert len(deps) == n and not data["errors"]
     if "early" in data["resident"]:
+        assert t["beforeAdmitMessage"] == sum(d[4] or 0 for d in deps)
+        if not original:
+            admissions.append(admission_order(label, w))
         for event, dep in zip(timeline, deps, strict=True):
             assert event[4] is None and event[3] <= event[5] <= event[6] <= event[7]+.31
             if not event[8]:
@@ -204,6 +241,7 @@ for data in windows():
     results.append(row)
 write("results458.csv", results)
 write("presentation458.csv", probes)
+write("admission458.csv", admissions)
 print(len(results), "windows,", len(probes), "presentation probes")
 
 
@@ -256,6 +294,7 @@ def complete():
     for preset in ["clean","s-video"]:
         pair("shell", ["prism","sparse"], ["off","rows64",both], preset, warm=80, paced=False)
     assert len(probes)==16
+    assert sum(a["run"].startswith("control-") for a in admissions) == 8
     trials = list(map(json.loads, (here/"handoff.jsonl").read_text().splitlines()))
     assert len(trials)==12
     for trial in trials:

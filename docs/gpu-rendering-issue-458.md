@@ -39,7 +39,7 @@ programs before launching a player. Names occur in the raw labels.
 | rowsrotdelta64 | #456 with grouped prefixes |
 | rowsrotdeltaring | #456 with the page tick |
 | rowsrotdeltalab | Same features as immediate #456 in the candidate build |
-| + early | Private queue submission before audio admission |
+| + early | Submit private work without waiting for the PCM admission message |
 | + index | Indexed NBG0, character memory and CRAM |
 | + batch | One GPU history update pass |
 | + arena | Reusable packet and one indexed source upload |
@@ -70,10 +70,11 @@ still owns at most two unacknowledged fields.
 1. Pack the sealed field in the Video Worker, submit its changed sources
    and composition into private storage and suppress view redraw during
    partial work. No page request or animation tick occurs.
-2. Wait for ordered PCM admission. On a stale generation drain partial
-   work and invalidate continuity. Acquire the canvas only for the final
-   draw. Refuse a repeated GPUTexture object in the early path. This
-   identity check cannot detect compositor coalescing across textures.
+2. Wait for the matching PCM admission message if still pending. On a
+   stale generation drain partial work and invalidate continuity.
+   Acquire the canvas only for the final draw. Refuse a repeated
+   GPUTexture object in the early path. This identity check cannot
+   detect compositor coalescing across textures.
 3. The draw follows composition on the same queue. Both submissions
    share a validation scope and one [completion notification](https://developer.mozilla.org/en-US/docs/Web/API/GPUQueue/onSubmittedWorkDone).
    Continue replay while these settle. Reuse needs no synthetic draw.
@@ -173,12 +174,8 @@ sensitive to initialization and browser load.
 | Combined | 914 / 968 | 1188 / 1168 | 934 / 947 |
 
 * **Schedule.** Both combined mixed runs used 96 submissions and
-  48 validation/queue joins. Immediate #456 used 48 of each. The new
-  private work got ahead of PCM in all 48 fields of each paced mixed
-  control. Consecutive final draws never overlapped a pending join
-  there. Most of the latency reduction versus ring comes from
-  eliminating the tick wait. The extra submission has no consistent
-  advantage over grouped immediate work.
+  48 validation/queue joins. Immediate #456 used 48 of each. The
+  extra submission has no consistent throughput advantage.
 * **Resident memory.** On indexed scroll, 10,752 rows per run changed
   from software uploads to GPU composition. The combined arm sent
   3,324,672 source bytes and 150,912 index bytes versus 13,762,560
@@ -215,11 +212,35 @@ Do not use them as redraw throughput.
 ### Playback, overlap and audio
 
 In the S-video mixed control (40 + 48 fields), median start-to-callback
-time was 2.8 / 3.0 ms software, 1.6 / 2.1 #449, 33.3 / 33.3 ring,
-1.6 / 1.8 #456 immediate prefixes, 1.8 / 1.8 early, 1.8 / 1.9 combined.
-Pacing held near 60 fields/s. The ring could pack during a wait but had
-no consecutive draw overlap. The new schedule gives up that artificial
-lead and has no page round trip.
+time was 2.7 / 2.9 ms software, 1.9 / 1.6 #449, 33.4 / 33.4 ring,
+1.8 / 1.7 #456 immediate prefixes, 2.3 / 1.9 early, 1.8 / 1.9 combined.
+Pacing held near 60 fields/s. The ring packed during the wait. Neither
+the ring nor the new schedule submitted a consecutive final draw before
+the previous join. Removing the tick wait accounts for most of the
+latency reduction versus the ring.
+
+**PCM ordering.** The previous counter only established whether the
+Video Worker had processed an admission message. The page can already
+have accepted PCM while the worker is busy. We reran the paced
+controls, timestamping acceptance on the page when the audio callback
+returns or its promise resolves. The worker brackets `queue.submit()`
+after encoder finalization. Both use `performance.timeOrigin + performance.now()`.
+We use the same 0.31 ms cross-worker margin as the overlap analysis.
+A return more than 0.31 ms before acceptance counts as before, a start
+more than 0.31 ms later counts as after, and the rest are uncertain.
+
+| Private submissions across both run orders | Before | After | Uncertain |
+| --- | ---: | ---: | ---: |
+| Mixed early | 0 | 72 | 24 |
+| Mixed combined | 0 | 65 | 31 |
+| Sparse early | 0 | 3 | 93 |
+| Sparse combined | 0 | 2 | 94 |
+
+The worker had yet to process the message for all 384 batches. The
+[timestamps](../experiments/issue-458/admission.csv) show that 142
+submissions began after page admission. None clearly preceded it. The
+remaining 242 are uncertain. These host timestamps cannot establish
+when shaders executed or when the Worklet played the samples.
 
 The separate paced ablation also benchmarks the new build with all
 five additions disabled. On mixed its p50 was 2.8 / 2.5 ms. Early
@@ -421,9 +442,12 @@ WARM=40 sh "$e/sweep.sh" individual
 python3 "$e/results.py" --complete
 ```
 
-Run one browser driver at a time. The scripts reuse #456's launch,
-guest generation and observers under `target`. The recorded Clean rotation
-and indexed groups and S-video mixed, size and parity groups were rerun
+Run one browser driver at a time. To repeat just the scheduling comparison
+after building, start with an empty `target/445/runs458` and run
+`WARM=40 sh "$e/sweep.sh" control` followed by `python3 "$e/results.py"`.
+The scripts reuse #456's launch, guest generation and observers under
+`target`. The recorded Clean rotation and indexed groups and S-video
+mixed, size and parity groups were rerun
 in both orders after runner setup to avoid contention. Fault, screenshot
 and UI checks may run alongside stock CI. Set `UNISOLATED458=1` on
 `node "$e/probe.mjs" recovery` to remove the diagnostic pre-fault drain.
@@ -433,19 +457,30 @@ timing trial.
 [Raw windows](../experiments/issue-458/windows.jsonl.gz) include served
 hashes, browser, adapter, warmup, field ranges, frame identities, worker
 samples and observer data. Run `python3 experiments/issue-458/results.py --archive --complete`
-without a browser to check them and emit `target/results458.csv` and
-`target/presentation458.csv`. Rows include p50/p95/p99 where sampled,
-counters, audio deltas and input measurements. The checked-in
-[per-window table](../experiments/issue-458/results.csv) and
+without a browser to check them and emit `target/results458.csv`,
+`target/admission458.csv` and `target/presentation458.csv`. Rows include
+p50/p95/p99 where sampled, counters, audio deltas and input measurements. The checked-in
+[per-window table](../experiments/issue-458/results.csv),
+[admission table](../experiments/issue-458/admission.csv) and
 [observation table](../experiments/issue-458/presentation.csv)
 are those same reductions. The [manifest](../experiments/issue-458/SHA256SUMS)
 identifies the built artifacts. See also [CPU replay](../experiments/issue-458/replay.csv)
 and [boundary evidence](../experiments/issue-458/boundaries.jsonl).
 
-* `timeline` records sequence, epoch, start, admission, tick, submission
-  return, FIFO retirement, callback and reuse. `dependencies` adds
-  private submission start, draw submit return, queue/validation join,
-  occupied slots, pre-admission submission and packing during retirement.
+* `timeline` records sequence, epoch, start, worker admission wait end, tick,
+  submission return, FIFO retirement, callback and reuse. `dependencies` adds
+  private batch start, draw submit return, queue/validation join,
+  occupied slots, `beforeAdmitMessage` and packing during retirement.
+  The message flag records whether the worker had yet to process the
+  admission message when it started preparing the private batch. The
+  `early` total counts private submissions regardless of PCM order.
+  The 24 paced `control` windows were rerun in both orders. Their
+  early and combined arms record `pcmOrder` as sequence, page admission,
+  private submit start and return, relative to the page time origin.
+  Other windows retain the original measurements with the message flag
+  relabeled. Their batch start precedes encoder finalization and they
+  provide no page admission time. The reducer retains the original
+  display and worker hashes for those windows.
   Profile windows add field duration, draw submission start and the raw
   GPU intervals. Times are milliseconds. Null means unavailable.
 * `generations` records sequence, source and draw versions, in-flight

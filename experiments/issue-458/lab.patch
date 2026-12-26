@@ -179,7 +179,7 @@ index 5e285a8..c3ec6b3 100644
      }
      pub fn exact_rows(&mut self, enable: bool) {
 diff --git a/web/display.js b/web/display.js
-index 0842e61..bd9ba4a 100644
+index 0842e61..7efacc8 100644
 --- a/web/display.js
 +++ b/web/display.js
 @@ -1,5 +1,5 @@
@@ -383,7 +383,19 @@ index 0842e61..bd9ba4a 100644
      rgb.generation=++generation;
      pass.end();
      add(s,"dispatch");
-@@ -278,10 +344,10 @@ export async function createDisplay(canvas, mode) {
+@@ -256,7 +322,10 @@ export async function createDisplay(canvas, mode) {
+   }
+   function submit(encoder,s,early=false) {
+     const start=now();
+-    queue.submit([encoder.finish()]);
++    const commands=[encoder.finish()];
++    if (early) s.firstBatch ??= performance.timeOrigin+now();
++    queue.submit(commands);
++    if (early) s.privateEnd ??= performance.timeOrigin+now();
+     add(s,"submit",now()-start);
+     add(s,"commands");
+     if (early && grouped) return;
+@@ -278,11 +347,10 @@ export async function createDisplay(canvas, mode) {
        if (failure) throw Error(failure.message??String(failure));
      });
    }
@@ -392,11 +404,12 @@ index 0842e61..bd9ba4a 100644
      begin();
      const encoder=device.createCommandEncoder();
 -    compose(encoder,bytes,s,target(320,224,s));
+-    s.firstBatch ??= performance.timeOrigin+now();
 +    compose(encoder,bytes,s,target(w,h,s));
-     s.firstBatch ??= performance.timeOrigin+now();
      add(s,"early");
      return submit(encoder,s,true)?.then(()=>s.firstDone ??= performance.timeOrigin+now())
-@@ -313,6 +379,7 @@ export async function createDisplay(canvas, mode) {
+       .catch(error=>{failure=error});
+@@ -313,6 +381,7 @@ export async function createDisplay(canvas, mode) {
      if (rgba.length!==packet.oracle.length || rgba.some((v,i)=>v!==packet.oracle[i]))
        throw Error("source mismatch "+packet.sequence);
    }
@@ -404,7 +417,7 @@ index 0842e61..bd9ba4a 100644
    async function frame(packet, view, redraw=false) {
      const {stats:s, width:w, height:h, raw, pixels, sequence}=packet;
      const a=adapter.info;
-@@ -387,6 +454,8 @@ export async function createDisplay(canvas, mode) {
+@@ -387,6 +456,8 @@ export async function createDisplay(canvas, mode) {
      }
      if (mode.endsWith("context") && sequence===24) context.unconfigure();
      const texture=context.getCurrentTexture();
@@ -413,7 +426,7 @@ index 0842e61..bd9ba4a 100644
      const pass=encoder.beginRenderPass({...stamp(2),colorAttachments:[
        {view:texture.createView(),loadOp:"clear",storeOp:"store"}]});
      pass.setPipeline(draw);
-@@ -400,12 +469,13 @@ export async function createDisplay(canvas, mode) {
+@@ -400,12 +471,13 @@ export async function createDisplay(canvas, mode) {
      s.storageBytes=buffers;
      const reads=packet.oracle ? [observe(encoder,last.texture),observe(encoder,texture),...(packet.woven?[observe(encoder,rgb.texture)]:[])] : [];
      if (timed) {
@@ -429,7 +442,7 @@ index 0842e61..bd9ba4a 100644
      const pending=packet.oracle && Promise.withResolvers();
      if(pending){
        verified=pending.promise;
-@@ -414,6 +484,7 @@ export async function createDisplay(canvas, mode) {
+@@ -414,6 +486,7 @@ export async function createDisplay(canvas, mode) {
      if (mode.endsWith("loss") && sequence===24) device.destroy();
      try {
        await done;
@@ -437,7 +450,7 @@ index 0842e61..bd9ba4a 100644
        if (mode.includes("Lag") && sequence%3===0)
          await new Promise(resolve=>setTimeout(resolve,65));
        if (mode.includes("Delay") && sequence%9===0)
-@@ -421,8 +492,9 @@ export async function createDisplay(canvas, mode) {
+@@ -421,8 +494,9 @@ export async function createDisplay(canvas, mode) {
        if (mode.endsWith("loss") && sequence===24) throw Error("device lost");
        if (timed) {
          await result.mapAsync(GPUMapMode.READ);
@@ -495,10 +508,44 @@ index c8a7c92..5eb4831 100644
 +      let r=row`);
 +}
 diff --git a/web/playback-client.js b/web/playback-client.js
-index e0053ee..3572540 100644
+index e0053ee..c6b5e99 100644
 --- a/web/playback-client.js
 +++ b/web/playback-client.js
-@@ -139,7 +139,7 @@ export class PlaybackClient {
+@@ -42,6 +42,15 @@ export class PlaybackClient {
+         this.worker.postMessage({ type: "presented", epoch: data.epoch, sequence: data.sequence });
+       }
+     };
++    // Mark page acceptance after either synchronous delivery or Worklet
++    // backpressure. The video thread may process this message much later.
++    const admit = () => {
++      const pageAdmittedAt = performance.timeOrigin + performance.now();
++      if (this.show) this.presentationPort.postMessage({
++        type:"admit", epoch:this.epoch, sequence:audioAccepted, pageAdmittedAt
++      });
++      audioAccepted++;
++    };
+     const acceptAudio = () => {
+       while (!awaitingAudio && !this.closed && !this.error && audio.length) {
+         const packet = audio.shift();
+@@ -53,15 +62,13 @@ export class PlaybackClient {
+           Promise.resolve(result).then(() => {
+             awaitingAudio = false;
+             if (this.closed || this.error) return;
+-            if (this.show) this.presentationPort.postMessage({type:"admit",epoch:this.epoch,sequence:audioAccepted});
+-        audioAccepted++;
++            admit();
+             present();
+             acceptAudio();
+           }).catch(error => this.fail(error));
+           return;
+         }
+-        if (this.show) this.presentationPort.postMessage({type:"admit",epoch:this.epoch,sequence:audioAccepted});
+-        audioAccepted++;
++        admit();
+         present();
+       }
+     };
+@@ -139,7 +146,7 @@ export class PlaybackClient {
    advanceEpoch() {
      this.show?.(false);
      this.epoch++;
@@ -508,7 +555,7 @@ index e0053ee..3572540 100644
      return this.epoch;
    }
 diff --git a/web/worker.js b/web/worker.js
-index 2e7cc8a..0a79908 100644
+index 2e7cc8a..5dec88a 100644
 --- a/web/worker.js
 +++ b/web/worker.js
 @@ -5,6 +5,8 @@ import { createDisplay } from "./display.js";
@@ -539,16 +586,18 @@ index 2e7cc8a..0a79908 100644
      const done=Promise.withResolvers();
      launches=launches.then(async()=>{
        let tick;
-@@ -125,7 +132,7 @@ export function connect(port, mode, fail) {
+@@ -125,8 +132,8 @@ export function connect(port, mode, fail) {
        }
      } else if (data.type==="admit") {
        if (data.sequence!==admitted++) return fail(Error("admission order"));
 -      if(paced) invalidate(data.epoch);
+-      epochs.set(data.sequence,data.epoch);
 +      if(paced || early) invalidate(data.epoch);
-       epochs.set(data.sequence,data.epoch);
++      epochs.set(data.sequence,data);
        wake?.();
      }
-@@ -181,8 +188,28 @@ export function connect(port, mode, fail) {
+   };
+@@ -181,26 +188,48 @@ export function connect(port, mode, fail) {
        // gates canvas acquisition, never immutable CPU-side packing.
        const start=performance.now();
        s.preparing=Number(retiring>0);
@@ -566,24 +615,26 @@ index 2e7cc8a..0a79908 100644
 +        } else raw=renderer.resident_field(!consecutive);
 +      }
        s.pack=performance.now()-start;
-+      // Only private targets are touched before PCM admission. Keep
++      // Submit private work independently of the PCM message. Keep
 +      // redraws out until the matching final draw uses this generation.
 +      let header=raw?.[0];
 +      if(early && raw?.length>1){
 +        partial=true;
-+        s.beforeAdmission=Number(!epochs.has(id.sequence));
++        s.beforeAdmitMessage=Number(!epochs.has(id.sequence));
 +        display.prefix(raw.subarray(1),s,width,height);
 +        raw=null;
 +      }
        const wait=performance.now();
        if (!epochs.has(id.sequence)) await new Promise(resolve=>wake=resolve);
        s.admission=performance.now()-wait;
-@@ -190,17 +217,17 @@ export function connect(port, mode, fail) {
+       s.admittedAt=absolute();
++      const admission=epochs.get(id.sequence);
++      s.pageAdmittedAt=admission.pageAdmittedAt;
        s.epoch=id.epoch;
        s.delta=Number(delta);
        wake=null;
 -      const stale=epochs.get(id.sequence)!==id.epoch || (paced && id.epoch!==generation);
-+      const stale=epochs.get(id.sequence)!==id.epoch || ((paced || early) && id.epoch!==generation);
++      const stale=admission.epoch!==id.epoch || ((paced || early) && id.epoch!==generation);
        epochs.delete(id.sequence);
        if (stale) {
          await display?.fence(s);
@@ -600,7 +651,7 @@ index 2e7cc8a..0a79908 100644
          s.capture=packet.raw.length+(s.upload??0);
          s.reason="resident";
        } else {
-@@ -304,7 +331,7 @@ export function connect(port, mode, fail) {
+@@ -304,7 +333,7 @@ export function connect(port, mode, fail) {
          s.critical=performance.now()-submitted;
          return send();
        }).catch(stop);
@@ -633,26 +684,29 @@ index 58b48e3..661b45e 100644
        renderer.exact_rows(!self.directTest?.includes("scan"));
        renderer.replay(data.bytes);
 diff --git a/scripts/benchmark-player.mjs b/scripts/benchmark-player.mjs
-index 6875abf..a70eb75 100644
+index 6875abf..d7aa5fb 100644
 --- a/scripts/benchmark-player.mjs
 +++ b/scripts/benchmark-player.mjs
-@@ -534,7 +534,9 @@ try {
+@@ -534,7 +534,12 @@ try {
      const metrics = Object.fromEntries(Object.keys(Object.assign({},...frames)).filter(k=>frames.some(f=>typeof f[k]==="number"))
        .map(k=>[k,distribution(frames.map(f=>f[k]).filter(Number.isFinite))]));
      const generations=frames.map(f=>[f.sequence,f.sourceId,f.outputId,f.depth,f.dirty,f.gpuRows,f.composed,f.motion,f.odd,f.height,f.updated,f.retained]);
 -    return { timeline:frames.map(f=>[f.sequence,f.epoch,f.began,f.admittedAt-performance.timeOrigin,
-+    return { dependencies:frames.map(f=>[f.firstBatch-performance.timeOrigin,f.drawSubmit-performance.timeOrigin,
-+        f.queueJoined-performance.timeOrigin,f.queued,f.beforeAdmission,f.preparing]),
++    return {
++      pcmOrder:frames.map(f=>[f.sequence,f.pageAdmittedAt-performance.timeOrigin,
++        f.firstBatch-performance.timeOrigin,f.privateEnd-performance.timeOrigin]),
++      dependencies:frames.map(f=>[f.firstBatch-performance.timeOrigin,f.drawSubmit-performance.timeOrigin,
++        f.queueJoined-performance.timeOrigin,f.queued,f.beforeAdmitMessage,f.preparing]),
 +      timeline:frames.map(f=>[f.sequence,f.epoch,f.began,f.admittedAt-performance.timeOrigin,
        f.tick,f.submittedAt-performance.timeOrigin,f.retiredAt-performance.timeOrigin,f.callback,f.reuse]),generations, metrics, direct:(s.direct??0)-before.direct,
        checked:frames.filter(f=>Number.isFinite(f.maxError)).length,
        checkedReuse:frames.filter(f=>f.reuse && Number.isFinite(f.maxError)).length,
-@@ -542,7 +544,7 @@ try {
+@@ -542,7 +547,7 @@ try {
        long:s.long.filter(([t])=>t>=before.time && t<=end).map(e=>e[1]),
        firstMs:s.first-s.play, gap:distribution(gaps), range:[initial.field,frames.at(-1).field],
        bytes:frames.at(-1).receivedBytes-initial.receivedBytes, chunks:frames.at(-1).nextChunk-initial.nextChunk,
 -      totals:Object.fromEntries(["rotationRows","historyCopies","historyRows","motionLines","indexBytes","indices","bitmapBytes","frontBytes","latches","recovered","sampled","identical","created","resolved","gpuRows","rgbaRows","composed","fallback","rotation","nonRGB","split","fences","validated","notified","motion","reference","odd","rawCheck","preparing","materialize","critical","admission","softwareRows","commands","completed","render","early","overlap","transport","alloc","uniform","crtCheck","dirty","updated","retained","capture","dispatch","waits","transfers","copies","reuse","upload","writes","read","restored","replayMs","output","wait","pass","pack","uploadMs","submit","bitmap","map"].map(k=>[k,frames.reduce((n,f)=>n+(f[k]??0),0)])),
-+      totals:Object.fromEntries(["advances","indexedLatches","bins","tileRows","beforeAdmission","rotationRows","historyCopies","historyRows","motionLines","indexBytes","indices","bitmapBytes","frontBytes","latches","recovered","sampled","identical","created","resolved","gpuRows","rgbaRows","composed","fallback","rotation","nonRGB","split","fences","validated","notified","motion","reference","odd","rawCheck","preparing","materialize","critical","admission","softwareRows","commands","completed","render","early","overlap","transport","alloc","uniform","crtCheck","dirty","updated","retained","capture","dispatch","waits","transfers","copies","reuse","upload","writes","read","restored","replayMs","output","wait","pass","pack","uploadMs","submit","bitmap","map"].map(k=>[k,frames.reduce((n,f)=>n+(f[k]??0),0)])),
++      totals:Object.fromEntries(["advances","indexedLatches","bins","tileRows","beforeAdmitMessage","rotationRows","historyCopies","historyRows","motionLines","indexBytes","indices","bitmapBytes","frontBytes","latches","recovered","sampled","identical","created","resolved","gpuRows","rgbaRows","composed","fallback","rotation","nonRGB","split","fences","validated","notified","motion","reference","odd","rawCheck","preparing","materialize","critical","admission","softwareRows","commands","completed","render","early","overlap","transport","alloc","uniform","crtCheck","dirty","updated","retained","capture","dispatch","waits","transfers","copies","reuse","upload","writes","read","restored","replayMs","output","wait","pass","pack","uploadMs","submit","bitmap","map"].map(k=>[k,frames.reduce((n,f)=>n+(f[k]??0),0)])),
        active:frames.filter(f=>f.reason==="resident").length,
        unchanged:frames.filter(f=>f.updated===0).length,
        full:frames.filter(f=>(f.updated??f.dirty)===(f.height??224)).length,
