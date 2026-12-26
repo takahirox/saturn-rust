@@ -2,6 +2,8 @@
 
 [Issue #456](https://github.com/takahirox/saturn-rust/issues/456) · Related to #138 and #288.
 
+The [follow-up evaluation](gpu-rendering-issue-458.md) tests dependency-driven submission and indexed scanout.
+
 **Keep the software player.** The new GPU path reduces bandwidth and
 takes real work off the Video Worker. It fails the latency and recovery
 requirements for deployment. All GPU changes stay in the
