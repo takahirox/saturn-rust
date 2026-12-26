@@ -14,6 +14,12 @@ archive = "--archive" in sys.argv
 records = HERE if archive else OUT
 manifest = {path: digest for digest, path in
             (line.split() for line in (HERE / "SHA256SUMS").read_text().splitlines())}
+# Validate historical windows against the pre-review client and bank worker.
+measured = manifest.copy()
+if archive:
+    for line in (HERE / "measured.sha256").read_text().splitlines():
+        digest, path = line.split()
+        measured[path] = digest
 SLACK = 0.31
 # Keep the dual clock and marker accounting identical to the control.
 source = (HERE.parent / "issue-462/results.py").read_text()
@@ -96,7 +102,7 @@ def reduce_window(d):
     assert hashes["saturn_rust_bg.wasm"] == hashes["pkg/saturn_rust_bg.wasm"] == manifest[pkg+"/saturn_rust_bg.wasm"]
     if mode != "off":
         for file in ["display.js", "worker.js", "resident.js", "page.js"]:
-            assert hashes[file] == manifest[tree+"/web/"+file], (label, file)
+            assert hashes[file] == measured[tree+"/web/"+file], (label, file)
         assert n == w["direct"] == t["completed"]+t["reuse"] and w["adapter"][2] is False
         assert t["fences"] == t["validated"] == t["notified"] == t["completed"]
         assert all((g[3] or 0) <= 2 and g[9] == g[10]+g[11] for g in gen)
@@ -108,7 +114,7 @@ def reduce_window(d):
         if "pages" in mode:
             assert all(0 < f[12] <= 32*1024*1024 and 0 < f[13] <= 4096 for f in w["phases"])
         if "stage" in mode:
-            assert hashes["video-render-client.js"] == manifest[tree+"/web/video-render-client.js"]
+            assert hashes["video-render-client.js"] == measured[tree+"/web/video-render-client.js"]
             for e, dep, tag in zip(events, deps, own):
                 assert tag[0] == e[0]
                 if dep[1] is not None:
@@ -186,12 +192,12 @@ def check_faults(file, expected, tree="stage"):
     for r in rows(file+".jsonl"):
         key = r["guest"], r["at"]
         assert r["range"] == [80, 144] and r["pending"] == [0, 0]
-        assert r["peak"] == 2 and r["callbacks"] == r["credits"] >= 144
+        assert r["peak"] == 2 and r["callbacks"] == r["credits"] == r["range"][1]
         if r["mode"] == "off":
             assert not r["failures"] and r["wasm"] == manifest["target/409/pkg/saturn_rust_bg.wasm"]
             assert key not in controls
+            assert [s[0] for s in r["samples"]] == list(range(r["at"]-1, r["callbacks"]))
             controls[key] = {s[0]: s for s in r["samples"]}
-            assert list(controls[key]) == list(range(key[1]-1, 144))
             continue
         prefix = "target/445/"+tree+"/"
         assert r["wasm"] == manifest[prefix+"target/409/pkg/saturn_rust_bg.wasm"]
@@ -209,7 +215,9 @@ def check_faults(file, expected, tree="stage"):
         if file.startswith("view"):
             assert r["viewDuringLoss"] == 30
             assert recovered == ([29, 30] if file == "view-earlier" else [30, 31])
-        assert r["samples"] == [controls[key][i] for i in range(recovered[0], 144)]
+        assert recovered[0] in (r["at"]-1, r["at"])
+        assert recovered == list(range(recovered[0], recovered[0]+len(recovered)))
+        assert r["samples"] == [controls[key][i] for i in range(recovered[0], r["callbacks"])]
         for seq, field, digest in r["samples"]:
             assert field == seq+1 and len(bytes.fromhex(digest)) == 32
         sw = r["software"]
@@ -231,8 +239,19 @@ if "--complete" in sys.argv:
     check_faults("near", [("parity", 35, "invalid")])
     check_faults("held-loss", [("prism", 31, "loss")])
     check_faults("view-loss", [("parity", 30, "loss")])
-    if archive:
-        check_faults("view-earlier", [("parity", 30, "loss")])
+    check_faults("view-earlier", [("parity", 30, "loss")])
+    checks = list(rows("regressions.jsonl"))
+    assert [(r["tree"], r["test"]) for r in checks] == [
+        ("stage", "view"), ("bank", "view"), ("stage", "save"), ("stage", "play"), ("stage", "silent")]
+    for r in checks:
+        assert r["frames"] == r["credits"] == list(range(24))
+        assert r["pending"] == [0, 0] and r["peak"] == 2 and r["equal"] and r["bytes"] == 32768
+        if r["test"] == "view":
+            assert not r["errors"] and r["events"] == ["held", "redrawn s-video"]
+        else:
+            assert r["events"] == ["closed"] and len(r["errors"]) == 1 and r["ms"] < 7500
+            if r["test"] != "play":
+                assert r["rejected"] == r["errors"][0]
     for (test, guest, display), order in series.items():
         if test not in {"ui", "states", "verify", "overlap", "banks"}:
             modes = [order[i] for i in range(len(order))]

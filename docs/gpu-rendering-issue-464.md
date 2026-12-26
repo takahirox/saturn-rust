@@ -19,7 +19,11 @@ matches checkpoint `d779d27f33b38db64a4e963cb0587d4370856a25`.
 The application inputs match the [#462 rebuild](gpu-rendering-issue-462.md).
 All its manifest entries matched here, including the corrected redraw
 worker and the accelerated production module. The [new manifest](../experiments/issue-464/SHA256SUMS)
-also covers the new guest, workers, benchmark and Wasm. The inherited
+covers the new guest, workers, benchmark and Wasm after review. The 514
+windows predate the final-field redraw and Machine port fixes. The
+[original hashes](../experiments/issue-464/measured.sha256) identify the
+three changed assets for those windows. Only the correctness probes were
+repeated, so the timings remain specific to the earlier build. The inherited
 profile-guided builds warned about discarded counts after control-flow
 changes. Timing used fully optimized binaries. An early smoke test and
 differential during compilation were superseded by finished-build checks.
@@ -143,9 +147,11 @@ hit the canvas identity guard even after yielding out of the callback.
 The measured worker discards a repeated acquisition and retries in a new
 task up to eight times, retaining exclusive ownership until submission.
 Only a newly acquired texture is encoded, in that task. Persistent reuse
-enters recovery. View redraws still wait for retirement and recheck the
-epoch, pending work and latest view. A delayed task can add latency, and
-a fresh object alone cannot certify delivery.
+enters recovery. The original two-image worker lost a view change after
+the last submission while completion was outstanding. Both workers now
+wait for retirement and recheck the epoch, pending work and latest view.
+A delayed task can add latency, and a fresh object alone cannot certify
+delivery.
 
 ## Throughput, retirement and memory
 
@@ -371,7 +377,7 @@ reached 12.3 ms. There is no consistent net benefit to the extra copies.
   epoch's callbacks 2 and 3 and drained both queues. The
   [control probes](../experiments/issue-464/controls.txt) covered reordered
   messages, delayed PCM, focus, visibility, touch, gamepads, fullscreen
-  and wake lock. Disconnect triggered the presentation watchdog.
+  and wake lock. Disconnecting the presentation port triggered its watchdog.
   Duplicate transfer failed synchronously. Both preserved all 32,768
   backup bytes and matched callback and credit prefixes. The DPR 2 UI case
   had matching 880 × 660 bounds and four distinct filter images, but its
@@ -386,28 +392,46 @@ reached 12.3 ms. There is no consistent net benefit to the extra copies.
   both workers, with no page errors. None produced a visibility, freeze
   or resume event in headless mode. Only the scripted visibility tests
   exercised that handler. Actual background suspension remains unverified.
+* The [review probes](../experiments/issue-464/regressions.mjs) held
+  completion of the final draw at sequence 23 while the filter changed from
+  Clean to RGB to S-video. Both workers completed the S-video redraw
+  without another field. The [same tests](../experiments/issue-464/regressions.jsonl)
+  closed the separate Machine-to-Video port during a manual save and with
+  fields 24 and 25 outstanding. Chrome delivered no timely close event.
+  The new capture timeout rejected the save and the existing field
+  watchdog stopped playback, each in about five seconds. Suppressing the
+  close listener explicitly also exercised the capture timeout. All runs
+  retained exactly 24 callbacks and credits, drained both queues and
+  preserved all 32,768 backup bytes. These timers depend on worker task
+  delivery and cannot bound wall time while a browser is suspended.
+* The [original fault records](../experiments/issue-464/partial/) stopped
+  hashing at sequence 143 but ran for 162–187 callbacks, leaving 673
+  subsequent fallback callbacks unpaired. They are excluded from recovery
+  verification. The repeat stopped both producers before starting sequence
+  144. Each run delivered 144 callbacks and credits and drained both queues.
+  **All 3,169 fallback hashes across 28 fault runs matched software** from
+  the first recovered field through the final callback.
 * [Pending-field failures](../experiments/issue-464/recovery.jsonl)
   destroyed devices, invalidated commands and unconfigured contexts at
   30, 31 and 32 around rotation at 31 on parity and eight-bit RGB888.
-  The software control supplied every raw image hash from just before
-  injection through 143. All 2,036 candidate comparisons passed.
-  The [two-image variant](../experiments/issue-464/bank-loss.jsonl) passed
-  all 684 additional comparisons for the same faults injected at 30.
+  These accounted for 2,034 comparisons. The
+  [two-image variant](../experiments/issue-464/bank-loss.jsonl) added 684
+  for the same faults injected at 30.
   [Held device loss](../experiments/issue-464/held-loss.jsonl) added 113
   and the [near-limit fault](../experiments/issue-464/near.jsonl) added
   109. The latter moves the rotation point to 90 percent of the same
   hard ceiling and exercises a 19-chunk prefix.
-* An [earlier outstanding fence](../experiments/issue-464/view-earlier.jsonl)
-  also failed during a concurrent filter change, recovering 29 and 30.
-  This failed the stricter 30/31 scenario assertion despite matching
-  all 115 hashes. A [repeat](../experiments/issue-464/view-loss.jsonl)
-  hit the requested 30/31 pair and matched all 114. Both saw the change
-  during the delayed loss, resumed in software and drained without
-  pre-fault synchronization. Across these phase fault runs the largest
-  charged pool was 13,326,928 bytes, linear memory just after restore
-  reached 15,990,784, restore took 3.5–6.5 ms and replay through
-  presentation took 1.9–37.6 ms. Linear memory includes temporary
-  reconstruction and retained Wasm pages, excluding browser allocations.
+* A [concurrent filter change](../experiments/issue-464/view-loss.jsonl)
+  during device loss recovered sequences 30 and 31 and matched 114 hashes.
+  The original run also saw an earlier outstanding fence fail. The
+  [controlled repeat](../experiments/issue-464/view-earlier.jsonl) delayed
+  notification for 29 through the loss at 30 and explicitly failed that
+  earlier draw. Both fields recovered and all 115 hashes matched.
+  Across the repeated fault runs the largest charged pool was 13,927,932
+  bytes, linear memory just after restore reached 16,056,320, restore
+  took 3.6–6.0 ms and replay through presentation took 1.8–35.0 ms.
+  Linear memory includes temporary reconstruction and retained Wasm
+  pages, excluding browser allocations.
 * The [six paired fault saves](../experiments/issue-464/fault-saves.jsonl)
   delayed PCM after injection at 24 and compared board, renderer,
   registers, PCM, preview, framebuffer, backup RAM and screenshots at
@@ -491,8 +515,8 @@ sh "$e/extra.sh"
 python3 "$e/results.py" --complete
 ```
 
-The earlier-fence variant is historical. A new run of the strict
-filter-change probe may instead catch that ordering and fail the
-specific 30/31 assertion. Preserve the observed order and verify every
+The strict filter-change probe can still encounter an earlier failure
+and fail its specific 30/31 assertion. The separate `EARLIER464` probe
+requires 29/30. Preserve the observed order and verify every
 raw hash before drawing conclusions. Hosted CI, publication, review
 and merge are outside this local checkpoint.

@@ -102,7 +102,7 @@ index c43334f..6921e47 100644
 +  return {discard,get blocked(){return blocked},prefix,frame,fence,abort,opportunity,pulse,redraw:view=>last && frame({stats:{}},view,true)};
  }
 diff --git a/web/worker.js b/web/worker.js
-index 6e3dbed..e53414b 100644
+index 6e3dbed..11af934 100644
 --- a/web/worker.js
 +++ b/web/worker.js
 @@ -86,6 +86,9 @@ export function connect(port, mode, fail, VideoCheckpoint) {
@@ -111,19 +111,10 @@ index 6e3dbed..e53414b 100644
    }
 +  // Serialize only the final canvas tasks. The following field may finish
 +  // replay, private drawing and history update while admission is pending.
-+  let canvasTail=Promise.resolve(), waiting=0;
++  let canvasTail=Promise.resolve();
    let retiring=0, failed=false;
    function stop(error) {
      if (failed) return;
-@@ -156,7 +159,7 @@ export function connect(port, mode, fail, VideoCheckpoint) {
-       initialize();
-     } else if (data.type==="view") {
-       view=data.view;
--      if (!display || !enabled || partial) return;
-+      if (!display || !enabled || partial || waiting) return;
-       // A pending field owns the canvas until FIFO retirement decides
-       // whether it must recover. A newer field or view consumes this
-       // change itself, including while we wait for a canvas opportunity.
 @@ -224,6 +227,7 @@ export function connect(port, mode, fail, VideoCheckpoint) {
        }
      },
@@ -142,7 +133,7 @@ index 6e3dbed..e53414b 100644
          } catch(error) {
            prepareError=error;
            await display.fence(s)?.catch(()=>{});
-@@ -293,27 +298,35 @@ export function connect(port, mode, fail, VideoCheckpoint) {
+@@ -293,27 +298,34 @@ export function connect(port, mode, fail, VideoCheckpoint) {
          raw=null;
        }
        if(/local|raf|phase|pair/.test(mode)) partial=true;
@@ -167,11 +158,10 @@ index 6e3dbed..e53414b 100644
 -      }
 -      const packet={...id,type:"frame",width,height,stats:s,direct:captured && !stale};
 -      if (header && !stale) {
-+      const ahead=waiting;
++      const ahead=retiring;
 +      const priorCanvas=canvasTail;
 +      const turn=Promise.withResolvers();
 +      canvasTail=turn.promise;
-+      waiting++;
 +      s.ahead=ahead;
 +      s.pendingAdmission=Number(ahead>0 && !epochs.has(id.sequence-1) && !epochs.has(id.sequence));
 +      const frozen=!!s.bankCopy && !prepareError;
@@ -199,7 +189,7 @@ index 6e3dbed..e53414b 100644
          packet.parity=header-2;
          s.height=height;
          packet.raw=raw?.subarray(1)??new Uint8Array();
-@@ -367,12 +380,19 @@ export function connect(port, mode, fail, VideoCheckpoint) {
+@@ -367,12 +379,19 @@ export function connect(port, mode, fail, VideoCheckpoint) {
          }
        };
        const run=async ()=>{
@@ -220,20 +210,19 @@ index 6e3dbed..e53414b 100644
            s.submittedAt??=absolute();
            if (jobs.length) await Promise.all([...jobs,draw]);
            else await draw;
-@@ -393,7 +413,11 @@ export function connect(port, mode, fail, VideoCheckpoint) {
+@@ -393,7 +412,10 @@ export function connect(port, mode, fail, VideoCheckpoint) {
          }
        };
        retiring++;
 -      const done=launch(packet,run).finally(()=>retiring--);
 +      const done=launch(packet,run).finally(()=>{
 +        turn.resolve();
-+        waiting--;
 +        retiring--;
 +      });
        done.catch(stop);
        s.output=performance.now()-start;
        const submitted=performance.now();
-@@ -445,9 +469,10 @@ export function connect(port, mode, fail, VideoCheckpoint) {
+@@ -445,9 +467,10 @@ export function connect(port, mode, fail, VideoCheckpoint) {
            checkpoint.bytes=0;
          }
        }).catch(stop);
