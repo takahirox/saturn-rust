@@ -1,6 +1,7 @@
 const base="rowsrotdelta", prior=base+"labearlyindexbatcharenatile";
 const testBase=base+"newindexbatcharena";
 const combo=testBase+"byteearlyencodefusenativerecover";
+const controls=["off","rows64",base,base+"labearly",prior,testBase];
 const guests=[...all,"rotate","index","byte"];
 try {
   for(const test of args){
@@ -21,9 +22,13 @@ try {
         await pair(test,guest,["off",combo+"guard"],"clean");
     }else if(test==="individual"){
       for(const guest of ["sparse","mixed","byte"].filter(selected))
-        await pair(test,guest,["off","rows64",base,base+"labearly",prior,testBase,
+        await pair(test,guest,[...controls,
           testBase+"byte",testBase+"earlyencode",testBase+"fuse",combo.replace("recover",""),
           combo.replace("batch",""),combo+"defer",combo],"clean");
+    }else if(test==="warmed"){
+      for(const filter of ["clean","s-video"])
+        await pair(test,"sparse",[...controls,testBase+"earlyencode",testBase+"fuse",
+          testBase+"defer",combo.replace("recover",""),combo+"defer",combo],filter);
     }else if(["trace","held","delayed","pcm","light"].includes(test)){
       if(test==="light") process.env.TRACE_ONLY460="1";
       if(test!=="pcm") process.env.TRACE456="1";

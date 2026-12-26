@@ -108,14 +108,25 @@ an explicit CPU framebuffer write after erase, then rasterization before
 VDP2. A mid-line boundary splits scanout at dot 157 of line 112. Later
 VRAM, palette and scroll changes cannot affect the earlier interval.
 
-The independent command-major CPU loop checked alternating buffers,
-retention, erase and either a guest word pair or every output dot. After
-four warmups, [64 observations](../experiments/issue-460/mirror.json)
-used 1,626,512 buffer bytes and 300 update bytes per field, with two
-submits plus one on erase. Mapping four bytes took 0.3/0.4 ms p50/p95
-after submit versus 0.3/0.6 for 286,720 bytes. These include waiting for
-prior work. The tiny observation still has a round trip. This synthetic
-stream assumes known beam boundaries, a single texture, decoded positions
+The original single-color fixture overwrote both observed CPU pixels.
+The revised pair on line 111 keeps the CPU write (`0x8400 + field`) at
+x=64. At x=65 a half-transparent blue sprite over opaque red produces
+`0xbc0f`. The independent command-major CPU loop matched the GPU on
+all 68 fields, checking either the packed pair or every output dot.
+Three separate replays mutated only the GPU inputs. Each failed the
+reference comparison in all 34 scoped and 34 full reads. Reversing the
+commands left red (`0x801f`), disabling blending left blue (`0xfc00`)
+and omitting the CPU write exposed zero in the framebuffer and the
+background on screen. The [record](../experiments/issue-460/mirror.json)
+includes example pairs for each mutation. Only the unmodified replay
+contributes timings.
+
+After four warmups, 64 observations used 1,626,640 buffer bytes and
+300 update bytes per field, with two submits plus one on erase. Mapping
+after submission took 0.3/0.5 ms p50/p95 for both the four-byte pair
+and the 286,720-byte frame. Even the tiny observation includes a round
+trip and waits for prior work. This synthetic stream assumes known beam
+boundaries, two fixed textures, decoded positions
 and whole command completion. It does not handle arbitrary command lists,
 interrupted writes during the five extra blend clocks, or general reads
 during drawing. It uses different inputs from the player. Its upload
@@ -147,13 +158,14 @@ input, staging and memory. Blank observations are unavailable.
 | Stress S-video, sustained | 2.8 / 3.0 / 3.1 | 2.5 / 16.2 / 19.8 | 2.4 / 16.2 / 22.1 | 3.6 / 4.5 / 4.8 |
 | Sparse S-video, sustained | 2.5 / 4.2 / 4.5 | 1.8 / 11.7 / 17.5 | 1.7 / 11.9 / 34.8 | 2.4 / 3.9 / 4.4 |
 
-Each warmed trial used 340 warmup and 96 measured fields. Sustained runs
-used 48 and 360 and cover about six measured seconds each, including
+The warmed rows above are the original `cached1x` trials. Each used
+340 warmup and 96 measured fields. Sustained runs used 48 and 360 and
+cover about six measured seconds each, including
 transitions into cached playback. The early matrix used 24 and 32.
 Short early sparse Clean software medians were both 2.7 ms. Using just
 that comparison would have reversed the warmed decision.
 
-Each warmed sparse Clean candidate window issued 96 source uploads,
+Each `cached1x` sparse Clean candidate window issued 96 source uploads,
 96 compute dispatches and 96 final submissions for 768 changed rows and
 25,044 total counted bytes. Median producer time was 0.7 ms, video replay
 0.3, queue completion 0.5 and 0.4, validation 0.2. Costs overlap. Packing,
@@ -269,6 +281,50 @@ Removing recovery cut sparse p95 from 12.6 and 13.2 ms to 2.0 and 1.8,
 but removes a required property. The guard follow-up still cost
 13.1 and 12.1 ms p95 for early sparse Clean.
 
+### Warmed moving sprites
+
+The separate `warmed` sweep used a fresh player for each trial.
+The AudioWorklet paced 340 warmup fields followed by 96 measured
+fields at 1×. For each filter the driver ran the rows top to bottom,
+then bottom to top. Each cell gives field start to page callback
+p50 / p95 / p99 in ms. With 96 fields the p99 is the maximum.
+Each standalone change uses the new baseline. The two combined
+ablations change one feature of the combined arm.
+
+| Fixed arm | Clean forward | Clean reverse | S-video forward | S-video reverse |
+| --- | --- | --- | --- | --- |
+| Software | 1.0 / 1.3 / 1.8 | 0.9 / 1.1 / 1.1 | 1.0 / 1.4 / 1.5 | 1.1 / 1.2 / 1.2 |
+| #449 | 1.1 / 1.4 / 1.7 | 1.4 / 5.8 / 6.8 | 1.3 / 1.6 / 1.9 | 1.2 / 1.6 / 1.8 |
+| #456 | 1.2 / 1.6 / 2.1 | 4.0 / 5.8 / 10.6 | 1.8 / 2.0 / 6.2 | 1.5 / 1.8 / 3.0 |
+| #458 early | 1.4 / 1.8 / 2.0 | 1.2 / 1.7 / 1.8 | 1.4 / 2.0 / 2.5 | 1.3 / 1.6 / 1.9 |
+| #458 combined | 1.4 / 2.0 / 2.2 | 1.2 / 1.5 / 1.8 | 1.5 / 2.3 / 4.1 | 1.4 / 1.7 / 2.0 |
+| New baseline | 1.4 / 1.6 / 2.0 | 1.5 / 1.9 / 2.0 | 1.5 / 1.9 / 2.4 | 1.6 / 2.0 / 2.1 |
+| Add pre-encoding alone | 1.5 / 1.9 / 2.1 | 1.2 / 1.6 / 2.0 | 1.3 / 1.8 / 2.3 | 1.3 / 1.6 / 1.8 |
+| Add fusion alone | 1.4 / 1.7 / 2.0 | 1.3 / 1.7 / 1.9 | 1.5 / 2.0 / 3.2 | 1.6 / 2.1 / 2.2 |
+| Add deferred completion alone | 1.4 / 2.0 / 2.1 | 1.5 / 1.8 / 2.1 | 1.6 / 2.1 / 2.5 | 1.4 / 1.8 / 2.0 |
+| Combined without journal | 1.5 / 1.8 / 2.4 | 1.4 / 1.8 / 2.1 | 1.5 / 3.0 / 4.1 | 1.4 / 1.8 / 2.2 |
+| Combined with deferred completion | 1.4 / 11.1 / 11.7 | 1.3 / 11.3 / 12.1 | 1.5 / 12.2 / 17.6 | 1.4 / 10.8 / 15.4 |
+| Combined | 1.2 / 10.9 / 11.7 | 1.4 / 11.0 / 11.5 | 1.4 / 11.3 / 16.1 | 1.3 / 12.1 / 18.0 |
+
+Software had the lowest median in both orders for both filters.
+Pre-encoding improved S-video medians over the new baseline by 0.2
+and 0.3 ms, but the Clean result changed direction between trials.
+Fusion cut dispatches from 192 to 96 without consistently improving
+latency. Both deferred variants still took 96 completion tokens per
+window. All GPU arms completed 96 changed fields and updated 768 rows
+per trial. The journal rotated eight times in each recovery-enabled
+window and p95 exceeded 10 ms in all eight such windows.
+
+The #456 reverse Clean median rose to 4.0 ms. Median producer time rose
+from 0.7 to 2.2 ms and queue completion from 0.4 to 1.0 ms. We retained
+this window. Two trials cannot identify the cause or reliably rank
+small differences. The combined S-video return trial had a 35.2 ms
+callback gap. Both S-video submissions that preceded the previous join
+(one combined and one combined with deferral) followed journal rotation.
+Worklet underflows appeared in 17 of 48 windows, including software.
+No window reported dropped samples. These results give no basis to
+adopt a separate light-workload optimization.
+
 ## Audio and correctness
 
 The 96-field timed SH-2 stress controls had zero underflow or drops in
@@ -345,9 +401,9 @@ The small sparse saving cannot pay for even the typical completion delay.
 
 ## Reproduction and evidence
 
-The [raw archive](../experiments/issue-460/windows.jsonl.gz) contains 385
-windows and 20,928 measured fields, including 261 paced windows and
-16,064 paced fields. Diagnostic, adverse and timing windows are separate.
+The [raw archive](../experiments/issue-460/windows.jsonl.gz) contains 433
+windows and 25,536 measured fields, including 309 paced windows and
+20,672 paced fields. Diagnostic, adverse and timing windows are separate.
 The [reducer](../experiments/issue-460/results.py) checks the matrix,
 order, activation, served builds, work accounting and readback limits.
 Run it from the root without a browser to regenerate both tables.
@@ -387,12 +443,13 @@ node "$e/probe.mjs" differential
 node "$e/probe.mjs" boundaries
 node "$e/probe.mjs" recovery
 SHELL145=1 node "$e/probe.mjs" controls
-node "$e/mirror.mjs"
+node "$e/mirror.mjs" >target/mirror.json
 node "$e/probe.mjs" replay
 sh "$e/sweep.sh" verify
 GUESTS449=mixed,parity,sparse,prism,byte sh "$e/sweep.sh" overlap
 sh "$e/sweep.sh" ui states capacity clean paced profile timed inputs cached1x
 sh "$e/sweep.sh" trace held pcm light delayed sustain individual
+sh "$e/sweep.sh" warmed
 sh "$e/sweep.sh" guard audio guardcheck
 WARM=80 FIELDS=48 node "$e/probe.mjs" shell
 for mode in loss invalid context; do

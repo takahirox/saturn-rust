@@ -9,7 +9,7 @@ for test in "$@"; do
       guardcheck|verify) warm=28; fields=16 ;;
       overlap) fields=24 ;;
       trace|held|delayed|pcm|light) fields=90; warm=40 ;;
-      cached1x) warm=340; fields=96 ;;
+      cached1x|warmed) warm=340; fields=96 ;;
       sustain) warm=48; fields=360 ;;
       inputs|states|ui) warm=80; fields=64 ;;
       audio) warm=80; fields=180 ;;

@@ -103,6 +103,16 @@ for data in windows():
     assert len(events) == len(deps) == n == data["fixedFields"] == w["direct"]+w["draws"]
     assert w["range"] == [data["warmup"], data["warmup"]+n]
     assert all(b[0]==a[0]+1 and b[7]>=a[7] for a,b in zip(events,events[1:]))
+    if test == "warmed":
+        assert guest == "sparse" and data["paced"] and data["cpuThrottle"] == 1
+        assert w["range"] == [340, 436] and events[0][0] == 340 and len(w["preparation"]) == n
+        assert data["displayFilter"] in {"clean", "s-video"}
+        if mode != "off":
+            assert t["completed"] == n and t["updated"] == 8*n
+            if "new" in mode:
+                assert t["dispatch"] == n*(1 if "fuse" in mode else 2)
+                assert all((p[1] is not None) == ("encode" in mode) for p in w["preparation"])
+                assert (t["token"] > 0) == ("defer" in mode)
     pkg = "target/409/pkg" if mode=="off" else tree+"/target/409/pkg"
     hashes = data["hashes"]
     assert hashes["saturn_rust_bg.wasm"] == hashes["pkg/saturn_rust_bg.wasm"] == manifest[pkg+"/saturn_rust_bg.wasm"]
@@ -184,11 +194,19 @@ write("presentation460.csv", probes)
 
 if args.complete:
     assert groups == dict(guardcheck=8, verify=48, overlap=5, clean=44, paced=44, capacity=44, profile=12,
-                          sustain=12, individual=78, cached1x=16, inputs=4, timed=4, audio=8,
+                          sustain=12, individual=78, cached1x=16, warmed=48, inputs=4, timed=4, audio=8,
                           guard=12, shell=24, trace=4, held=4, pcm=4, light=4, delayed=4,
                           ui=1, states=1)
     for (test,guest,display),series in pairs.items():
         modes = [series[i] for i in range(len(series))]
+        if test == "warmed":
+            base = "rowsrotdelta"
+            new = base+"newindexbatcharena"
+            combo = new+"byteearlyencodefusenativerecover"
+            assert set(modes) == {"off", "rows64", base, base+"labearly",
+                                  base+"labearlyindexbatcharenatile", new, new+"earlyencode",
+                                  new+"fuse", new+"defer", combo.removesuffix("recover"),
+                                  combo+"defer", combo}
         if test not in {"guardcheck","verify","overlap","ui","states"}:
             assert modes == modes[::-1] and len(set(modes))*2 == len(modes)
     assert sum(r["checked"] for r in results)==1016
