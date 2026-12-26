@@ -1,5 +1,5 @@
 diff --git a/web/worker.js b/web/worker.js
-index b999587..0297efc 100644
+index b999587..2e7cc8a 100644
 --- a/web/worker.js
 +++ b/web/worker.js
 @@ -6,0 +7,50 @@ export function connect(port, mode, fail) {
@@ -79,7 +79,7 @@ index b999587..0297efc 100644
 +      // Snapshot at a chunk boundary. Outstanding slots retain their
 +      // earlier snapshot and immutable chunk prefix until FIFO release.
 +      if(!archive || archive.fields>=32 || archive.bytes+bytes.length>8*1024*1024){
-+        archive={base:renderer.save_state(),chunks:[],bytes:0,fields:0};
++        archive={base:renderer.save_state(),chunks:[],bytes:0,fields:0,ends:new Map()};
 +      }
 +      archive.chunks.push(bytes);
 +      archive.bytes+=bytes.length;
@@ -93,36 +93,54 @@ index b999587..0297efc 100644
 @@ -81 +154 @@ export function connect(port, mode, fail) {
 -        const job=display.prefix(bytes.subarray(i,i+1576*group),stats);
 +        const job=display.prefix(delta?bytes:bytes.subarray(i,i+1576*group),stats);
-@@ -93,0 +167,5 @@ export function connect(port, mode, fail) {
+@@ -93,0 +167,9 @@ export function connect(port, mode, fail) {
 +      const checkpoint=archive, end=archive?.chunks.length;
 +      if(checkpoint){
++        // Save chunk positions only. On a fault, re-establish the previous
++        // presentation at the exact prior field boundary before replaying
++        // this slot. Outstanding slots can refer to different prefixes.
++        checkpoint.ends.set(id.fields,end);
 +        checkpoint.fields++;
 +        s.archiveBytes=checkpoint.base.byteLength+checkpoint.bytes;
 +      }
-@@ -106,0 +185,3 @@ export function connect(port, mode, fail) {
+@@ -106,0 +189,3 @@ export function connect(port, mode, fail) {
 +      s.admittedAt=absolute();
 +      s.epoch=id.epoch;
 +      s.delta=Number(delta);
-@@ -108 +189 @@ export function connect(port, mode, fail) {
+@@ -108 +193 @@ export function connect(port, mode, fail) {
 -      const stale=epochs.get(id.sequence)!==id.epoch;
 +      const stale=epochs.get(id.sequence)!==id.epoch || (paced && id.epoch!==generation);
-@@ -131 +212 @@ export function connect(port, mode, fail) {
+@@ -131 +216 @@ export function connect(port, mode, fail) {
 -        s.composed=(s.dirty??0)+(packet.raw?.length??0)/(4*width+296)-s.rgbaRows;
 +
-@@ -138,0 +220,2 @@ export function connect(port, mode, fail) {
+@@ -138,0 +224,2 @@ export function connect(port, mode, fail) {
 +        s.composed=(s.dirty??0)-(s.rgbaRows??0);
 +        s.retiredAt=absolute();
-@@ -168,0 +252 @@ export function connect(port, mode, fail) {
+@@ -168,0 +256 @@ export function connect(port, mode, fail) {
 +          if(!enabled) throw Error("retired device");
-@@ -169,0 +254 @@ export function connect(port, mode, fail) {
+@@ -169,0 +258 @@ export function connect(port, mode, fail) {
 +          s.submittedAt=absolute();
-@@ -174,0 +260,15 @@ export function connect(port, mode, fail) {
+@@ -173,2 +262,27 @@ export function connect(port, mode, fail) {
+-          // Fault trials serialize replay at the boundary, preserving the
+-          // exact field for the original software presenter.
 +          if(checkpoint){
++            // The live renderer can already be at the next field. Prime
++            // its own presenter once before continuing in software.
++            if(enabled){
++              renderer.resident_mode(false);
++              renderer.presentation();
++              // Charge the final materialization to the handoff.
++              s.handoffResolved=renderer.row_counts()[3];
++            }
 +            enabled=recovery=false;
 +            archive=null;
 +            const restored=renderer.constructor.prepare_state(checkpoint.base);
 +            try {
-+              for(let i=0;i<end;i++) restored.replay(checkpoint.chunks[i]);
++              const prior=checkpoint.ends.get(id.fields-1)??0;
++              for(let i=0;i<prior;i++) restored.replay(checkpoint.chunks[i]);
++              if(Number(restored.frames())===id.fields-1 && id.fields>1)
++                restored.presentation();
++              for(let i=prior;i<end;i++) restored.replay(checkpoint.chunks[i]);
 +              if(Number(restored.frames())!==id.fields) throw Error("wrong recovery boundary");
 +              packet.pixels=restored.presentation();
 +              packet.direct=false;
@@ -132,10 +150,10 @@ index b999587..0297efc 100644
 +              return;
 +            } finally {restored.free()}
 +          }
-@@ -185 +285 @@ export function connect(port, mode, fail) {
+@@ -185 +299 @@ export function connect(port, mode, fail) {
 -      const done=run().finally(()=>retiring--);
 +      const done=launch(packet,run).finally(()=>retiring--);
-@@ -193 +293 @@ export function connect(port, mode, fail) {
+@@ -193 +307 @@ export function connect(port, mode, fail) {
 -      if (["sync","loss","invalid","transport","timestamps"].includes(mode) || reference) await retirement;
 +      if (["sync","loss","invalid","transport","timestamps"].includes(mode) || mode.includes("timestamps") || (reference && !paced)) await retirement;
 diff --git a/web/video-worker.js b/web/video-worker.js

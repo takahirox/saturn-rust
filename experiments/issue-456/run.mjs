@@ -13,7 +13,15 @@ source=source.replace('root+"/runs"','root+"/runs456"')
   .replace('const warm=marker?', 'const warm=test==="bare"?80:marker?')
   .replace('const paced=test', 'const paced=["overlap","journal","bare","sustain","control","pal","held","trace"].includes(test)||test')
   .replace('["markers","delayed"]','["markers","delayed","pal","held","trace"]')
-  .replace('if(test==="fault")', 'if(test==="recover"){assert.equal(w.draws,n);assert.equal(w.direct,0);return} if(test==="fault")')
+  .replace('if(test==="fault")', `if(test==="recover"){
+    assert.equal(w.draws,n);
+    assert.equal(w.direct,0);
+    if(mode!=="off"){
+      assert.deepEqual(data.final.failures.map(([seq,,depth])=>[seq,depth]),[[24,2],[25,1]]);
+      assert.deepEqual([t.sampled,t.created,t.resolved,t.gpuRows,t.fallback],[0,0,0,0,n*224]);
+    }
+    return;
+  } if(test==="fault")`)
   .replace('if(["mixed","size","parity"]', 'if(!mode.includes("delta")&&["mixed","size","parity"]');
 if(!source.includes("next/scripts") || source.includes("if(args[0]")) throw Error("driver drift");
 if(process.env.PROOF456) {

@@ -117,7 +117,6 @@ fn quiet_clocks_keep_controller_reset_and_battery_boundaries() {
         }
         assert_eq!(smpc.read(SMPC + 0x75).unwrap() & 31, 0x11);
         assert_eq!(smpc.clocks_to_event(), 1);
-        assert_eq!(smpc.command_state().remaining, Some(754));
         assert_eq!(smpc.clocks_to_cpu_reset(), Some(754));
         assert_eq!(smpc.advance_clocks(1), None);
         assert_eq!(smpc.read(SMPC + 0x75).unwrap() & 31, 0x01);

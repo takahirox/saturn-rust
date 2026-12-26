@@ -15,6 +15,21 @@ here = Path(__file__).parent
 out = Path("target")
 out.mkdir(exist_ok=True)
 archive = "windows.jsonl.gz"
+manifest = {path: digest for digest, path in
+            (line.split() for line in (here / "SHA256SUMS").read_text().splitlines())}
+
+
+def check_build(data):
+    # The harness hashes the assets actually served, after instrumentation.
+    # These three assets are invariant across modes within each build.
+    tree = data["tree"]
+    pkg = "target/409/pkg" if tree == "target/445/new" else tree + "/target/409/pkg"
+    hashes = data["hashes"]
+    wasm = manifest[pkg + "/saturn_rust_bg.wasm"]
+    assert hashes["saturn_rust_bg.wasm"] == hashes["pkg/saturn_rust_bg.wasm"] == wasm, data["label"]
+    if tree != "target/445/new":
+        for asset in ("worker.js", "display.js"):
+            assert hashes[asset] == manifest[f"{tree}/web/{asset}"], (data["label"], asset)
 
 
 def windows():
@@ -24,6 +39,8 @@ def windows():
     else:
         with gzip.GzipFile(out / archive, "wb", mtime=0) as stream:
             for file in sorted(Path("target/445/runs456").glob("*.json")):
+                if file.name.startswith("overlap-"):  # reduced separately by overlap.py
+                    continue
                 data = json.loads(file.read_bytes())
                 assert file.stem == data["label"]
                 stream.write((json.dumps(data, separators=(",", ":")) + "\n").encode())
@@ -90,6 +107,7 @@ def observations(data, timeline):
 
 results, probes = [], []
 for data in windows():
+    check_build(data)
     label = data["label"]
     w, = data["windows"]
     t, m, final = w["totals"], w["metrics"], data["final"]
@@ -114,6 +132,8 @@ for data in windows():
             assert w["checked"] == n and w["maxError"] <= int(data["displayFilter"] != "clean")
     if label.startswith("recover-"):
         assert [(f[0],f[2]) for f in final["failures"]] == [(24,2),(25,1)]
+        assert w["draws"] == n and t["fallback"] == n * 224
+        assert all(t[k] == 0 for k in ("sampled", "created", "resolved", "gpuRows"))
     if "raf" in final:
         probes.append(observations(data, timeline))
     row = dict(run=label, browser=data["browser"], paced=int(data["paced"]), warm=data["warmup"],
@@ -188,3 +208,20 @@ def check_sweep():
 
 if args.archive or args.complete:
     check_sweep()
+    records = (here if args.archive else out) / "handoff.jsonl"
+    trials = list(map(json.loads, records.read_text().splitlines()))
+    assert len(trials) == 12
+    for guest in ("stress", "mixed", "parity"):
+        cases = {r["mode"]: r for r in trials if r["guest"] == guest}
+        stock = cases["off"]
+        assert stock["wasm"] == manifest["target/409/pkg/saturn_rust_bg.wasm"]
+        assert [s[0] for s in stock["samples"]] == [24, 25, 26, 27]
+        for fault in ("loss", "invalid", "context"):
+            case = cases["rowsrotdeltaringrecover" + fault]
+            assert case["wasm"] == manifest["target/445/next/target/409/pkg/saturn_rust_bg.wasm"]
+            assert case["worker"] == manifest["target/445/next/web/worker.js"]
+            assert case["samples"] == stock["samples"]
+            assert [(f[0], f[2]) for f in case["failures"]] == [(24, 2), (25, 1)]
+            assert case["software"] == dict(fields=64, draws=64, direct=0, sampled=0,
+                                            created=0, resolved=0, gpuRows=0, fallback=64*224)
+    print("9 two-slot software handoffs, 36 matched Clean images")

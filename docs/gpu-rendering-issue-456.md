@@ -5,9 +5,8 @@
 **Keep the software player.** The new GPU path reduces bandwidth and
 takes real work off the Video Worker. It fails the latency and recovery
 requirements for deployment. All GPU changes stay in the
-[experiment archive](../experiments/issue-456/). The only core change
-corrects an SMPC diagnostic countdown uncovered by validation. There is no new player
-option, backend selection rule, build dependency or Pages change.
+[experiment archive](../experiments/issue-456/). The production sources, tests, player options,
+build dependencies and deployment are unchanged.
 
 ## What ran
 
@@ -122,20 +121,20 @@ the GPU index and uniform writes. See the [raw replay data](../experiments/issue
 
 | Guest | Software replay | #449 replay | New replay | #449 → new bytes |
 | --- | ---: | ---: | ---: | ---: |
-| Sparse | 0.272 | 0.225 | 0.226 | 806,912 → 14,136 |
-| Stress | 1.938 | 0.158 | 0.162 | 22,593,536 → 4,358,400 |
-| Mixed | 1.913 | 0.162 | 0.159 | 28,241,920 → 13,594,624 |
-| Size | 1.836 | 0.180 | 0.182 | 17,610,432 → 10,760,256 |
-| Parity | 1.830 | 0.164 | 0.159 | 24,005,632 → 15,269,328 |
-| Lab | 1.483 | 1.470 | 0.515 | 18,350,080 → 0 |
-| Changing rotation | 1.486 | 1.470 | 0.517 | 18,350,080 → 4,358,400 |
+| Sparse | 0.243 | 0.204 | 0.213 | 806,912 → 14,136 |
+| Stress | 1.899 | 0.158 | 0.160 | 22,593,536 → 4,358,400 |
+| Mixed | 1.905 | 0.160 | 0.157 | 28,241,920 → 13,594,624 |
+| Size | 1.838 | 0.175 | 0.170 | 17,610,432 → 10,760,256 |
+| Parity | 1.818 | 0.158 | 0.153 | 24,005,632 → 15,269,328 |
+| Lab | 1.472 | 1.460 | 0.513 | 18,350,080 → 0 |
+| Changing rotation | 1.476 | 1.460 | 0.514 | 18,350,080 → 4,358,400 |
 
 The Lab control exports software images here. Its browser presenter
 can already omit identical rows. The new rotation path still allocates
 14,336 captures in either 64-field window. Size changes resolved 1,792
-rows on #449 and zero here. Size replay p95 fell from 2.039 to 0.241 ms.
-Mixed packing rose from 0.059 to 0.147 ms. The warmed sparse CPU saving
-against current software is only about 0.046 ms.
+rows on #449 and zero here. Size replay p95 fell from 2.022 to 0.238 ms.
+Mixed packing rose from 0.063 to 0.147 ms. The warmed sparse CPU saving
+against current software is only about 0.030 ms.
 
 ## Player results
 
@@ -149,23 +148,23 @@ Entries give the two separate 144-field trials, in execution order.
 
 | Mode | Warm sparse | Mixed | Stress | Lab |
 | --- | ---: | ---: | ---: | ---: |
-| Software | 1.0 / 1.9 | 2.8 / 2.8 | 2.6 / 2.7 | 3.1 / 3.0 |
-| #449 grouped | 1.4 / 1.3 | 1.7 / 1.6 | 1.3 / 1.3 | 2.9 / 3.2 |
-| Ring, complete records | 17.8 / 18.4 | 32.2 / 32.4 | 32.5 / 32.7 | 32.1 / 32.2 |
-| Grouped spans | 3.6 / 1.6 | 2.1 / 1.7 | 1.5 / 1.5 | 3.0 / 3.3 |
-| Grouped rotation | 2.3 / 3.3 | 2.4 / 2.1 | 1.6 / 1.4 | 3.2 / 3.1 |
-| Combined grouped | 3.4 / 2.0 | 1.7 / 1.9 | 1.4 / 1.5 | 2.4 / 2.5 |
-| Combined ring | 19.3 / 19.4 | 31.8 / 32.0 | 32.5 / 31.8 | 32.6 / 32.1 |
+| Software | 2.6 / 2.8 | 2.9 / 3.8 | 3.9 / 3.2 | 3.8 / 4.0 |
+| #449 grouped | 2.7 / 4.2 | 2.2 / 2.7 | 2.6 / 1.5 | 4.4 / 4.5 |
+| Ring, complete records | 19.3 / 19.1 | 31.7 / 31.6 | 31.2 / 32.5 | 32.4 / 32.1 |
+| Grouped spans | 3.6 / 3.7 | 3.6 / 3.5 | 2.8 / 2.3 | 4.3 / 3.9 |
+| Grouped rotation | 4.3 / 3.8 | 3.8 / 3.5 | 3.4 / 2.5 | 3.6 / 4.1 |
+| Combined grouped | 3.8 / 4.2 | 3.1 / 3.5 | 2.3 / 2.5 | 2.9 / 2.9 |
+| Combined ring | 12.0 / 17.6 | 31.9 / 31.8 | 32.4 / 32.3 | 32.4 / 32.7 |
 
-Sparse p99 was 2.5 / 4.4 on stock, 2.2 / 5.4 on #449, 6.2 / 5.7
-on combined grouped and 23.9 / 25.1 on combined ring. The ring did
-prepare 56 / 71 sparse packets and 135 / 121 mixed packets with a
+Sparse p99 was 4.6 / 6.2 on stock, 5.9 / 6.9 on #449, 7.0 / 6.7
+on combined grouped and 25.7 / 25.6 on combined ring. The ring did
+prepare 38 / 57 sparse packets and 130 / 100 mixed packets with a
 previous field outstanding. That includes waiting for its tick.
 In both cases there were zero pairs of consecutive draws with the next
 submission before the previous FIFO retirement. Pending GPU draw depth
 p99 was one. A later field could start in the Machine, but its canvas
-draw had to wait. The first mixed ring trial spent a median 29 ms
-waiting for a page opportunity and 0.7 ms waiting for the validation
+draw had to wait. The first mixed ring trial spent a median 27.9 ms
+waiting for a page opportunity and 0.8 ms waiting for the validation
 and queue join. The extra pacing delay extends even to held Lab fields.
 
 Mixed coverage remained 144/144. Each ring run submitted 32,148 new
@@ -192,42 +191,42 @@ Repeated destinations across submissions can make the submitted
 count higher than the number of lines on the selected texture.
 
 The software and grouped alternatives still show occasional long gaps.
-The first mixed trials had maxima of 51.8 ms on software, 50.7 on
-#449, 51.4 on combined grouped and 50.5 on combined ring. A delay
+The first mixed trials had maxima of 50.6 ms on software, 66.4 on
+#449, 68.2 on combined grouped and 50.5 on combined ring. A delay
 before production starts is absent from the field latency metric.
-Mixed underflows in sample frames were 747 / 0, 235 / 194, 480 / 682
-and 1,740 / 1,044 respectively. These runs preserved normal audio
+Mixed underflows in sample frames were 610 / 893, 1,309 / 1,095, 1,501 / 1,416
+and 1,771 / 2,139 respectively. These runs preserved normal audio
 admission. Finite capacity trials remove producer pacing and increase
 the Worklet ring to fit the scheduled work. They still synthesize PCM
 and retain the two-field bound. Page-paced submission remains display
 limited even there.
 
 Longer 480-field S-video trials changed the medians but did not
-reverse the result. Mixed software p50 was 3.1 / 2.8 ms, #449 was
-2.3 / 2.7 and the ring 17.1 / 16.3. Corresponding p99 values were
-8.6 / 8.1, 6.4 / 6.1 and 36.6 / 35.7. Stress ring p99 was 35.1 in
-both runs, against 8.0 / 7.2 on software. Even a smaller phase delay
+reverse the result. Mixed software p50 was 4.2 / 4.1 ms, #449 was
+3.9 / 3.6 and the ring 17.6 / 17.3. Corresponding p99 values were
+5.6 / 5.6, 6.8 / 6.4 and 38.0 / 37.1. Stress ring p99 was 36.7 / 36.3
+against 5.2 / 5.2 on software. Even a smaller phase delay
 can add a field of input latency. These are multi-second runs and
 do not establish thermal stability.
 
 ### Other normal-speed controls
 
-* Clean sparse medians were 0.8 / 1.0 ms on stock, 3.5 / 2.1
-  on #449 and 19.9 / 18.3 on the ring. Clean mixed gave
-  2.5 / 2.8, 1.4 / 1.8 and 33.2 / 33.3 respectively. The low-video
-  CPU loop on S-video took 2.1 / 2.2, 2.2 / 2.2 and 17.0 / 16.9.
-  Early Prism on S-video took 2.6 / 2.4, 0.8 / 0.9 and 33.4 / 33.2.
-  Repeating after 340 fields gave 2.1 / 1.0, 1.6 / 2.5 and 16.6 / 20.1.
-* Timed CPU stress took 3.5 / 3.8, 2.8 / 2.3 and 33.3 / 33.2.
-  At the harness's 4× slowdown mixed took 10.6 / 10.4, 4.1 / 4.3
-  and 33.4 / 33.1. CDP throttles the page. The harness charges extra
+* Clean sparse medians were 2.5 / 1.6 ms on stock, 3.8 / 4.5
+  on #449 and 19.3 / 18.7 on the ring. Clean mixed gave
+  3.7 / 3.4, 4.2 / 3.9 and 33.3 / 33.2 respectively. The low-video
+  CPU loop on S-video took 4.6 / 4.3, 4.0 / 3.7 and 16.7 / 16.9.
+  Early Prism on S-video took 4.6 / 4.9, 1.5 / 1.6 and 33.4 / 33.0.
+  Repeating after 340 fields gave 2.0 / 1.3, 2.1 / 1.4 and 9.5 / 16.9.
+* Timed CPU stress took 2.8 / 4.4, 3.9 / 4.3 and 33.4 / 33.3.
+  At the harness's 4× slowdown mixed took 10.0 / 10.1, 4.0 / 4.0
+  and 33.5 / 33.1. CDP throttles the page. The harness charges extra
   Worker time around Wasm and compiler calls. This is a constrained
   desktop test with no claim of phone equivalence.
 * All 48 scheduled sparse key transitions reached the matching callback.
-  The worst of eight per trial took 19.1 / 18.7 ms on software,
-  20.0 / 19.5 on #449 and 35.7 / 35.6 on the ring. Ring medians
-  differed substantially (33.1 / 17.7). These end at the application,
-  before accounting for any further delay to a visible image.
+  The worst of eight per trial took 19.3 / 20.1 ms on software,
+  18.1 / 22.0 on #449 and 36.0 / 35.6 on the ring. Ring medians
+  were 32.7 / 33.0 versus 16.5 / 16.2 on software. These end at the
+  application, before any further delay to a visible image.
 * Timestamp-query trials serialize readback and are excluded from
   performance comparisons. They time composition, motion and the final
   draw separately, excluding scatter and history copies. Mixed median
@@ -243,15 +242,15 @@ the animation gate here. It cannot estimate unrestricted GPU capacity.
 
 | Guest | Software | #449 | Combined grouped |
 | --- | ---: | ---: | ---: |
-| Early Prism | 503 / 518 | 1,400 / 1,397 | 1,309 / 1,379 |
-| Sparse | 1,509 / 1,475 | 1,379 / 1,379 | 1,373 / 1,432 |
-| Stress | 493 / 492 | 1,252 / 1,285 | 1,252 / 1,277 |
-| Mixed | 559 / 538 | 1,212 / 1,187 | 824 / 877 |
-| Size | 482 / 474 | 907 / 926 | 1,042 / 1,031 |
-| Parity | 498 / 503 | 1,240 / 1,226 | 986 / 933 |
-| Lab | 628 / 605 | 586 / 608 | 722 / 732 |
-| Changing rotation | 627 / 601 | 411 / 410 | 683 / 707 |
-| CPU loop | 465 / 468 | 479 / 473 | 486 / 479 |
+| Early Prism | 490 / 529 | 1,376 / 1,385 | 1,370 / 1,376 |
+| Sparse | 1,478 / 1,458 | 1,419 / 1,370 | 1,322 / 1,438 |
+| Stress | 478 / 499 | 1,288 / 1,290 | 1,262 / 1,226 |
+| Mixed | 565 / 553 | 1,228 / 1,214 | 843 / 877 |
+| Size | 496 / 465 | 922 / 936 | 1,079 / 1,032 |
+| Parity | 496 / 511 | 1,236 / 1,267 | 1,016 / 928 |
+| Lab | 615 / 606 | 587 / 602 | 724 / 734 |
+| Changing rotation | 614 / 605 | 393 / 409 | 687 / 707 |
+| CPU loop | 469 / 460 | 462 / 465 | 475 / 436 |
 
 The size and rotation changes address measurable work. Packing and
 partial history copies surrender much of the mixed and parity margin.
@@ -284,20 +283,23 @@ and field-start to first observation percentiles.
 
 | Changed markers missed by both observers out of 120 | Software | #449 | Combined ring |
 | --- | ---: | ---: | ---: |
-| NTSC | 4 / 1 | 8 / 9 | 0 / 0 |
-| PAL | 1 / 0 | 0 / 1 | 0 / 0 |
-| NTSC with delay | 15 / 16 | 19 / 18 | 0 / 0 |
+| NTSC | 17 / 1 | 4 / 13 | 0 / 0 |
+| PAL | 0 / 1 | 0 / 0 | 0 / 0 |
+| NTSC with delay | 19 / 14 | 18 / 29 | 0 / 0 |
 
-All three arms had 120 consecutive receipts per window. The nominal
-60 and 50 Hz guest modes ran around 59 and 49 fields/s respectively.
+All three arms had 120 consecutive receipts per window. Neither
+observer recorded a reversal. The ordinary 60 and 50 Hz guest modes ran around
+59 and 49 fields/s respectively.
 The page reported a 16.7 ms median animation interval. The ring's
-ordinary NTSC median to first trace image was 50.5 / 50.6 ms versus
-25.1 / 17.5 on stock. PAL gave 31.4 / 30.7 versus 15.5 / 14.8.
+ordinary NTSC median to first trace image was 50.2 / 50.3 ms versus
+19.8 / 20.4 on stock. PAL gave 33.1 / 33.0 versus 17.4 / 17.9.
+With deliberate delay the ring fell to 56.0 / 54.8 fields/s while
+stock sustained 58.4 in both trials.
 All 39 complete holds appeared on both paths for both arms. The
-stock stream saw 78 / 77 repeat observations during those holds,
+stock stream saw 76 / 77 repeat observations during those holds,
 versus zero for the ring. Repeated observations are not new fields.
 
-In the delayed stock runs 15 of 15 and 14 of 16 jointly missed
+In the delayed stock runs 14 of 19 and 14 of 14 jointly missed
 markers had their next application callback less than 8 ms later.
 This is consistent with catch-up coalescing. None of the ordinary
 #449 joint misses had that signature. A page callback can be quite
@@ -306,14 +308,14 @@ observer. Neither observer can distinguish a shared upstream loss
 from two missed samples with certainty.
 
 Unmarked Clean controls over the same 120 fields gave median callback
-latencies of 3.0 / 2.7 ms on stock, 2.0 / 2.9 on #449 and 33.1 / 33.1
-on the ring. The traced runs gave 2.5 / 2.7, 1.5 / 1.6 and 32.9 / 33.0.
-Run variation exceeds the apparent differences. It would be misleading
+latencies of 4.6 / 4.5 ms on stock, 3.1 / 2.6 on #449 and 32.8 / 33.1
+on the ring. The traced runs gave 4.1 / 4.3, 2.2 / 2.1 and 33.1 / 32.7.
+The timing differences varied across arms. It would be misleading
 to subtract a fixed observer cost from the reported timings.
 
-The stream-only repeats missed 6 / 14 stock and 9 / 5 #449 IDs,
+The stream-only repeats missed 6 / 3 stock and 8 / 11 #449 IDs,
 and zero ring IDs. Typical median crop and read cost was 0.1 ms
-on stock and 0.2–0.3 ms on WebGPU. Tracing, drawing a marker, stream
+on stock and 0.3–0.4 ms on WebGPU. Tracing, drawing a marker, stream
 conversion and driver copies have additional costs. This protocol
 samples two different browser surfaces with shared upstream work.
 It does not measure physical scanout or establish delivery guarantees.
@@ -365,8 +367,8 @@ and S-video. All 24 completed including the earlier CRT crash workload.
 
 ### Review follow-up on the Worker ring
 
-The original 1,104 checked callbacks serialized the software reference.
-They left correctness during retirement overlap untested. In the
+The first archive serialized the reference for 1,104 checked callbacks.
+This left correctness during retirement overlap untested. In the
 revised overlay the Worker freezes the oracle pixels before accepting
 another chunk. A retained field awaits the readback promise for its own
 source. A late result cannot replace the next draw's readback. Only the
@@ -383,8 +385,8 @@ count. All 512 callbacks passed the same pixel criteria as above.
 
 | Guest across four filters | Checked | Preparing during retirement | Overlapping submissions | Woven checks | Reused |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Mixed | 128 | 80 | 40 | 64 | 0 |
-| Parity | 128 | 81 | 38 | 64 | 0 |
+| Mixed | 128 | 81 | 39 | 64 | 0 |
+| Parity | 128 | 81 | 40 | 64 | 0 |
 | Sparse | 128 | 84 | 40 | 0 | 0 |
 | Prism | 128 | 128 | 0 | 0 | 128 |
 
@@ -444,10 +446,10 @@ The stress tests destroyed the actual device, encoded an out-of-range
 buffer clear or unconfigured the context at sequence 24 while both
 slots were occupied. Both fields 24 and 25 came back through recovery,
 then the normal software path continued. The snapshots plus retained
-chunks at the two slots measured 5,890,350 and 6,305,774 bytes, sharing
+chunks at the two slots measured 5,059,502 and 5,474,926 bytes, sharing
 the same prefix. They should not be summed as independent allocations.
 The paired 120-field mixed trial with the recovery journal enabled
-had 32.9 / 32.4 ms median callback latency, versus 33.0 / 33.0
+had 32.6 / 32.8 ms median callback latency, versus 32.7 / 32.7
 without the journal. The animation wait dominates this comparison.
 The [post-callback pixel probe](../experiments/issue-456/recovery.mjs)
 revealed a real defect. It digests the displayed Clean canvas only
@@ -458,15 +460,31 @@ on stress. All three failures disagreed with stock at mixed sequence
 25 and parity sequences 24–26. The restored renderer had the right
 field number but lacked the presentation-only motion reference.
 
-The [correction](../experiments/issue-456/seed.patch) retains chunk
+The [Worker](../experiments/issue-456/owner.patch) now retains chunk
 end indices and primes the restored presenter with the preceding woven
 field, then replays the remaining chunks. It also primes the live
 renderer at handoff so the next ordinary software frame has its
-reference. [Rerunning the nine fault cases](../experiments/issue-456/seed.jsonl)
-matched all 36 sampled images, with two pending fields at failure.
-This isolated follow-up is excluded from the timing comparisons.
-It does not establish recovery across arbitrary snapshot rollover,
-discontinuities, changes during admission, or repeated failures.
+reference. The [earlier motion fix](../experiments/issue-456/seed.jsonl)
+matched all 36 samples, but the live Rust renderer kept capturing
+resident rows. The original unseeded stress windows still
+sampled 14,336 rows and resolved 28,672 over 64 fields after the switch.
+Software canvas delivery alone did not establish a software replay handoff.
+
+On the first failed slot the Worker calls `resident_mode(false)` to
+materialize outstanding rows and disable further capture. It primes
+the live presenter at its own current field only once. Each pending
+packet reconstructs its own reference from the journal independently.
+The [new comparisons](../experiments/issue-456/handoff.jsonl) check
+the two recovered callbacks and two following Clean images against
+stock. All nine cases matched all four samples.
+From sequence 26 the observer also checks every callback for 224
+software rows and zero resident work. Each measured 64-field window
+had 64 software draws, 14,336 software rows and zero rows sampled,
+created, resolved or submitted as resident data. The one-time
+materialization belongs to the failed slot. These fault probes are
+separate from performance measurements. They do not establish recovery
+across arbitrary snapshot rollover, discontinuities, changes during
+admission, or repeated failures.
 
 A failed port cannot carry a replacement image. A hard timeout
 also cannot tell a disconnected page from a healthy page that stopped
@@ -492,8 +510,7 @@ same toolchain and source revision for all current arms.
 Run from the repository root with both source commits available and no
 existing `target/445`. Preparation creates a missing `target` and refuses
 to reuse old trees. The stock web build and accelerated control now
-both use a clean export of `faa3f0e`, keeping the comparison independent
-of the SMPC diagnostic change. Generated packages stay in ignored build
+both use a clean export of `faa3f0e`. Generated packages stay in ignored build
 directories. The two archive checks also work without a browser build.
 
 ```sh
@@ -515,26 +532,24 @@ NO_TICK=1 node "$e/controls.mjs"
 node "$e/shell.mjs" >target/shell.csv
 sh "$e/sweep.sh"
 sh "$e/follow-up.sh"
-SEED456=1 node "$e/recovery.mjs" >target/seed.jsonl
 python3 "$e/results.py" --complete
 python3 "$e/results.py" --archive
 python3 "$e/overlap.py" --archive
 ```
 
 The control commands intentionally surface UI and timeout failures.
-The first recovery comparison exits nonzero on pixel differences.
-The sweep wrapper was edited while the shell was reading it and
-reported a syntax error after its last window. The saved script
-passes `sh -n`. The reducer independently verified all 306 expected
-comparison windows, 30,624 measured fields, in both directions.
+The recovery comparison exits nonzero on pixel or renderer discrepancies.
+The reducer checks all 306 expected comparison windows and 30,624
+measured fields in both directions. It also compares the handoff
+records against the stock digests and checks the row counters.
+The additional overlap windows have their own archive and reducer.
 The [sweep](../experiments/issue-456/sweep.sh)
 logs individual phases, and the [follow-up](../experiments/issue-456/follow-up.sh)
 separates unmarked comparisons, validation, fault and UI probes.
 `GUESTS449` restricts guest loops and `FIELDS` overrides window length.
-The pilot tests and some CPU suites overlapped portions of local
-verification and the earlier comparisons. The player sweep itself
-runs one variant at a time. Background load, benchmark instrumentation
-and timer precision limit interpretation of small differences. No
+The player sweep runs one variant at a time. Background load,
+benchmark instrumentation and timer precision limit interpretation
+of small differences. No
 second physical adapter, non-Chromium engine, physical mobile device,
 higher-refresh display, sustained power, thermal or physical display
 capture was measured.
@@ -558,7 +573,7 @@ or subtract them from critical time as independent GPU costs.
 
 ## Disposition
 
-The [functional record](../experiments/issue-456/functional.txt)
+The earlier [functional record](../experiments/issue-456/functional.txt)
 includes the negative results. In the pinned 145.0.7632.6 shell,
 the immediate path passed digital input, wake lock and mobile player
 tests, including touch, visibility and fullscreen transitions. The
@@ -570,52 +585,58 @@ in the paced arm differed. These browser-dependent results are
 unresolved. Passing the pinned tests in one arm does not clear the
 other browser or the other arm.
 
+This revision passed formatting, the 17 focused native tests and
+Wasm Clippy with warnings denied. The paired Wasm checks and browser
+boundary probes passed their assertions, including reproduction of the
+known scaled-image discrepancy. The boundary records matched the
+previous revision byte for byte.
+
 The [hash manifest](../experiments/issue-456/SHA256SUMS) identifies
-the packages, generated media and evidence. The original archive contains
+the packages, generated media and evidence. The revised archive contains
 402 windows covering 37,408 measured fields including diagnostics,
 the historical rebuild and the comparison sweep. All window checks
 passed with at most two pending fields, no reported PCM drops and
-no page exceptions in those windows. Underflows, fault results and
+no page exceptions in those windows. Chrome logged HTTP 404s for
+missing resources in the local benchmark server. Underflows, fault results and
 UI failures are reported separately. There were 1,104 checked display
 callbacks. These counts are neither scanout evidence nor a claim of
 firmware or hardware compatibility.
 
-A fresh checkout without `target/` completed package preparation and the
-full build. All 48 updated manifest entries verified. Stock and both
-#449 packages reproduced their original hashes. Two separate builds
-of the #456 Rust overlay produced `4d92fd4f…`. The original 211 candidate
-windows identify `29f98d23…`. The reason for that binary difference is
-unresolved. The original timings and original hashes remain in
-`windows.jsonl.gz`. The new checks use the rebuilt package. The clean
-build reproduced the archived boundary records byte for byte.
+The first archive at `bed8df4` used Wasm `29f98d23…` in 211 windows
+with earlier Worker and display overlays. Clean rebuilds yielded
+`4d92fd4f…`, including a build omitting the test-only patch. The original
+binary difference remains unexplained. The comparison tables and
+archive here replace those timings with a fresh matched sweep. The
+[reducer](../experiments/issue-456/results.py) checks the served Wasm
+and, for each GPU build, `worker.js` and `display.js` against the
+manifest before accepting a window. All 211 revised candidate windows
+used `4d92fd4f…`, Worker `1279f5db…` and display `f53b5095…`. The
+manifest also covers the source overlays. The old timing runs supply
+no evidence of equivalence.
 
-The initial revision passed the all-feature suite. On the unchanged
-`faa3f0e` production sources, the separate default-feature command
-`cargo test --locked --test smpc_transactions idle_commands` reproduced
-the failure at [line 64](../tests/smpc_transactions.rs#L64). At the
-guest marker the first RESDISA was busy but the diagnostic still showed
+### Production baseline
+
+On unchanged `faa3f0e` sources, the default-feature command
+`cargo test --locked --test smpc_transactions idle_commands` again
+failed at [line 64](../tests/smpc_transactions.rs#L64). At the guest
+marker the first RESDISA was busy but the diagnostic still showed
 807 clocks. Default builds defer private SMPC clocks until the next
 event. The kernel experiment used by all-features starts with this
-optimization disabled. [CommandState](../src/smpc/diagnostics.rs)
-now subtracts the elapsed interval as the reset deadline already does.
-It leaves execution, timing and the original guest assertion unchanged.
-The existing [quiet interval test](../src/smpc/tests.rs) now checks
-754 remaining clocks after 53 clocks in both modes.
+optimization disabled. The same focused test passed with
+`--all-features`. The [diagnostic](../src/smpc/diagnostics.rs)
+reports the pending countdown without deducting the elapsed interval.
+The original guest assertion and diagnostic remain unchanged here.
 
-The revision passed formatting, fixture verification, locked native
-and standard web builds, native all-target and Wasm Clippy with
-warnings denied in both feature configurations, and both locked
-test suites (1,778 default and 1,781 all-feature tests). The Node
-suite ran prematurely while the web assets were being replaced.
-All 37 passed after the build finished. All 79 production browser
-groups also passed. Candidate formatting, Wasm
-Clippy with sound-worker, 17 targeted tests, the paired Wasm comparison,
-and the inherited ordering and disconnect probes passed. The rebuilt
-overlay passed all 40 ordinary verification windows (960 checked
-callbacks), four fallback probes and three recovery smoke tests.
-These smoke tests only check the switch to software. The separate
-recovery pixel limitations above still apply. Both archived CSV
-reductions reproduced exactly.
+The initial revision passed the all-feature suite. The previous
+review revision (`8164649`) separately tested a diagnostic correction
+and a quiet-interval regression assertion. It passed formatting,
+fixture verification, locked native and web builds, native and Wasm
+Clippy in both configurations, 1,778 default and 1,781 all-feature
+tests, 37 Node tests after rebuilding the assets and 79 production
+browser groups. Those passes describe that revision only. The
+correction and assertion are outside this report-only evaluation.
+
+### Adoption decision
 
 Keep the rotation sampling and beam findings available for further
 work. The combined ring's extra field latency and false-stop risk

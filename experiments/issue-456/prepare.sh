@@ -34,6 +34,3 @@ for name in capture gpu owner measure test; do
     git apply --unidiff-zero --directory="$root/next" "experiments/issue-456/$name.patch"
 done
 python3 experiments/issue-456/guest.py
-mkdir -p "$root/reseed/web"
-cp "$root/next/web/worker.js" "$root/reseed/web/"
-git apply --unidiff-zero --directory="$root/reseed" experiments/issue-456/seed.patch
