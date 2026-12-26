@@ -1,0 +1,621 @@
+diff --git a/src/vdp2/resident.rs b/src/vdp2/resident.rs
+index 54bdd5d..6e66ff3 100644
+--- a/src/vdp2/resident.rs
++++ b/src/vdp2/resident.rs
+@@ -24,6 +24,9 @@ type Slot = Option<Arc<Row>>;
+ struct Sent {
+     rows: Vec<Slot>,
+     software: Vec<Vec<u8>>,
++    // Packet-local byte-indexed CRAM + register image. Never refer to
++    // a parallel GPU row or to the previous contents of the upload.
++    shared: Option<(Arc<Row>, u32)>,
+ }
+
+ #[derive(Default)]
+@@ -33,6 +36,7 @@ pub(crate) struct Resident {
+     pub sampled_rotation: bool,
+     pub delta: bool,
+     pub indexed: bool,
++    pub byte_index: bool,
+     #[cfg(target_arch = "wasm32")]
+     pub arena: Vec<u8>,
+     pub(super) scanning: Vec<Slot>,
+@@ -47,7 +51,9 @@ impl Sent {
+     // Pack one contiguous interval of changed u32s per plane. Empty
+     // intervals preserve both the data and its historical row address.
+     fn span(old: Option<&[u8]>, new: &[u8]) -> std::ops::Range<usize> {
+-        let Some(old) = old else { return 0..new.len() };
++        let Some(old) = old.filter(|old| old.len() == new.len()) else {
++            return 0..new.len();
++        };
+         if old == new {
+             return 0..0;
+         }
+@@ -76,11 +82,27 @@ impl Sent {
+                 return;
+             }
+             let base = old.as_deref().filter(|_| delta && !force);
+-            let a = Self::span(base.map(|r| r.bitmap.as_slice()), &row.bitmap);
++            let byte = row.bitmap.len() == 1024;
++            let base = base.filter(|r| r.bitmap.len() == row.bitmap.len());
++            let end = if byte { 512 } else { row.bitmap.len() };
++            let a = Self::span(base.map(|r| &r.bitmap[..end]), &row.bitmap[..end]);
+             let b = Self::span(base.map(|r| r.front.as_slice()), &row.front);
+-            let latch = base
+-                .is_none_or(|r| r.registers != row.registers || r.tables.back != row.tables.back);
+-            let tag = y as u32 | (u32::from(row.rotation) << 30);
++            let latch = base.is_none_or(|r| {
++                r.registers != row.registers
++                    || r.tables.back != row.tables.back
++                    || r.bitmap[end..] != row.bitmap[end..]
++            });
++            let shared = byte
++                && latch
++                && self.shared.as_ref().is_some_and(|(r, _)| {
++                    r.registers == row.registers
++                        && r.tables.back == row.tables.back
++                        && r.bitmap[512..] == row.bitmap[512..]
++                });
++            let tag = y as u32
++                | (u32::from(byte) << 28)
++                | (u32::from(shared) << 27)
++                | (u32::from(row.rotation) << 30);
+             if delta {
+                 if !latch
+                     && a.is_empty()
+@@ -100,7 +122,14 @@ impl Sent {
+             }
+             packet.extend_from_slice(&row.bitmap[a]);
+             packet.extend_from_slice(&row.front[b]);
+-            if latch {
++            if shared {
++                packet.extend_from_slice(&self.shared.as_ref().unwrap().1.to_le_bytes());
++            } else if latch {
++                if byte {
++                    // The first byte of a sealed packet is the parity marker.
++                    self.shared = Some((row.clone(), ((packet.len() - 1) / 4) as u32));
++                    packet.extend_from_slice(&row.bitmap[512..]);
++                }
+                 for reg in row.registers {
+                     packet.extend_from_slice(&reg.to_le_bytes());
+                 }
+@@ -174,7 +203,10 @@ impl Resident {
+                 continue;
+             }
+             v.pal = row.pal;
+-            if row.registers[0x28 / 2] & 255 == 2 {
++            if row.bitmap.len() == 1024 {
++                v.vram[row.address..row.address + 512].copy_from_slice(&row.bitmap[..512]);
++                v.cram[..512].copy_from_slice(&row.bitmap[512..]);
++            } else if row.registers[0x28 / 2] & 255 == 2 {
+                 v.vram[row.address..row.address + 256].copy_from_slice(&row.bitmap[..256]);
+                 v.cram[..32].copy_from_slice(&row.bitmap[256..288]);
+             } else {
+@@ -225,6 +257,7 @@ impl Vdp2 {
+         #[cfg(test)]
+         #[cfg(not(target_arch = "wasm32"))]
+         let mut packet = Vec::new();
++        r.sent[slot].shared = None;
+         packet.clear();
+         packet.push(1 + self.completed_rows.map_or(0, |p| p as u8 + 1));
+         for (y, line) in pixels.chunks_exact(width * 4).enumerate() {
+@@ -378,8 +411,9 @@ impl Vdp2 {
+             line
+         };
+         // 512-dot NBG0 bitmap, bank zero, RGB555 CRAM, no special priority.
++        let byte = self.resident.byte_index && self.resident.delta && self.word(0x28) & 255 == 0x12;
+         let indexed = self.resident.indexed
+-            && self.word(0x28) & 255 == 2
++            && (byte || self.word(0x28) & 255 == 2)
+             && self.word(0xe) & 0x3000 == 0
+             && self.word(0x2c) & 255 == 0
+             && self.word(0xe4) & 7 == 0
+@@ -432,8 +466,13 @@ impl Vdp2 {
+         let front = &row[..width * 2];
+         // Version the physical row and palette at the beam boundary. Pad
+         // to the common plane stride so format changes use the same diff.
+-        let mut plane = [0; 704];
+-        let (address, bitmap) = if indexed {
++        let mut plane = [0; 1024];
++        let (address, bitmap) = if byte && indexed {
++            let start = sy * 512;
++            plane[..512].copy_from_slice(&self.vram[start..start + 512]);
++            plane[512..].copy_from_slice(&self.cram[..512]);
++            (start, &plane[..])
++        } else if indexed {
+             let start = sy * 256;
+             plane[..256].copy_from_slice(&self.vram[start..start + 256]);
+             plane[256..288].copy_from_slice(&self.cram[..32]);
+@@ -472,7 +511,13 @@ impl Vdp2 {
+         }
+         self.beam_rendering = true;
+         let same = prior.is_some();
+-        let granted = self.character_access(0, address, if indexed { 0 } else { 3 }, None, false);
++        let granted = self.character_access(
++            0,
++            address,
++            if indexed { u16::from(byte) } else { 3 },
++            None,
++            false,
++        );
+         self.beam_rendering = false;
+         if !granted {
+             return false;
+@@ -572,24 +617,31 @@ mod tests {
+
+     #[test]
+     fn indexed_beam_owns_vram_and_cram() {
++        for format in [2, 0x12] {
++            check_indexed(format);
++        }
++    }
++    fn check_indexed(format: u16) {
+         let mut a = display();
+         let mut b = display();
+         b.resident.enabled = true;
+         b.resident.indexed = true;
++        b.resident.delta = true;
++        b.resident.byte_index = true;
+         let s = Vdp1::default();
+         for y in 0..224 {
+             for v in [&mut a, &mut b] {
+-                v.write16(VDP2 + 0x28, 2).unwrap();
++                v.write16(VDP2 + 0x28, format).unwrap();
+                 v.write16(VDP2 + 0xec, 0).unwrap();
+                 v.write16(VDP2 + 0x70, (y as u16 & 63) * 2).unwrap();
+-                v.cram[..32].fill(y as u8);
++                v.cram[..512].fill(y as u8);
+                 v.begin_scanline(y);
+             }
+             a.scanline(&s, y);
+             assert!(b.capture_row(&s, y));
+             for v in [&mut a, &mut b] {
+-                v.vram[y * 256..y * 256 + 256].fill(0);
+-                v.cram[..32].fill(0);
++                v.vram[y * 512..y * 512 + 512].fill(0);
++                v.cram[..512].fill(0);
+             }
+         }
+         a.finish_field();
+diff --git a/src/wasm.rs b/src/wasm.rs
+index c3ec6b3..e297075 100644
+--- a/src/wasm.rs
++++ b/src/wasm.rs
+@@ -549,6 +549,9 @@ impl VideoRenderer {
+         r.indexed = indexed;
+         r.sampled_rotation = rotation;
+     }
++    pub fn byte_index(&mut self) {
++        self.inner.resident().resident.byte_index = true;
++    }
+     pub fn exact_rows(&mut self, enable: bool) {
+         self.inner.resident().resident.exact = enable;
+     }
+diff --git a/web/display.js b/web/display.js
+index 7efacc8..25f60b3 100644
+--- a/web/display.js
++++ b/web/display.js
+@@ -1,5 +1,5 @@
+ // SPDX-License-Identifier: MIT
+-import { code, weave, size, advance, tiled, paletteCode, scatter, capacity, residentCode } from "./resident.js";
++import { fuse, byteScatter, byteCode, code, weave, size, advance, tiled, paletteCode, scatter, capacity, residentCode } from "./resident.js";
+ import { presets } from "./crt-display.js";
+
+ // Pixel coordinates start at the top left in both our source and WebGPU.
+@@ -68,6 +68,9 @@ export async function createDisplay(canvas, mode) {
+   }
+   const delta=mode.includes("delta");
+   const batch=mode.includes("batch");
++  const byte=mode.includes("byte");
++  const fused=mode.includes("fuse");
++  const prepared=new WeakMap();
+   const tiles=mode.includes("tile");
+   const compact=mode.includes("arena") || tiles;
+   const slots=22*56;
+@@ -79,14 +82,15 @@ export async function createDisplay(canvas, mode) {
+   // access the same immutable upload. Keep the old layout for ablations.
+   const layout=code=>compact?code.replaceAll((capacity/4+448)+"u","0u")
+     .replaceAll((capacity/4)+"u","2u"):code;
+-  const decoder=mode.includes("index")?paletteCode:residentCode;
+-  const expand=delta && await device.createComputePipelineAsync({layout:"auto",
+-    compute:{module:await compile(layout(scatter)),entryPoint:"main"}});
++  const unpack=byte?byteScatter:scatter;
++  const decoder=byte?byteCode:mode.includes("index")?paletteCode:residentCode;
++  const expand=delta && !fused && await device.createComputePipelineAsync({layout:"auto",
++    compute:{module:await compile(layout(unpack)),entryPoint:"main"}});
+   const storage=size=>device.createBuffer({size,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
+   const offsets=new Uint32Array(449);
+   let buffers=compact?staging.byteLength:delta?capacity+offsets.byteLength:size;
+   const compute = await device.createComputePipelineAsync({layout:"auto",
+-    compute:{module:await compile(delta?layout(tiles?tiled(decoder):decoder):code), entryPoint:"main"}});
++    compute:{module:await compile(delta?layout(fused?fuse(unpack,decoder):tiles?tiled(decoder):decoder):code), entryPoint:"main"}});
+   const module = device.createShaderModule({code:shader});
+   const draw = await device.createRenderPipelineAsync({layout:"auto",
+     vertex:{module,entryPoint:"vertex"}, fragment:{module,entryPoint:"fragment",targets:[{format}]}});
+@@ -113,10 +117,10 @@ export async function createDisplay(canvas, mode) {
+     const key=w+"x"+h;
+     if (!residents.has(key)) {
+       const raw=source(w,h);
+-      const records=delta?storage((4*w+296)*h):input;
++      const records=delta?storage((4*w+296+(byte?512:0))*h):input;
+       if(delta){
+         buffers+=records.size;
+-        raw.expand=device.createBindGroup({layout:expand.getBindGroupLayout(0),entries:[
++        if(!fused) raw.expand=device.createBindGroup({layout:expand.getBindGroupLayout(0),entries:[
+           {binding:0,resource:{buffer:input}},{binding:1,resource:{buffer:records}}]});
+       }
+       raw.rows=device.createBindGroup({layout:compute.getBindGroupLayout(0),entries:[
+@@ -245,7 +249,10 @@ export async function createDisplay(canvas, mode) {
+         const a=records.getUint32(offset+4,true), b=records.getUint32(offset+8,true);
+         for(const v of [a,b]) if((v&65535)+(v>>>16)>rgb.w/2) throw Error("bad span");
+         const latch=(tag>>>29)&1;
+-        if(mode.includes("index") && latch && !(tag&0x40000000)
++        const indexed8=(tag>>>28)&1, ref=(tag>>>27)&1;
++        if(indexed8) add(s,"byteRows");
++        if(ref) add(s,"shared");
++        if(mode.includes("index") && !indexed8 && latch && !(tag&0x40000000)
+            && records.getUint8(offset+12+4*((a>>>16)+(b>>>16))+0x28)===2)
+           add(s,"indexedLatches");
+         if(tiles){
+@@ -258,7 +265,7 @@ export async function createDisplay(canvas, mode) {
+         add(s,"bitmapBytes",4*(a>>>16));
+         add(s,"frontBytes",4*(b>>>16));
+         add(s,"latches",latch);
+-        offset+=12+4*((a>>>16)+(b>>>16)+73*latch);
++        offset+=12+4*((a>>>16)+(b>>>16)+(ref?1:(73+128*indexed8)*latch));
+       }
+       if(offset>bytes.length) throw Error("truncated packet");
+     }
+@@ -281,7 +288,7 @@ export async function createDisplay(canvas, mode) {
+       add(s,"bins",bins);
+       s.staging=staging.byteLength;
+     } else queue.writeBuffer(input,0,bytes);
+-    if(delta){
++    if(delta && !fused){
+       if(!compact){
+         queue.writeBuffer(input,capacity,offsets,0,count);
+         offsets[448]=rgb.w;
+@@ -305,7 +312,8 @@ export async function createDisplay(canvas, mode) {
+     const pass=shared??encoder.beginComputePass(stamp(0));
+     pass.setPipeline(compute);
+     pass.setBindGroup(0,rgb.rows);
+-    if(tiles) pass.dispatchWorkgroups(bins);
++    if(fused) pass.dispatchWorkgroups(count);
++    else if(tiles) pass.dispatchWorkgroups(bins);
+     else pass.dispatchWorkgroups(rgb.w/16,count);
+     rgb.generation=++generation;
+     pass.end();
+@@ -351,6 +359,11 @@ export async function createDisplay(canvas, mode) {
+     begin();
+     const encoder=device.createCommandEncoder();
+     compose(encoder,bytes,s,target(w,h,s));
++    if(mode.includes("encode")){
++      prepared.set(s,encoder);
++      s.prepared=performance.timeOrigin+now();
++      return;
++    }
+     add(s,"early");
+     return submit(encoder,s,true)?.then(()=>s.firstDone ??= performance.timeOrigin+now())
+       .catch(error=>{failure=error});
+@@ -388,7 +401,7 @@ export async function createDisplay(canvas, mode) {
+     s.adapter=[a.vendor,a.architecture,a.isFallbackAdapter,format];
+     if (failure) throw Error(failure.message??String(failure));
+     const marker = mode.includes("observe") ? (mode.includes("Held")?Math.floor(sequence/3):sequence)%256 : -1;
+-    const key=JSON.stringify(view);
++    const key=JSON.stringify([view,w??last?.w,h??last?.h]);
+     const rgb=raw && target(w,h,s);
+     s.sourceId=rgb?.generation??last?.generation??0;
+     s.outputId=output;
+@@ -410,7 +423,8 @@ export async function createDisplay(canvas, mode) {
+     verified=null;
+     previousMarker=marker;
+     begin();
+-    const encoder=device.createCommandEncoder();
++    const encoder=prepared.get(s)??device.createCommandEncoder();
++    prepared.delete(s);
+     if (!redraw) {
+       if (raw) {
+         if (raw.length) compose(encoder,raw,s,rgb);
+@@ -445,7 +459,10 @@ export async function createDisplay(canvas, mode) {
+       s.retained=h-s.updated;
+     }
+     if(!last) throw Error("no retained source");
+-    const {width,height,filter}=view;
++    // Match the software Clean canvas backing size and CSS sampling.
++    const {filter}=view;
++    const native=filter==="clean" && mode.includes("native");
++    const width=native?last.w:view.width, height=native?last.h:view.height;
+     if (canvas.width!==width) canvas.width=width;
+     if (canvas.height!==height) canvas.height=height;
+     if (config!==key || marker>=0) {
+@@ -455,7 +472,9 @@ export async function createDisplay(canvas, mode) {
+       s.uniform=32;
+     }
+     if (mode.endsWith("context") && sequence===24) context.unconfigure();
++    const acquire=now();
+     const texture=context.getCurrentTexture();
++    s.acquire=now()-acquire;
+     if(mode.includes("early") && texture===acquired) throw Error("canvas generation reused");
+     acquired=texture;
+     const pass=encoder.beginRenderPass({...stamp(2),colorAttachments:[
+@@ -476,6 +495,7 @@ export async function createDisplay(canvas, mode) {
+     }
+     if (mode.endsWith("invalid") && sequence===24) encoder.clearBuffer(input,input.size+4,4);
+     s.depth=++depth;
++    s.drawBegin=performance.timeOrigin+now();
+     const done=submit(encoder,s);
+     s.drawSubmit=performance.timeOrigin+now();
+     const pending=packet.oracle && Promise.withResolvers();
+diff --git a/web/page.js b/web/page.js
+index 5d10417..226bb07 100644
+--- a/web/page.js
++++ b/web/page.js
+@@ -6,6 +6,7 @@ export function attach(port, receive, fail, mode, current) {
+   const raw = document.querySelector("#screen");
+   const canvas = document.createElement("canvas");
+   canvas.id = "direct";
++  if(mode.includes("native")) canvas.style.imageRendering="pixelated";
+   canvas.hidden = true;
+   raw.parentElement.append(canvas);
+   const selector = document.querySelector("#display-filter");
+diff --git a/web/resident.js b/web/resident.js
+index 5eb4831..954f6ad 100644
+--- a/web/resident.js
++++ b/web/resident.js
+@@ -150,3 +150,46 @@ export function tiled(code) {
+       let x=((bin>>8)&255)*16+p.x;
+       let r=row`);
+ }
++
++// Extend each record with 128 CRAM words (two RGB555 entries per u32).
++// Payload references point back into the same immutable packet. The first
++// row always begins at packed[2], after the compact offset directory.
++export const byteScatter = scatter.replace("w+74","w+202").replace(
++  "for(var x=i;x<73;x+=64){records[dst+1+w+x]=packet[off+3+(a>>16)+(b>>16)+x];}", `
++    let end=off+3+(a>>16)+(b>>16);
++    var latch=end;
++    if (tag&0x10000000)!=0 {
++      if (tag&0x08000000)!=0 { latch=packet[2]+packet[end]; }
++      for(var x=i;x<128;x+=64){records[dst+1+w+73+x]=packet[latch+x];}
++      latch+=128;
++    }
++    for(var x=i;x<73;x+=64){records[dst+1+w+x]=packet[latch+x];}`);
++
++export const byteCode = paletteCode.replace("w+74","w+202").replace(
++  "var bg=dot16(r,x);",`
++  var bg=dot16(r,x);
++  if (data[r-1]&0x10000000)!=0 {
++    let sx=(reg(r,0x70)+x)&511;
++    let index=(data[r+sx/4]>>(8*(sx&3)))&255;
++    bg=(dot16(r+w+73,index)&32767) | select(0u,32768u,index!=0);
++  }`);
++
++// A workgroup owns a complete row. No lane exits before the barrier.
++// Reuse the same scalar decoder for the separate and fused dispatches.
++export function fuse(expand, decode) {
++  const patch=expand.slice(expand.indexOf("  let off=")).replaceAll("packet[","packed[")
++    .replaceAll("records[","data[");
++  return decode.replace("storage,read> data","storage,read_write> data")
++    .replace(/@compute[^]*?let y=data\[r-1\]&65535;/, `
++fn applyRow(group:vec3u,i:u32) {
++${patch}
++@compute @workgroup_size(64)
++fn main(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) i:u32) {
++  applyRow(group,i);
++  storageBarrier();
++  let w=textureDimensions(output).x;
++  let row=packed[packed[${capacity/4}u+group.x]]&65535;
++  for(var x=i;x<w;x+=64) { shade(x,row*(w+${decode===byteCode?202:74})+1,w,row); }
++}
++fn shade(x:u32,r:u32,w:u32,y:u32) {`);
++}
+diff --git a/web/video-worker.js b/web/video-worker.js
+index 661b45e..4386eb6 100644
+--- a/web/video-worker.js
++++ b/web/video-worker.js
+@@ -113,6 +113,7 @@ self.onmessage = ({ data }) => {
+       const start = performance.now();
+       if (render || owner?.capture) renderer.resident_mode(true);
+       renderer.experiment(self.directTest?.includes("delta"),self.directTest?.includes("rot"),self.directTest?.includes("index"));
++      if(self.directTest?.includes("byte")) renderer.byte_index();
+       owner?.remember(renderer,data.bytes);
+       renderer.exact_rows(!self.directTest?.includes("scan"));
+       renderer.replay(data.bytes);
+diff --git a/web/worker.js b/web/worker.js
+index 5dec88a..01be2c7 100644
+--- a/web/worker.js
++++ b/web/worker.js
+@@ -23,7 +23,11 @@ export function connect(port, mode, fail) {
+     }
+   }
+   let launches=Promise.resolve(), lastTick=-Infinity;
+-  let archive, recovery=mode.includes("recover");
++  let archive, recovery=mode.includes("recover"), fault;
++  let atBoundary=true;
++  // Only rotate on field boundaries, so the prior woven picture is
++  // always available. Never drop a partial field to meet the byte cap.
++  const limit=8*1024*1024;
+   // Only one canvas acquisition per page rendering opportunity.
+   // Launch N+1 independently of N's queue notification.
+   function launch(packet,draw){
+@@ -144,9 +148,11 @@ export function connect(port, mode, fail) {
+       if(!recovery) return;
+       // Snapshot at a chunk boundary. Outstanding slots retain their
+       // earlier snapshot and immutable chunk prefix until FIFO release.
+-      if(!archive || archive.fields>=32 || archive.bytes+bytes.length>8*1024*1024){
++      if(!archive || atBoundary && (archive.fields>=32 || archive.bytes>=limit/2)){
+         archive={base:renderer.save_state(),chunks:[],bytes:0,fields:0,ends:new Map()};
+       }
++      atBoundary=false;
++      if(bytes.length>limit-archive.bytes) throw Error("video journal capacity exceeded");
+       archive.chunks.push(bytes);
+       archive.bytes+=bytes.length;
+     },
+@@ -171,6 +177,7 @@ export function connect(port, mode, fail) {
+     },
+     async present(renderer, id, width, height, meta, reference) {
+       const s=Object.assign(stats,meta);
++      atBoundary=true;
+       const checkpoint=archive, end=archive?.chunks.length;
+       if(checkpoint){
+         // Save chunk positions only. On a fault, re-establish the previous
+@@ -180,6 +187,7 @@ export function connect(port, mode, fail) {
+         checkpoint.fields++;
+         s.archiveBytes=checkpoint.base.byteLength+checkpoint.bytes;
+       }
++      const prime=previous?.fields===id.fields-1 && previous.epoch===id.epoch;
+       const jobs=prefix;
+       prefix=[]; stats={};
+       const consecutive=previous && previous.sequence+1===id.sequence && previous.epoch===id.epoch &&
+@@ -204,10 +212,16 @@ export function connect(port, mode, fail) {
+       // Submit private work independently of the PCM message. Keep
+       // redraws out until the matching final draw uses this generation.
+       let header=raw?.[0];
++      let prepareError;
+       if(early && raw?.length>1){
+         partial=true;
+         s.beforeAdmitMessage=Number(!epochs.has(id.sequence));
+-        display.prefix(raw.subarray(1),s,width,height);
++        try {
++          display.prefix(raw.subarray(1),s,width,height);
++        } catch(error) {
++          prepareError=error;
++          await display.fence(s)?.catch(()=>{});
++        }
+         raw=null;
+       }
+       const wait=performance.now();
+@@ -282,12 +296,33 @@ export function connect(port, mode, fail) {
+       const run=async ()=>{
+         if (!packet.direct || local) return;
+         try {
++          if(prepareError) throw prepareError;
+           if(!enabled) throw Error("retired device");
+           const draw=display.frame(packet,view);
+           s.submittedAt=absolute();
+           if (jobs.length) await Promise.all([...jobs,draw]);
+           else await draw;
+         } catch (error) {
++          if(checkpoint) return error;
++          if (!["loss","invalid"].includes(mode)) throw error;
++          enabled=false;
++          renderer.resident_mode(false);
++          s.reason=reason=String(error);
++          packet.direct=false;
++          delete packet.raw;
++          packet.pixels=renderer.presentation();
++        }
++      };
++      retiring++;
++      const done=launch(packet,run).finally(()=>retiring--);
++      done.catch(stop);
++      s.output=performance.now()-start;
++      const submitted=performance.now();
++      // Retire errors in order, including a dependent draw or reuse
++      // which may have completed before its predecessor failed.
++      retirement=retirement.then(()=>done).then(result=>{
++        if(packet.direct && (fault || result)){
++          const error=fault??=result;
+           if(checkpoint){
+             // The live renderer can already be at the next field. Prime
+             // its own presenter once before continuing in software.
+@@ -303,7 +338,7 @@ export function connect(port, mode, fail) {
+             try {
+               const prior=checkpoint.ends.get(id.fields-1)??0;
+               for(let i=0;i<prior;i++) restored.replay(checkpoint.chunks[i]);
+-              if(Number(restored.frames())===id.fields-1 && id.fields>1)
++              if(prime && Number(restored.frames())===id.fields-1)
+                 restored.presentation();
+               for(let i=prior;i<end;i++) restored.replay(checkpoint.chunks[i]);
+               if(Number(restored.frames())!==id.fields) throw Error("wrong recovery boundary");
+@@ -312,24 +347,11 @@ export function connect(port, mode, fail) {
+               delete packet.raw;
+               s.reason=reason=String(error);
+               s.recovered=1;
+-              return;
++              return send();
+             } finally {restored.free()}
+           }
+-          if (!["loss","invalid"].includes(mode)) throw error;
+-          enabled=false;
+-          renderer.resident_mode(false);
+-          s.reason=reason=String(error);
+-          packet.direct=false;
+-          delete packet.raw;
+-          packet.pixels=renderer.presentation();
+         }
+-      };
+-      retiring++;
+-      const done=launch(packet,run).finally(()=>retiring--);
+-      done.catch(stop);
+-      s.output=performance.now()-start;
+-      const submitted=performance.now();
+-      retirement=retirement.then(()=>done).then(()=>{
++
+         s.critical=performance.now()-submitted;
+         return send();
+       }).catch(stop);
+diff --git a/scripts/benchmark-player.mjs b/scripts/benchmark-player.mjs
+index d7aa5fb..3e49ffd 100644
+--- a/scripts/benchmark-player.mjs
++++ b/scripts/benchmark-player.mjs
+@@ -230,7 +230,7 @@ try {
+       transferMode:"ReportEvents"});
+     local=await page.evaluate(()=>performance.mark("anchor456").startTime);
+   }
+-  await page.evaluate(async ({events,inputWindow,held}) => {
++  await page.evaluate(async ({events,inputWindow,held,traceOnly}) => {
+     const app = await import("./app.js"), m = app.emulator;
+     const ctx = document.getElementById("screen").getContext("2d"), draw = ctx.putImageData.bind(ctx);
+     const { CrtDisplay } = await import("./crt-display.js");
+@@ -299,7 +299,6 @@ try {
+     const stock=location.search.includes("mark");
+     if (stock || self.directTest?.includes("observe")) {
+       const canvas=document.querySelector(stock?"#screen":"#direct");
+-      const track=canvas.captureStream().getVideoTracks()[0];
+       state.raf=[];
+       // No synchronous canvas read in the animation callback.
+       function poll(t){state.raf.push(t);requestAnimationFrame(poll)}
+@@ -308,6 +307,8 @@ try {
+         const r=canvas.getBoundingClientRect();
+         return [r.x,r.y,r.width/canvas.width,r.height/canvas.height,innerWidth,innerHeight];
+       };
++      if(!traceOnly){
++      const track=canvas.captureStream().getVideoTracks()[0];
+       const reader=new MediaStreamTrackProcessor({track}).readable.getReader();
+       const ctx=new OffscreenCanvas(128,16).getContext("2d",{willReadFrequently:true});
+       (async()=>{
+@@ -323,6 +324,7 @@ try {
+           state.observed.push([id,performance.now(),performance.now()-at]);
+         }
+       })();
++      }
+     }
+     const drawBitmap=ctx.drawImage.bind(ctx);
+     ctx.drawImage=(...args)=>{drawBitmap(...args);state.draws++;};
+@@ -438,7 +440,7 @@ try {
+       };
+     }
+     state.timer = setInterval(() => state.ticks++, 1);
+-  }, {events,held:!!process.env.HELD456,inputWindow:process.env.INPUT445?{begin:warmup,count:fixedFields}:null});
++  }, {events,traceOnly:!!process.env.TRACE_ONLY460,held:!!process.env.HELD456,inputWindow:process.env.INPUT445?{begin:warmup,count:fixedFields}:null});
+   if (values["display-filter"]) await page.getByLabel("Display filter", { exact: true }).selectOption(values["display-filter"]);
+   const producer = page.workers().find(worker => worker.url().endsWith("/playback-worker.js"));
+   if (scspCheckpoints) await producer.evaluate(async () => {
+@@ -535,6 +537,7 @@ try {
+       .map(k=>[k,distribution(frames.map(f=>f[k]).filter(Number.isFinite))]));
+     const generations=frames.map(f=>[f.sequence,f.sourceId,f.outputId,f.depth,f.dirty,f.gpuRows,f.composed,f.motion,f.odd,f.height,f.updated,f.retained]);
+     return {
++      preparation:frames.map(f=>[f.sequence,f.prepared-performance.timeOrigin,f.drawBegin-performance.timeOrigin,f.fieldMs,f.archiveBytes]),
+       pcmOrder:frames.map(f=>[f.sequence,f.pageAdmittedAt-performance.timeOrigin,
+         f.firstBatch-performance.timeOrigin,f.privateEnd-performance.timeOrigin]),
+       dependencies:frames.map(f=>[f.firstBatch-performance.timeOrigin,f.drawSubmit-performance.timeOrigin,
+@@ -547,7 +550,7 @@ try {
+       long:s.long.filter(([t])=>t>=before.time && t<=end).map(e=>e[1]),
+       firstMs:s.first-s.play, gap:distribution(gaps), range:[initial.field,frames.at(-1).field],
+       bytes:frames.at(-1).receivedBytes-initial.receivedBytes, chunks:frames.at(-1).nextChunk-initial.nextChunk,
+-      totals:Object.fromEntries(["advances","indexedLatches","bins","tileRows","beforeAdmitMessage","rotationRows","historyCopies","historyRows","motionLines","indexBytes","indices","bitmapBytes","frontBytes","latches","recovered","sampled","identical","created","resolved","gpuRows","rgbaRows","composed","fallback","rotation","nonRGB","split","fences","validated","notified","motion","reference","odd","rawCheck","preparing","materialize","critical","admission","softwareRows","commands","completed","render","early","overlap","transport","alloc","uniform","crtCheck","dirty","updated","retained","capture","dispatch","waits","transfers","copies","reuse","upload","writes","read","restored","replayMs","output","wait","pass","pack","uploadMs","submit","bitmap","map"].map(k=>[k,frames.reduce((n,f)=>n+(f[k]??0),0)])),
++      totals:Object.fromEntries(["byteRows","shared","advances","indexedLatches","bins","tileRows","beforeAdmitMessage","rotationRows","historyCopies","historyRows","motionLines","indexBytes","indices","bitmapBytes","frontBytes","latches","recovered","sampled","identical","created","resolved","gpuRows","rgbaRows","composed","fallback","rotation","nonRGB","split","fences","validated","notified","motion","reference","odd","rawCheck","preparing","materialize","critical","admission","softwareRows","commands","completed","render","early","overlap","transport","alloc","uniform","crtCheck","dirty","updated","retained","capture","dispatch","waits","transfers","copies","reuse","upload","writes","read","restored","replayMs","output","wait","pass","pack","uploadMs","submit","bitmap","map"].map(k=>[k,frames.reduce((n,f)=>n+(f[k]??0),0)])),
+       active:frames.filter(f=>f.reason==="resident").length,
+       unchanged:frames.filter(f=>f.updated===0).length,
+       full:frames.filter(f=>(f.updated??f.dirty)===(f.height??224)).length,
