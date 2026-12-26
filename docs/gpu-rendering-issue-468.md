@@ -3,12 +3,18 @@
 Related to #468, #138 and #288.
 
 The [experiment](../experiments/issue-468/) targets the stalls in
-[#466](gpu-rendering-issue-466.md). **Keep software playback.** Across 489 integrated windows and 41,924
-measured fields, immutable output snapshots removed the large prefix
-replay stall. The warmed light gap, extra misses and worse audio or
-latency tails prevent adoption. The new spacing rule also severely
-reduced unpaced throughput. No independent production change qualified.
-There were 1,656 readback checks and zero reported drops. Empty audio
+[#466](gpu-rendering-issue-466.md). **Keep software playback.** The
+[corrected build](#performance-after-the-save-correction) retained the
+large-stream improvement but still took longer on moving Clean and CRT
+fields at the median in both orders. No independent production change
+qualified.
+
+The original sweep below covers 489 integrated windows and 41,924
+measured fields before the save correction. It also found extra misses,
+worse audio or latency tails and severely reduced unpaced throughput
+with the spacing rule. It recorded 1,656 readback checks and zero
+reported drops. The corrected performance comparison adds 52 matched
+windows and 9,192 measured fields, reported separately. Empty audio
 samples and missed marker identities are counted separately.
 All mode names below are benchmark arguments. There is no game, frame
 rate, dirty-area or predicted-cost selection of a renderer.
@@ -427,6 +433,74 @@ and foreground device gaps remain deployment blockers. No production
 switch, UI toggle, release sign-off or umbrella closure follows from
 this evaluation.
 
+## Performance after the save correction
+
+Rebuilt the candidate with separate sealed history across saves and
+the pinned-row counter. All 112 build hashes matched. Repeated the
+entire large, warm, delayed and sustained Chrome series on the same
+M4 Max setup, with real AudioWorklet pacing and a new page per arm.
+Each group ran forward then backward. Of 52 windows, 24 served the
+corrected flow468 Wasm (`980361305ae3`) and worker (`bd0e60a28a48`).
+Two of those used borrowed writes with shadow recovery. The other 22
+sealed output with recovery enabled. The timing runs exercise normal
+field sealing. The separate transition trials above cover actual saves
+and failures.
+
+The [window table](../experiments/issue-468/corrected-results468.csv)
+reports the two orders separately. Each cell below gives forward /
+reverse callback latency in ms. CRT uses S-video.
+
+| Workload | Software p50 | Combined p50 | Software p95 | Combined p95 | Software p99 | Combined p99 |
+| --- | --- | --- | --- | --- | --- | --- |
+| Large parity CRT | 3 / 3.8 | 2.3 / 2.8 | 9 / 8 | 5.6 / 6.6 | 11.3 / 9.6 | 8 / 8.6 |
+| Moving Clean | 1.4 / 1.2 | 2.5 / 2.2 | 2.6 / 3.8 | 3.9 / 2.9 | 2.9 / 4.4 | 5.3 / 3.8 |
+| Moving CRT | 1.8 / 0.9 | 1.9 / 3.1 | 2.7 / 1.2 | 3.3 / 5.5 | 3.4 / 24.1 | 4.5 / 6.3 |
+| Held Prism Clean | 1.3 / 1.5 | 1.4 / 1 | 2.1 / 2 | 2.2 / 2.2 | 2.4 / 2.2 | 2.4 / 2.7 |
+| Held Prism CRT | 1.5 / 1.6 | 1.6 / 1 | 2.2 / 2.1 | 2.7 / 1.1 | 2.7 / 2.2 | 3 / 1.3 |
+| Joint delay Clean | 3.7 / 3.6 | 2.1 / 2.7 | 26.2 / 26.1 | 51.8 / 51.8 | 26.7 / 26.9 | 53.8 / 52.8 |
+| Sustained mixed CRT | 3.2 / 3.5 | 2.2 / 2.2 | 4.9 / 4.6 | 4.6 / 3 | 5.9 / 4.9 | 6.3 / 3.6 |
+| Sustained stress CRT | 3.5 / 3.5 | 2.3 / 2.8 | 4 / 4.2 | 3 / 5.4 | 4.1 / 4.5 | 4.4 / 7.1 |
+| Sustained sparse CRT | 2.1 / 2.2 | 2.2 / 2.2 | 4 / 4.1 | 5 / 3.6 | 4.2 / 4.3 | 7.6 / 5.3 |
+
+With the [same three injections](../experiments/issue-468/corrected-injections468.csv)
+at 72–74, #466 flow deadline defer reached p99 of 44.5 / 45.9,
+forced shadow 32.6 / 28.7 and borrowed writes with shadow 43.2 / 48.9.
+Split seal reached 9.3 / 9.7. The combined path peaked at 36,110,336 /
+36,241,408 Video linear bytes versus 46,333,952 in both flow trials.
+All 12 large windows recorded zero empty samples. With 36 measured
+fields, p99 is the maximum. These trials support the reduction in
+replay stalls but establish no audio advantage.
+
+After 340 warmup fields the candidate reused all 120 held images per
+window. Moving sprites required 120 completed draws per window.
+The software CRT outlier in reverse order and the changing Clean tail
+ordering limit conclusions about p99. The moving median disadvantage
+persisted across both filters and both orders.
+Moving Clean had 48 / 1 empty samples combined versus 0 / 0 software.
+Moving CRT had 0 / 131 versus 125 / 714.
+
+In the joint delay trial, [capture and trace](../experiments/issue-468/corrected-presentation468.csv)
+both missed 10 / 14 of 90 Clean markers on software, 25 / 23 on phase,
+23 / 29 on bank, 23 / 24 on flow, 25 / 20 on single without reserve
+and 27 / 25 on combined. Combined callback p99 reached 53.8 / 52.8 ms
+versus 26.7 / 26.9 on software. Even among markers seen by capture,
+p99 rose from 19.4 / 19.1 without reserve to 36.8 / 36.7 with it.
+No trial in this group had an empty ring. The misses describe browser
+observation under delayed PCM delivery and GPU notification. They
+cannot establish physical scanout.
+
+The sustained windows ran at 59.5–59.6 fields/s for 480 measured
+fields after 80 warmup. Mixed had 727 / 1,081 empty samples combined
+versus 0 / 1,026 software, stress 1,186 / 1,090 versus 1,893 / 878 and
+sparse 762 / 617 versus 731 / 1,185. All 52 windows reported zero
+drops. Lower mixed and stress medians came with variable shortages
+and worse stress and sparse p99 in both orders.
+
+**Retain software.** Sealing still merits investigation for woven
+recovery. The corrected candidate fails the warmed latency, delayed
+delivery and sustained tail requirements. These desktop results leave
+the mobile CRT and foreground device blockers open.
+
 ## Reproduction
 
 The upstream application is identical to `bac0b59a2151351bbde5c7e96671b16bc56a7408`
@@ -437,8 +511,13 @@ Wasm and generated JS against a second build. The [asset manifest](../experiment
 pins the corrected files, including the additional Clean shader host variant.
 The original performance and fault records use the
 [earlier hashes](../experiments/issue-468/pre-fix.sha256) for the three
-changed assets. The corrected worker and Wasm row counter were tested
-separately. The original 489-window archive remains unchanged.
+changed assets. The original 489-window archive remains unchanged.
+The [corrected records](../experiments/issue-468/corrected.jsonl.gz)
+use the current manifest directly. The reducer checks both Wasm and JS
+package hashes and the worker on every flow468 rerun. It also matches
+each trial to the original Chrome label, order, mode, tree, filter,
+warmup and measured length. The two archives have overlapping labels,
+so keep their tables separate.
 PGO reported stale counts. Used Apple M4 Max, macOS 27.2.1, headless
 Chrome 159.0.8154.113 with GPU enabled, non-fallback apple/metal-3,
 Node 26.12.1, Playwright 1.58.2, Rust 1.100.0, wasm-bindgen 0.2.129
@@ -469,7 +548,8 @@ software GPU storage and per-field memory.
 ```sh
 e=experiments/issue-468
 python3 "$e/results.py" --archive --complete
-for table in results468 presentation468 injections468 lab468; do
+for table in results468 presentation468 injections468 lab468 \
+             corrected-results468 corrected-presentation468 corrected-injections468; do
     cmp "target/$table.csv" "$e/$table.csv"
 done
 ```
@@ -492,6 +572,21 @@ sh experiments/issue-466/build.sh
 sh "$e/build.sh"
 sh "$e/manifest.sh" >target/build468.sha256
 diff "$e/SHA256SUMS" target/build468.sha256
+```
+
+For the corrected performance comparison alone, continue from the
+manifest check with the following commands. The reducer writes the
+compressed records and three `corrected-` tables under `target/`.
+
+```sh
+sh "$e/sweep.sh" large warm delayed sustain
+python3 "$e/results.py" --corrected
+```
+
+For the full original suite on a fresh build, continue from the same
+manifest check with these commands.
+
+```sh
 (cd target/work468 && cargo fmt --check && cargo test --locked --lib &&
  cargo clippy --locked --target wasm32-unknown-unknown --features sound-worker -- -D warnings)
 sh "$e/layout.sh"

@@ -19,36 +19,38 @@ prior = (HERE.parent / "issue-466/results.py").read_text()
 exec(prior[prior.index("def pcm_timing("):prior.index("def window(")])
 exec(prior[prior.index("def lab("):prior.index("series, data =")])
 archive = "--archive" in sys.argv
-manifest = dict((name, sha) for sha, name in
-                (line.split() for line in (HERE / "SHA256SUMS").read_text().splitlines()))
-# The original timing and fault windows predate the save correction.
-# Keep their hash checks separate from the corrected regression build.
-current = manifest.copy()
+current = {name: sha for sha, name in
+           (line.split() for line in (HERE / "SHA256SUMS").read_text().splitlines())}
+# Only the original records.jsonl.gz predates the save correction.
+original = current.copy()
 if archive:
     for line in (HERE / "pre-fix.sha256").read_text().splitlines():
         sha, name = line.split()
-        manifest[name] = sha
-series = defaultdict(dict)
+        original[name] = sha
+reruns = {"large", "warm", "delayed", "sustain"}
 data = defaultdict(list)
-rows, probes, injections, labs = [], [], [], []
 base = "target/445/flow468"
 extras = ("boundaries fault-saves large-saves regressions ports tabs recovery held-loss "
           "view-loss earlier delayed-loss overflow woven limits468 desktop-lab silent other-lab").split()
 
 
-def records():
-    name = "records.jsonl.gz"
+def records(corrected):
+    name = "corrected.jsonl.gz" if corrected else "records.jsonl.gz"
     if archive:
         with gzip.open(HERE / name, "rt") as f:
             yield from map(json.loads, f)
         return
     with gzip.GzipFile(OUT / name, "wb", mtime=0) as out:
-        for folder in ["runs468", "firefox"]:
+        for folder in (["runs468"] if corrected else ["runs468", "firefox"]):
             for path in sorted((OUT / "445" / folder).glob("*.json")):
+                if corrected and path.stem.split("-")[0] not in reruns:
+                    continue
                 d = json.loads(path.read_bytes())
                 assert path.stem == d["label"]
                 out.write(json.dumps([folder, d], separators=(",", ":")).encode()+b"\n")
                 yield folder, d
+        if corrected:
+            return
         for key in extras:
             path = OUT / (key + ".jsonl")
             if path.exists():
@@ -57,7 +59,7 @@ def records():
                     yield key, item
 
 
-def window(d, engine):
+def window(d, engine, manifest, series, probes, injections):
     label, mode, tree = d["label"], d["resident"], d["tree"]
     test, guest, *_ = label.split("-")
     w, = d["windows"]
@@ -77,6 +79,10 @@ def window(d, engine):
     hashes = d["hashes"]
     pkg = "target/409/pkg" if mode == "off" else tree+"/target/409/pkg"
     assert hashes["saturn_rust_bg.wasm"] == hashes["pkg/saturn_rust_bg.wasm"] == manifest[pkg+"/saturn_rust_bg.wasm"]
+    if tree == base:
+        assert hashes["saturn_rust.js"] == manifest[pkg+"/saturn_rust.js"]
+        if test != "breakdown":  # breakdown.mjs instruments the served replay wrapper
+            assert hashes["pkg/saturn_rust.js"] == hashes["saturn_rust.js"]
     if mode != "off":
         for f in ("display.js", "worker.js", "resident.js", "page.js"):
             if test != "breakdown" or f != "worker.js":
@@ -192,25 +198,50 @@ def window(d, engine):
     return row
 
 
-for name, d in records():
-    if name in ("runs468", "firefox"):
-        rows.append(window(d, name))
-    elif name in ("desktop-lab", "other-lab", "silent"):
-        labs.append(lab(name, d))
-    else:
-        data[name].append(d)
-for (engine, test, guest, display), group in series.items():
-    arms = [group[i] for i in range(len(group))]
-    if test not in ("verify", "overlap", "states", "ui", "largecheck", "tallcheck"):
-        assert arms == arms[::-1] and len(arms) == 2*len(set(arms)), (test, guest, display)
-print(Counter(r["run"].split("-")[0] for r in rows), len(rows), "windows", sum(r["fields"] for r in rows), "fields")
-write("results468.csv", rows)
-write("presentation468.csv", probes)
-write("injections468.csv", injections)
-write("lab468.csv", labs)
+def trial(d):
+    return tuple(d[k] for k in ("tree", "resident", "displayFilter", "warmup", "fixedFields", "paced",
+                                "cpuThrottle", "localBiosProvided", "localMediaProvided"))
+
+
+def summarize(corrected):
+    series = defaultdict(dict)
+    rows, probes, injections, labs = [], [], [], []
+    manifest = current if corrected else original
+    if corrected:
+        # Match the exact original Chrome arms, guests, order, filters and durations.
+        with gzip.open(HERE / "records.jsonl.gz", "rt") as f:
+            expected = {d["label"]: trial(d) for name, d in map(json.loads, f)
+                        if name == "runs468" and d["label"].split("-")[0] in reruns}
+        assert len(expected) == 52
+    for name, d in records(corrected):
+        if corrected:
+            assert name == "runs468" and trial(d) == expected.pop(d["label"])
+        if name in ("runs468", "firefox"):
+            rows.append(window(d, name, manifest, series, probes, injections))
+        elif name in ("desktop-lab", "other-lab", "silent"):
+            labs.append(lab(name, d))
+        else:
+            data[name].append(d)
+    for (engine, test, guest, display), group in series.items():
+        arms = [group[i] for i in range(len(group))]
+        if test not in ("verify", "overlap", "states", "ui", "largecheck", "tallcheck"):
+            assert arms == arms[::-1] and len(arms) == 2*len(set(arms)), (test, guest, display)
+    if corrected:
+        assert not expected, expected.keys()
+        assert len(probes) == 12 and all("traceMiss" in p and "observedMiss" in p for p in probes)
+    prefix = "corrected-" if corrected else ""
+    print(prefix + "results", Counter(r["run"].split("-")[0] for r in rows),
+          len(rows), "windows", sum(r["fields"] for r in rows), "fields")
+    write(prefix + "results468.csv", rows)
+    write(prefix + "presentation468.csv", probes)
+    write(prefix + "injections468.csv", injections)
+    if labs:
+        write("lab468.csv", labs)
+    return rows, labs
 
 
 def faults(key, guests, points, kinds=("loss", "context", "invalid")):
+    manifest = original
     reference = {}
     events = Counter()
     count = 0
@@ -276,6 +307,11 @@ def transitions():
     print("1710 pinned images, 24 post-save and 96 post-reset comparisons")
 
 
+if archive or "--corrected" in sys.argv:
+    summarize(corrected=True)
+if "--corrected" in sys.argv:
+    sys.exit(0)
+rows, labs = summarize(corrected=False)
 if "--complete" in sys.argv:
     transitions()
     faults("overflow", ["deep", "parity"], range(29, 34))
