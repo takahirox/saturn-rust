@@ -9,7 +9,22 @@ const guests=[...all,"rotate","index","byte","wide","deep"].filter(selected);
 try {
   for (const test of args) {
     if (test==="one") { await run(...args.slice(1)); break; }
-    if(test==="inputs"){
+    if (test==="loaded") {
+      process.env.LOAD466="1";
+      for (const probe of ["inputs","stream","screens","bare"]) {
+        process.env.TRACE456=["inputs","screens"].includes(probe)?"1":"";
+        process.env.TRACE_ONLY460=["screens","bare"].includes(probe)?"1":"";
+        for (const guest of ["mixed","stress"].filter(selected))
+          await pair(probe,guest,["off",combo+"observe"],"clean");
+      }
+      delete process.env.LOAD466;
+      delete process.env.TRACE456;
+      delete process.env.TRACE_ONLY460;
+    } else if (test==="largecheck") {
+      for (const filter of ["clean","s-video","composite","rgb"])
+        for (const mode of [combo,combo+"allstream"])
+          await run(test,"parity",mode+"check",mode===combo?0:1,filter);
+    } else if(test==="inputs"){
       process.env.TRACE456="1";
       await pair(test,"sparse",["off",combo+"observe"],"clean");
     } else if (test==="intro") {

@@ -31,12 +31,13 @@ globalThis.configure466=source=>{
     writeFileSync(path+"device-timer.mjs",timed);
     source=source.replace("flow/scripts/benchmark-player","flow/scripts/device-timer");
   }
-  return source.replace('const marker=[','const marker=["inputs",');
+  return source.replace('const marker=[','const marker=["inputs",')
+    .replace('INPUT445:test==="inputs"', 'INPUT445:test==="inputs" || !!process.env.LOAD466');
 };
 const driver=readFileSync("experiments/issue-462/run.mjs","utf8")
   .replaceAll("exp/scripts","flow/scripts")
   .replace('mode.includes("exp")?', 'mode.includes("flow")?root+"/flow":mode.includes("bank")?root+"/bank":mode.includes("stage")?root+"/stage":mode.includes("exp")?')
-  .replace('["solo","cost"', '["repeatA","repeatB","large","phone","intro","queues","solo","cost"')
+  .replace('["solo","cost"', '["largecheck","repeatA","repeatB","large","phone","intro","queues","solo","cost"')
   .replaceAll("runs462",directory)
   .replace("issue-462/windows","issue-466/windows")
   .replace('writeFileSync("target/445/run462-', 'source=globalThis.configure466(source);\nwriteFileSync("target/445/run462-');

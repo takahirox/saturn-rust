@@ -13,7 +13,7 @@ shipped application. No new user controls or performance-based dispatch.
 
 ## Experiment design
 
-The integrated series contains **504 windows and 44,832 measured fields**,
+The integrated series contains **544 windows and 47,168 measured fields**,
 including the 16 matched phone windows. Lab, additional browser and
 phone diagnostics, and fault injections are separate. The frozen input was `3dd26a16a614d253d1132a14f357d401e6675391`.
 The application inputs match `a7747508`. Rebuilt software and the
@@ -182,6 +182,18 @@ Video linear memory reached 46,399,488 bytes in the flow windows and
 47.6 ms there. On ordinary rotation failures, maxima were 6.3 ms to
 restore and 23.5 ms to rebuild. These costs can exceed a field budget.
 
+Separate recovery-enabled `largecheck` windows read back sequences
+64–99 under both flow and forced streaming. Each ran Clean, S-video,
+composite and RGB. The ordinary flow switched to streamed images
+only on 72–74 (woven even, odd, even) and returned to the journal
+for the remaining 25 fields. The independent software renderer replayed
+the same injected commands. All 288 raw presentations, including
+128 additional woven framebuffer comparisons, matched exactly.
+All 72 Clean outputs matched exactly. Maximum CRT channel error was
+one for each filter. Every measured callback was direct with no
+recovery failure. These diagnostic timings are excluded from the
+performance comparison above.
+
 ## Delivery and overlap
 
 The [presentation table](../experiments/issue-466/presentation466.csv)
@@ -199,12 +211,13 @@ the same probes. Even the bare control keeps markers and a page clock.
 | Both, nominal 50 Hz | 0/0 | 0/1 | 0/0 |
 | Capture only | 2/0 | 0/3 | 0/0 |
 | Screenshots only | 0/0 | 0/14 | 0/2 |
-| Delayed admission and completion, both | 14/11 | 19/14 | 18/19 |
+| Delayed PCM delivery and GPU retirement, both | 12/16 | 25/27 | 26/28 |
 
 In the regular 60 Hz pair, capture p50/p95/p99 was 12.1/14.7/17.6
 then 8.9/22.6/23.2 for stock, 8.4/11.2/15.7 then 9.0/11.8/13.0
-for flow. In delayed trials capture p99 was 22.8/19.3 stock versus
-31.4/27.4 flow. Trace p99 was 24.0/22.6 versus 33.0/30.1.
+for flow. In the corrected delayed trials capture p99 was 21.4/21.0
+stock versus 19.6/19.7 flow. Trace p99 was 23.1/22.7 versus 21.5/20.9.
+The lower flow tails exclude substantially more missed identities.
 No identity reversals. Every held run observed all 29 complete
 three-field groups. Capture and trace each recorded 58 additional
 samples on stock versus zero on both GPU arms. Repeated samples of an unchanged identity are
@@ -215,24 +228,74 @@ was 5.0/5.9 stock and 3.7/4.2 flow. With both probes it was 5.9/5.8
 and 4.1/3.6 respectively. Different coverage across observer configurations, host variability
 and unresolved browser coalescing preclude a scanout inference.
 
-For eight input events per run, the marker on the affected field was
-seen for 8/8 then 8/8 on stock, 6/8 then 8/8 on flow with either
-observer. Median event-to-capture was 29.1/25.5 versus 32.8/27.8.
-This measures the field carrying the input, not a specific visible
-game reaction. Missing events cannot be assigned a favorable latency.
+The original delay ran after submission and only held up page
+acknowledgement. The [new probe](../experiments/issue-466/pcm.mjs)
+waited 24 ms **before** calling the player audio path every ninth
+sequence. All ten targeted packets per run contained PCM. Page receipt
+to actual Worklet port send p95 was 24.4–25.2 across the eight runs.
+Send to acknowledgement arrival p95 was 0.1–0.2. GPU arms also
+held retirement for 24 ms after the queue join on those sequences.
 
-Flow and bank each started the **next** private pass before the
-preceding PCM admission ten times per delayed run, versus zero with
-phase, allowing 0.31 ms for inter-worker clocks. Flow's own private
-submissions before admission rose from 10 to 20 per 90. It copied
-zero stale bytes at p99 versus 286,720 for bank. In mixed Clean
-queues the tracked texture peak fell from 4,014,080 to 3,153,920 bytes,
-still above phase's 2,293,760. Six/two next draws preceded the prior
-completion join in the delayed flow runs. Application p99 was 54.0/52.0
-versus 26.4/27.1 software. The injected GPU completion delay is specific
-to GPU arms. This is a stress comparison, not a causal estimate of a
-single wait. Normal warmed moving playback had **zero** such overlapping
-draws. Extra private independence buys little in that case.
+Flow and bank each submitted the **next** private pass before the
+preceding packet's PCM send ten times per delayed run, versus zero
+with phase, allowing 0.31 ms for inter-worker clocks. Flow's own
+private submissions before send numbered 20 versus 10 for phase.
+GPU runs had 80 real sends per 90 sequences, stock 90. Empty packets
+have no send to compare. Flow copied zero stale bytes at p99 versus
+286,720 for bank. In mixed Clean queues the tracked texture peak
+fell from 4,014,080 to 3,153,920 bytes, still above phase's 2,293,760.
+In delayed flow runs 13/19 next draws preceded the prior completion
+join. Application p99 was 52.7/53.6 versus 26.2/26.1 software.
+The combined delays prevent attribution to a single wait. Normal
+warmed moving playback had **zero** such overlapping draws. Extra
+private independence buys little in that case.
+
+### Input and audio alignment under load
+
+Each Clean run used 80 warmup and 64 measured fields with eight input
+events. Mixed and stress ran in stock/flow/flow/stock order with both
+observers (`inputs`), capture alone (`stream`), screenshots alone
+(`screens`) and neither (`bare`). Mixed alternates 224 and 448 lines.
+Sample its screenshot marker at 8/448 of the visible height, inside
+the top 16 lines at either density. The original final-height scale
+could land at the marker edge. An intermediate probe at row four of
+that scale returned all zeros on some software traces and failed
+validation. Only the corrected mixed runs enter the tables. Input
+latency ends at first sighting of the field carrying the input and
+excludes missing events. It does not measure game reaction.
+
+Remote Sound can trail Machine or combine several fields. For each
+field, locate its first stereo sample in the cumulative ordered PCM
+stream using the previous field's peripheral clocks × 44,100 divided
+by 26,874,100, rounded down. Include warmup in the count and retain
+later posts for the last measured fields. At unity rate, estimate
+the sample's time at the front of the Worklet ring as acknowledgement
+arrival plus the duration of samples ahead of it (reported queue minus
+packet length plus offset in packet). The `AV` columns subtract this
+estimate from the application callback, capture or aligned screenshot.
+Negative values mean video leads. The `MinusPost` columns reference the
+actual send of that same packet. Acknowledgement transit, render quantum
+and browser sampling add uncertainty. These are software timings with
+no acoustic or physical scanout measurement.
+
+| Both probes, per 64 fields | IDs missed by both | Inputs seen by capture (of 8) | Input to capture p50 | Capture AV p50 | Screenshot AV p50 |
+| --- | --- | --- | --- | --- | --- |
+| Sparse stock | 0/0 | 8/8 | 27.9/28.9 | −53.2/−39.2 | −36.4/−38.4 |
+| Sparse flow | 13/0 | 7/8 | 17.4/32.2 | −24.6/−28.7 | −23.0/−27.5 |
+| Mixed stock | 0/9 | 8/8 | 23.2/17.6 | −53.0/−22.9 | −52.9/−22.1 |
+| Mixed flow | 8/7 | 6/8 | 18.1/17.4 | −35.6/−36.7 | −20.3/−23.1 |
+| Stress stock | 4/0 | 8/8 | 32.3/31.9 | −35.3/−35.9 | −34.9/−35.3 |
+| Stress flow | 7/0 | 6/8 | 32.8/28.6 | −27.1/−27.5 | −25.7/−25.7 |
+
+In the dual-probe mixed flow runs, screenshots missed 18/30 IDs
+and saw only 5/1 input markers. With screenshots alone, mixed
+missed 6/13 IDs on stock versus 33/28 on flow. One flow run saw
+none of the eight inputs, so its latency cells are blank. With
+capture alone, stress missed 0/0 on stock and 9/3 on flow. With
+screenshots alone it missed 0/0 and 11/0. No dropped samples or
+underflow increments appeared in the mixed and stress probes.
+These short, variable windows provide no assurance of equivalent
+delivery under load.
 
 ## Fixed costs and capacity
 
@@ -447,8 +510,15 @@ another difference explains it remains open.
 
 ## Reproduction and data layout
 
-The [compressed JSON lines](../experiments/issue-466/records.jsonl.gz)
-contain pairs of series name and original record. The
+The [original records](../experiments/issue-466/records.jsonl.gz) and
+[validation runs](../experiments/issue-466/validation.jsonl.gz) contain
+compressed JSON lines, each a pair of series name and original record.
+The latter replace the eight delayed and four sparse input windows
+and add the high-load probes and oversized readbacks. The follow-up
+rebuilt the affected stock, stage, bank and flow trees and matched
+48 manifest entries, including the updated benchmark script. The
+unaffected older controls and device records come from the original
+archive. The
 [reducer](../experiments/issue-466/results.py) checks the matched work,
 hashes, reversed ordering, activation, field order, acknowledgement and
 fault oracles. It retains failed device attempts separately. The main
@@ -457,6 +527,16 @@ include benchmark hooks and mode preambles. The audio diagnostic adds
 empty-ring reporting. Large tests instrument the transport sender.
 Quantiles use nearest rank. Read timing
 and identity arrays as in [#464](gpu-rendering-issue-464.md).
+For the corrected trials, `final.pcm` records sequence, field-end
+peripheral clocks, page receipt, delivery call, port post, Worklet
+acknowledgement arrival, packet size and acknowledged queue depth.
+Times use the page clock. The reducer checks FIFO acknowledgements
+for nonempty packets. Empty packets have no send or acknowledgement.
+`pcmWait` runs from page receipt to post and `pcmAck` from post to
+acknowledgement arrival. `BeforePCM` counts use the actual post time.
+`BeforePageAdmit` counts use the existing page signal to Video.
+`finalQueueMs` is only the last periodic occupancy sample.
+
 The last four ownership entries add streamed bytes, shadow time, frozen
 image size and stale-row copy bytes. Fault cost entries append the first
 three of those. Actual final queue requests are counted separately from
@@ -512,6 +592,17 @@ node "$e/probe.mjs" other >target/cross.jsonl
 sh "$e/performance.sh"
 node "$e/devices.mjs" >target/firefox.jsonl
 python3 "$e/results.py" --faults
+```
+
+To repeat just the follow-up after the build, start with an empty
+`target/445/runs466` and run the following. The fresh reducer produces
+`target/records.jsonl.gz` and tables for the available trials.
+
+```sh
+e=experiments/issue-466
+sh "$e/sweep.sh" delayed inputs loaded
+LARGE466=72 sh "$e/sweep.sh" largecheck
+python3 "$e/results.py"
 ```
 
 Safari and Android require their respective environments. The phone
