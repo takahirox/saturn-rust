@@ -2,6 +2,8 @@
 
 [Issue #449](https://github.com/takahirox/saturn-rust/issues/449) · Related to #138 and #288.
 
+Follow-up [presentation pacing and resident input measurements](gpu-rendering-issue-456.md) cover Issue #456.
+
 **Keep the software player.** The prototypes live entirely in the
 [experiment archive](../experiments/issue-449/). Production has no new
 switch, heuristic, asset, dependency or deployment step.

@@ -1,0 +1,105 @@
+diff --git a/scripts/benchmark-player.mjs b/scripts/benchmark-player.mjs
+index 436ba93..6875abf 100644
+--- a/scripts/benchmark-player.mjs
++++ b/scripts/benchmark-player.mjs
+@@ -121,0 +122,4 @@ if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScop
++if(process.env.PAL456) {
++  const path="/playback-worker.js";
++  assets.set(path,Buffer.from(assets.get(path).toString().replace("machine.set_fast_mode(true);","machine.set_fast_mode(true); machine.set_pal(true);")));
++}
+@@ -214 +218,16 @@ try {
+-  await page.evaluate(async ({events,inputWindow}) => {
++  const trace=process.env.TRACE456 && await page.context().newCDPSession(page);
++  const shots=[], swaps=[];
++  let stamp,local;
++  if(trace){
++    trace.on("Tracing.dataCollected",({value})=>{
++      for(const event of value){
++        if(event.name==="Screenshot" && event.args.snapshot) shots.push([event.ts,event.args.snapshot]);
++        if(event.name==="anchor456") stamp=event.ts/1000;
++        if(event.name==="DrawFrame") swaps.push(event.ts);
++      }
++    });
++    await trace.send("Tracing.start",{categories:"blink.user_timing,disabled-by-default-devtools.screenshot,disabled-by-default-devtools.timeline.frame",
++      transferMode:"ReportEvents"});
++    local=await page.evaluate(()=>performance.mark("anchor456").startTime);
++  }
++  await page.evaluate(async ({events,inputWindow,held}) => {
+@@ -285,9 +304,2 @@ try {
+-      const sample=new OffscreenCanvas(128,16).getContext("2d",{willReadFrequently:true});
+-      function poll(){
+-        sample.drawImage(canvas,0,0);
+-        const bytes=sample.getImageData(0,8,128,1).data;
+-        let id=0;
+-        for(let i=0;i<8;i++) id|=Number(bytes[4*(16*i+8)]>127)<<i;
+-        state.raf.push([id,performance.now()]);
+-        requestAnimationFrame(poll);
+-      }
++      // No synchronous canvas read in the animation callback.
++      function poll(t){state.raf.push(t);requestAnimationFrame(poll)}
+@@ -294,0 +307,4 @@ try {
++      state.geometry=()=>{
++        const r=canvas.getBoundingClientRect();
++        return [r.x,r.y,r.width/canvas.width,r.height/canvas.height,innerWidth,innerHeight];
++      };
+@@ -301 +317,2 @@ try {
+-          ctx.drawImage(value,0,0);
++          const at=performance.now();
++          ctx.drawImage(value,0,8,128,1,0,8,128,1);
+@@ -306 +323 @@ try {
+-          state.observed.push([id,performance.now()]);
++          state.observed.push([id,performance.now(),performance.now()-at]);
+@@ -331 +348 @@ try {
+-          ctx.fillStyle=(packet.sequence>>i)&1?"white":"black";
++          ctx.fillStyle=((held?Math.floor(packet.sequence/3):packet.sequence)>>i)&1?"white":"black";
+@@ -418 +435 @@ try {
+-        state.frames.push({...packet.stats, fieldMs:packet.fieldMs, field:packet.fields, latency:performance.timeOrigin + performance.now() - packet.started});
++        state.frames.push({...packet.stats, began:packet.started-performance.timeOrigin,callback:performance.now(),fieldMs:packet.fieldMs, field:packet.fields, latency:performance.timeOrigin + performance.now() - packet.started});
+@@ -424 +441 @@ try {
+-  }, {events,inputWindow:process.env.INPUT445?{begin:warmup,count:fixedFields}:null});
++  }, {events,held:!!process.env.HELD456,inputWindow:process.env.INPUT445?{begin:warmup,count:fixedFields}:null});
+@@ -510 +527 @@ try {
+-      if (f.completed && f.dirty && (!f.dispatch || f.upload!==1576*f.dirty+128*(f.wide??0)+(f.extraUpload??0) || f.copies || f.transfers))
++      if (f.completed && f.dirty && (!f.dispatch || f.upload!==(f.delta?f.capture:1576*f.dirty+128*(f.wide??0))+(f.extraUpload??0) || f.copies || f.transfers))
+@@ -520 +537,2 @@ try {
+-    return { generations, metrics, direct:(s.direct??0)-before.direct,
++    return { timeline:frames.map(f=>[f.sequence,f.epoch,f.began,f.admittedAt-performance.timeOrigin,
++      f.tick,f.submittedAt-performance.timeOrigin,f.retiredAt-performance.timeOrigin,f.callback,f.reuse]),generations, metrics, direct:(s.direct??0)-before.direct,
+@@ -527 +545 @@ try {
+-      totals:Object.fromEntries(["sampled","identical","created","resolved","gpuRows","rgbaRows","composed","fallback","rotation","nonRGB","split","fences","validated","notified","motion","reference","odd","rawCheck","preparing","materialize","critical","admission","softwareRows","commands","completed","render","early","overlap","transport","alloc","uniform","crtCheck","dirty","updated","retained","capture","dispatch","waits","transfers","copies","reuse","upload","writes","read","restored","replayMs","output","wait","pass","pack","uploadMs","submit","bitmap","map"].map(k=>[k,frames.reduce((n,f)=>n+(f[k]??0),0)])),
++      totals:Object.fromEntries(["rotationRows","historyCopies","historyRows","motionLines","indexBytes","indices","bitmapBytes","frontBytes","latches","recovered","sampled","identical","created","resolved","gpuRows","rgbaRows","composed","fallback","rotation","nonRGB","split","fences","validated","notified","motion","reference","odd","rawCheck","preparing","materialize","critical","admission","softwareRows","commands","completed","render","early","overlap","transport","alloc","uniform","crtCheck","dirty","updated","retained","capture","dispatch","waits","transfers","copies","reuse","upload","writes","read","restored","replayMs","output","wait","pass","pack","uploadMs","submit","bitmap","map"].map(k=>[k,frames.reduce((n,f)=>n+(f[k]??0),0)])),
+@@ -547,0 +566,7 @@ try {
++  const geometry=await page.evaluate(()=>playbackMeasurement.geometry?.());
++  if(trace){
++    await page.evaluate(()=>new Promise(ok=>requestAnimationFrame(()=>requestAnimationFrame(ok))));
++    const stopped=new Promise(resolve=>trace.once("Tracing.tracingComplete",resolve));
++    await trace.send("Tracing.end");
++    await stopped;
++  }
+@@ -558 +583,2 @@ try {
+-    return {inputs:s.inputs,fault:s.fault,observed:s.observed, raf:s.raf, sequences:s.observed.length?s.frames.map(f=>f.sequence):[],
++    return {failures:s.frames.filter(f=>f.recovered).map(f=>[f.sequence,f.reason,f.queued,f.archiveBytes]),
++      inputs:s.inputs,fault:s.fault,observed:s.observed, raf:s.raf, sequences:s.observed.length?s.frames.map(f=>f.sequence):[],
+@@ -645,0 +672,22 @@ try {
++  if(trace){
++    final.trace=await page.evaluate(async({shots,geometry})=>{
++      const [x,y,sx,sy,w,h]=geometry;
++      const sample=new OffscreenCanvas(128,1).getContext("2d",{willReadFrequently:true});
++      const ids=[];
++      for(const [time,jpeg] of shots){
++        const bytesJPEG=Uint8Array.from(atob(jpeg),c=>c.charCodeAt(0));
++        const frame=await createImageBitmap(new Blob([bytesJPEG],{type:"image/jpeg"}));
++        const dx=frame.width/w,dy=frame.height/h;
++        sample.drawImage(frame,x*dx,(y+8*sy)*dy,128*sx*dx,1,0,0,128,1);
++        frame.close();
++        const bytes=sample.getImageData(0,0,128,1).data;
++        let id=0;
++        for(let i=0;i<8;i++) id|=Number(bytes[4*(16*i+8)]>127)<<i;
++        ids.push([id,time/1000]);
++      }
++      return ids;
++    },{shots,geometry});
++    final.offset=stamp-local;
++    final.geometry=geometry;
++    final.drawTimes=swaps.map(t=>t/1000);
++  }
