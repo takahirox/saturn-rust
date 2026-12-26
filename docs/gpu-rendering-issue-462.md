@@ -20,8 +20,10 @@ matched the standard web build. Stock and the rebuilt
 [#458](gpu-rendering-issue-458.md) and [#460](gpu-rendering-issue-460.md)
 modules matched their #460 manifest hashes. The prior sweep was repeated
 after an early run picked up the unoptimized #458 build during compilation.
-The [manifest](../experiments/issue-462/SHA256SUMS) and per-window hashes
-identify the final builds.
+The [manifest](../experiments/issue-462/SHA256SUMS) identifies the rebuild
+with the redraw fix. The 459 performance windows predate that fix. The
+reducer pins their original worker hash separately. The recovery probes
+below were rerun with the fixed worker.
 
 Apple M4 Max, macOS 27.2.1, headless Chrome 159.0.8154.113, Apple metal-3
 non-fallback adapter. Rust 1.100.0, wasm-bindgen 0.2.129, Binaryen 127,
@@ -181,8 +183,13 @@ without returning any field credit. It can prepare private data before
 PCM admission and before the preceding completion. After a draw it waits
 for a pulse later than submission plus the clock margin, or a 24 ms
 timeout, before another canvas use. The first version reacquired a stale
-texture on a size change. The final version yields one worker task after
-a pulse and guards against redraws during the wait. The same-device queue,
+texture on a size change. The measured version yields one worker task after
+a pulse. Review exposed a separate race when a filter change tried to
+redraw on a lost device before the pending field could recover. The fix
+waits for FIFO retirement and the canvas opportunity before redrawing,
+then rechecks the view, generation and pending work. A new field uses the
+latest view itself. A redraw failure enters the next field's recovery
+path without issuing a credit. The same-device queue,
 texture identity guard, generation checks, two producer credits and FIFO
 retirement remain in force. This design can still delay later replay
 and cannot guarantee a rendering opportunity on timeout.
@@ -299,16 +306,31 @@ keeps the original ring capacity, PCM and acknowledgment rules.
 * [Undrained failures](../experiments/issue-462/recovery.jsonl) destroyed
   the device, encoded an invalid clear or unconfigured the context on
   parity and RGB888 at sequences 30, 31 and 32. All 18 trials recovered
-  two fields, including across the rotation at 31. Restore took 3.6–6.5
-  ms and replay through presentation 1.8–24.6 ms. Each trial hashed
-  recovered pixels against software after callback and verified 64
-  subsequent software fields. No pre-fault drain or dependent fault.
+  two fields, including across the rotation at 31. Restore took 3.5–10.3
+  ms and replay through presentation 1.8–29.2 ms. No pre-fault drain
+  or dependent fault.
   [Held loss](../experiments/issue-462/held-loss.jsonl) destroyed the
   device during reuse and awaited the actual lost signal.
   [Near-limit invalid encoding](../experiments/issue-462/near.jsonl)
   moved only the rotation threshold to 90% of 8 MiB, keeping the hard
-  limit. Replaying 19 chunks took 36.7 ms at 35. Field 36 used the new
+  limit. Replaying 19 chunks took 44.3 ms at 35. Field 36 used the new
   base. Neither the worst possible chunk nor every interleaving is proven.
+* [Loss with a filter change](../experiments/issue-462/view-loss.jsonl)
+  held completion for 65 ms after device loss at sequence 30. The page
+  changed Clean to S-video while the field was outstanding. The original
+  worker stopped with `lost destroyed`. The fixed worker received the view
+  during the delay, recovered sequences 30 and 31 in order and continued
+  in software. All 166 callbacks returned one credit each, with two slots
+  occupied at peak and none pending at pause.
+* The original recovery probe compared four images starting at injection.
+  The [revised probe](../experiments/issue-462/recovery.mjs) compares
+  SHA-256 hashes of the raw canvas after every software callback from
+  the first recovered field through sequence 143 against a paired
+  software run. All 2,370 comparisons passed, including all 64 measured
+  fields (sequences 80–143) in each of the 21 trials. Draw and fallback
+  counters independently check software execution. The filter-change
+  probe also checks CRT activity. Its hashes cover the raw image before
+  filtering.
 * [Delayed PCM fault saves](../experiments/issue-462/fault-saves.jsonl)
   injected at 24 and delayed the following audio callback 24 ms. All
   six parity and RGB888 cases matched software through save, debugger
@@ -326,7 +348,10 @@ opportunity wait, total rotation, resolve, serialize, seal, page update
 (all ms), metadata length, retained row charge, compared, copied,
 plane capacity, pooled bytes, chunk count, linear bytes and front clears.
 `cost` in fault records gives sequence, rotation flag, chunk count, pooled
-bytes, restore and replay ms. Other raw columns follow #460.
+bytes, restore and replay ms. Each `samples` entry contains sequence,
+guest field and raw RGBA digest. The `range` end is exclusive. Callback
+and credit totals include fields completed while pausing. Other raw
+columns follow #460.
 
 ```sh
 e=experiments/issue-462

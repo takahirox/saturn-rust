@@ -18,6 +18,14 @@ args = parser.parse_args()
 manifest = {path: digest for digest, path in
             (line.split() for line in (HERE / "SHA256SUMS").read_text().splitlines())}
 
+# The original performance sweep predates the redraw fix. Pin that worker
+# only for archived windows. Fresh runs and fault probes use the fixed one.
+worker_path = "target/445/exp/web/worker.js"
+window_manifest = manifest.copy()
+if args.archive:
+    window_manifest[worker_path] = "5c442b876b105e677d45207aac3bd60ed144e5c20d318c0183ced3f4f3f302b3"
+near_worker = "f58e4fbe494d67eef86ddee3b158f598e52476aa5c8b8330224155ff388b9208"
+
 
 def windows():
     name = "windows.jsonl.gz"
@@ -124,7 +132,7 @@ for data in windows():
     assert hashes["saturn_rust_bg.wasm"] == hashes["pkg/saturn_rust_bg.wasm"] == manifest[pkg+"/saturn_rust_bg.wasm"]
     if mode!="off":
         for asset in ["display.js","worker.js","resident.js","page.js"]:
-            assert hashes[asset] == manifest[tree+"/web/"+asset], label
+            assert hashes[asset] == window_manifest[tree+"/web/"+asset], label
         assert n == w["direct"] == t["completed"]+t["reuse"] and w["adapter"][2] is False
         assert t["fences"] == t["validated"] == t["notified"] == t["completed"]
         assert all((g[3] or 0)<=2 and g[9]==g[10]+g[11] for g in w["generations"])
@@ -253,17 +261,34 @@ def check_faults(name, expected):
     directory = HERE if args.archive else OUT
     records = list(map(json.loads, (directory / (name+".jsonl")).read_text().splitlines()))
     checked = Counter()
+    references = {}
     for r in records:
+        key = r["guest"], r["at"]
+        at = r["at"]
+        assert r["range"] == [80, 144]
+        assert r["callbacks"] == r["credits"] >= 144
+        assert r["pending"] == [0, 0] and r["peak"] == 2
+        # Match the complete callback sequence, including the gap between
+        # injection and the 64-field window. No gaps or duplicate samples.
+        first = at-1 if r["mode"] == "off" else r["failures"][0][0]
+        assert first in (at-1, at)
+        assert [s[0] for s in r["samples"]] == list(range(first, 144))
+        for seq, field, digest in r["samples"]:
+            assert field == seq+1 and len(digest) == 64 and len(bytes.fromhex(digest)) == 32
         if r["mode"] == "off":
-            reference = {s[0]: s for s in r["samples"]}
-            assert not r["failures"] and not r["cost"]
+            assert key not in references and not r["failures"] and not r["cost"]
+            assert r["wasm"] == manifest["target/409/pkg/saturn_rust_bg.wasm"]
+            references[key] = r["samples"]
             continue
-        assert all(r["match"]) and all(reference[s[0]] == s for s in r["samples"])
+        assert r["samples"] == references[key][first-at+1:]
         assert r["wasm"] == manifest["target/445/exp/target/409/pkg/saturn_rust_bg.wasm"]
-        at = min(reference)+1
-        assert at in {s[0] for s in r["cost"]}
-        assert [s[0] for s in r["cost"]] == [s[0] for s in r["failures"]]
-        assert r["peak"] == 2 and 1 <= len(r["cost"]) <= 2
+        assert r["worker"] == (near_worker if name == "near" else manifest[worker_path])
+        if name == "view-loss":
+            assert r["viewDuringLoss"] == at
+            assert [s[0] for s in r["failures"]] == [at, at+1]
+        recovered = [s[0] for s in r["failures"]]
+        assert recovered in ([at-1, at], [at], [at, at+1])
+        assert [s[0] for s in r["cost"]] == recovered
         assert all(0 < s[3] <= 32*1024*1024 for s in r["cost"])
         if name == "near":
             assert r["cost"][0][2] >= 19
@@ -271,14 +296,17 @@ def check_faults(name, expected):
             assert all(bool(s[1]) == (s[0] == 31) for s in r["cost"])
         sw = r["software"]
         assert sw["fields"] == sw["draws"] == 64 and sw["fallback"] == 64*224
+        assert all(sw[k] == 0 for k in ("direct", "sampled", "created", "resolved", "gpuRows"))
         fault = next(f for f in ("loss","invalid","context") if r["mode"].endswith(f))
         checked[r["guest"],at,fault] += 1
+    assert set(references) == {(guest, at) for guest, at, _ in expected}
     assert checked == Counter(expected)
 
 
 if args.complete:
     check_faults("recovery", [(guest,at,fault) for guest in ("wide","parity")
                              for at in (30,31,32) for fault in ("loss","invalid","context")])
+    check_faults("view-loss", [("parity",30,"loss")])
     check_faults("near", [("parity",35,"invalid")])
     check_faults("held-loss", [("prism",31,"loss")])
     print("Complete matrix, reversed orders, activation and fault records checked")

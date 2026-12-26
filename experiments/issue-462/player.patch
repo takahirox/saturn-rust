@@ -592,7 +592,7 @@ index 4386eb6..f58f8b7 100644
        renderer.exact_rows(!self.directTest?.includes("scan"));
        renderer.replay(data.bytes);
 diff --git a/web/worker.js b/web/worker.js
-index 8e5d9f9..8952434 100644
+index 8e5d9f9..b5d19c8 100644
 --- a/web/worker.js
 +++ b/web/worker.js
 @@ -2,11 +2,32 @@ import { createDisplay } from "./display.js";
@@ -641,7 +641,38 @@ index 8e5d9f9..8952434 100644
      if(data.type==="epoch"){
        invalidate(data.epoch);
      } else if(data.type==="tick"){
-@@ -149,10 +175,22 @@ export function connect(port, mode, fail) {
+@@ -130,10 +156,27 @@ export function connect(port, mode, fail) {
+       initialize();
+     } else if (data.type==="view") {
+       view=data.view;
+-      if (enabled && !partial && (!paced || (!slots.some(Boolean) && data.tick>lastTick))) {
+-        if(paced) lastTick=data.tick;
+-        display?.redraw(view)?.catch(stop);
++      if (!display || !enabled || partial) return;
++      // A pending field owns the canvas until FIFO retirement decides
++      // whether it must recover. A newer field or view consumes this
++      // change itself, including while we wait for a canvas opportunity.
++      const pending=retirement, epoch=generation;
++      await pending;
++      if (!enabled || fault) return;
++      await display.opportunity({});
++      if (!enabled || fault || partial || retirement!==pending ||
++          view!==data.view || generation!==epoch) return;
++      if (paced) {
++        if (slots.some(Boolean) || !(data.tick>lastTick)) return;
++        lastTick=data.tick;
+       }
++      const redraw=display.redraw(view);
++      // A redraw has no field credit. Order its failure before the next
++      // field's retirement so that field can use its own checkpoint.
++      if (redraw) retirement=redraw.catch(error=>{
++        if (recovery) fault??=error;
++        else stop(error);
++      });
+     } else if (data.type==="admit") {
+       if (data.sequence!==admitted++) return fail(Error("admission order"));
+       if(paced || early) invalidate(data.epoch);
+@@ -149,10 +192,22 @@ export function connect(port, mode, fail) {
        // Snapshot at a chunk boundary. Outstanding slots retain their
        // earlier snapshot and immutable chunk prefix until FIFO release.
        if(!archive || atBoundary && (archive.fields>=32 || archive.bytes>=limit/2)){
@@ -665,7 +696,7 @@ index 8e5d9f9..8952434 100644
        archive.chunks.push(bytes);
        archive.bytes+=bytes.length;
      },
-@@ -189,7 +227,13 @@ export function connect(port, mode, fail) {
+@@ -189,7 +244,13 @@ export function connect(port, mode, fail) {
          // this slot. Outstanding slots can refer to different prefixes.
          checkpoint.ends.set(id.fields,end);
          checkpoint.fields++;
@@ -680,7 +711,7 @@ index 8e5d9f9..8952434 100644
        }
        const prime=previous?.fields===id.fields-1 && previous.epoch===id.epoch;
        const jobs=prefix;
-@@ -206,6 +250,7 @@ export function connect(port, mode, fail) {
+@@ -206,6 +267,7 @@ export function connect(port, mode, fail) {
            const n=renderer.arena_field(!consecutive);
            const ptr=renderer.arena_ptr();
            raw=new Uint8Array(self.packetMemory.buffer,ptr,n);
@@ -688,7 +719,7 @@ index 8e5d9f9..8952434 100644
            s.wasmBytes=self.packetMemory.buffer.byteLength;
            // The early queue write consumes the borrowed bytes before
            // replay can grow memory. A deferred upload needs its own copy.
-@@ -215,6 +260,7 @@ export function connect(port, mode, fail) {
+@@ -215,6 +277,7 @@ export function connect(port, mode, fail) {
        s.pack=performance.now()-start;
        // Submit private work independently of the PCM message. Keep
        // redraws out until the matching final draw uses this generation.
@@ -696,7 +727,7 @@ index 8e5d9f9..8952434 100644
        let header=raw?.[0];
        let prepareError;
        if(early && raw?.length>1){
-@@ -228,6 +274,7 @@ export function connect(port, mode, fail) {
+@@ -228,6 +291,7 @@ export function connect(port, mode, fail) {
          }
          raw=null;
        }
@@ -704,7 +735,7 @@ index 8e5d9f9..8952434 100644
        const wait=performance.now();
        if (!epochs.has(id.sequence)) await new Promise(resolve=>wake=resolve);
        s.admission=performance.now()-wait;
-@@ -237,6 +284,10 @@ export function connect(port, mode, fail) {
+@@ -237,6 +301,10 @@ export function connect(port, mode, fail) {
        s.epoch=id.epoch;
        s.delta=Number(delta);
        wake=null;
@@ -715,7 +746,15 @@ index 8e5d9f9..8952434 100644
        const stale=admission.epoch!==id.epoch || ((paced || early) && id.epoch!==generation);
        epochs.delete(id.sequence);
        if (stale) {
-@@ -343,7 +394,11 @@ export function connect(port, mode, fail) {
+@@ -301,6 +369,7 @@ export function connect(port, mode, fail) {
+         if (!packet.direct || local) return;
+         try {
+           if(prepareError) throw prepareError;
++          if(fault) throw fault;
+           if(!enabled) throw Error("retired device");
+           const draw=display.frame(packet,view);
+           s.submittedAt=absolute();
+@@ -343,7 +412,11 @@ export function connect(port, mode, fail) {
              }
              enabled=recovery=false;
              archive=null;
@@ -728,7 +767,7 @@ index 8e5d9f9..8952434 100644
              try {
                const prior=checkpoint.ends.get(id.fields-1)??0;
                for(let i=0;i<prior;i++) restored.replay(checkpoint.chunks[i]);
-@@ -356,6 +411,7 @@ export function connect(port, mode, fail) {
+@@ -356,6 +429,7 @@ export function connect(port, mode, fail) {
                delete packet.raw;
                s.reason=reason=String(error);
                s.recovered=1;
@@ -736,7 +775,7 @@ index 8e5d9f9..8952434 100644
                return send();
              } finally {restored.free()}
            }
-@@ -363,6 +419,11 @@ export function connect(port, mode, fail) {
+@@ -363,6 +437,11 @@ export function connect(port, mode, fail) {
 
          s.critical=performance.now()-submitted;
          return send();
