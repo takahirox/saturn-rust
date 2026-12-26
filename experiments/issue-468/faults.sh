@@ -9,6 +9,7 @@ for at in 30 31 32; do
 done >target/recovery.jsonl
 HELD462=1 AT=31 CASES=prism FAILURES=loss node "$probe" recovery >target/held-loss.jsonl
 node "$probe" boundaries >target/boundaries.jsonl
+node experiments/issue-468/transitions.mjs >target/transitions.jsonl
 for mode in loss invalid context; do
   FAULT460=$mode node "$probe" boundaries observe
 done >target/fault-saves.jsonl

@@ -21,6 +21,13 @@ exec(prior[prior.index("def lab("):prior.index("series, data =")])
 archive = "--archive" in sys.argv
 manifest = dict((name, sha) for sha, name in
                 (line.split() for line in (HERE / "SHA256SUMS").read_text().splitlines()))
+# The original timing and fault windows predate the save correction.
+# Keep their hash checks separate from the corrected regression build.
+current = manifest.copy()
+if archive:
+    for line in (HERE / "pre-fix.sha256").read_text().splitlines():
+        sha, name = line.split()
+        manifest[name] = sha
 series = defaultdict(dict)
 data = defaultdict(list)
 rows, probes, injections, labs = [], [], [], []
@@ -239,7 +246,38 @@ def faults(key, guests, points, kinds=("loss", "context", "invalid")):
     print(key, count, "paired fallback hashes")
 
 
+def transitions():
+    root = HERE if archive else OUT
+    pinned = list(map(json.loads, (root / "sealed.txt").read_text().splitlines()))
+    assert sum(d["fields"] for d in pinned) == 1710
+    assert all(d["checked"] == d["fields"] for d in pinned)
+    assert len([d for d in pinned if d["active"] and d["rows"] and d["replaced"]]) == 13
+    control, *trials = map(json.loads, (root / "transitions.jsonl").read_text().splitlines())
+    assert control["assets"] == dict(worker=current[base+"/web/worker.js"],
+                                     wasm=current[base+"/target/409/pkg/saturn_rust_bg.wasm"])
+    stock, omitted = control["stock"], control["unprimed"]
+    assert [s[0] for s in stock] == list(range(73, 81)) and stock[0][2] == 448
+    assert stock[0][3] != omitted[0][3] and stock[1:] == omitted[1:]
+    assert [d["fault"] for d in trials[:3]] == ["loss", "invalid", "context"]
+    for d in trials[:3]:
+        assert d["at"] == d["recovered"][0] == 73 and d["samples"] == stock
+    assert [d["first"] for d in trials[3:]] == list(range(70, 76))
+    sizes = {72: 8388608, 73: 8388609, 74: 16777216}
+    for d in trials[3:]:
+        assert d["occupied"] == d["peak"] == 2 and d["pending"] == [0, 0, 0]
+        ids = [[d["first"]+i, d["epoch"]+int(i >= 2)] for i in range(18)]
+        assert [r[:2] for r in d["retired"]] == d["credits"] == ids
+        assert [r[2] for r in d["retired"]] == [sizes.get(n, 0) for n, _ in ids[:2]] + [0]*16
+        assert [r[3:] for r in d["retired"][:2]] == [[1, 0, True], [0, 1, True]]
+        assert [r[5] for r in d["retired"][2:]] == [False] + [True]*15
+        assert [r[:2] for r in d["checked"]] == [[n, i+1] for i, (n, _) in enumerate(ids[2:])]
+        assert all(a == b and len(a) == 64 for _, _, a, b in d["checked"])
+        assert len({r[2] for r in d["checked"]}) > 1
+    print("1710 pinned images, 24 post-save and 96 post-reset comparisons")
+
+
 if "--complete" in sys.argv:
+    transitions()
     faults("overflow", ["deep", "parity"], range(29, 34))
     faults("woven", ["parity"], range(72, 75))
     faults("recovery", ["deep", "parity"], range(30, 33))

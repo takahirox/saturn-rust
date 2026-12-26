@@ -1,8 +1,8 @@
 diff --git a/src/bus/video_queue/checkpoint.rs b/src/bus/video_queue/checkpoint.rs
-index 2e1295e..d3b49d2 100644
+index 2e1295e..15e4ee1 100644
 --- a/src/bus/video_queue/checkpoint.rs
 +++ b/src/bus/video_queue/checkpoint.rs
-@@ -111,10 +111,60 @@ impl Checkpoint {
+@@ -111,10 +111,65 @@ impl Checkpoint {
      }
  }
 
@@ -25,6 +25,11 @@ index 2e1295e..d3b49d2 100644
 +}
 +
 +impl Output {
++    #[cfg(target_arch = "wasm32")]
++    pub(crate) fn resident_rows(&self) -> usize {
++        self.0.resident_rows()
++    }
++
 +    pub(crate) fn charge(&self) -> usize {
 +        self.0.charge() + self.1.as_ref().map_or(0, |p| p.charge())
 +    }
@@ -257,10 +262,10 @@ index f36e352..d4a85ce 100644
 +#[cfg(target_arch = "wasm32")]
 +pub(crate) use checkpoint::Output;
 diff --git a/src/vdp2/resident.rs b/src/vdp2/resident.rs
-index 02446bd..434da96 100644
+index 02446bd..b2ea092 100644
 --- a/src/vdp2/resident.rs
 +++ b/src/vdp2/resident.rs
-@@ -930,3 +930,76 @@ impl Vdp2 {
+@@ -930,3 +930,81 @@ impl Vdp2 {
          self.completed_rows = saved.2;
      }
  }
@@ -278,6 +283,11 @@ index 02446bd..434da96 100644
 +
 +#[cfg(any(test, target_arch = "wasm32"))]
 +impl Image {
++    #[cfg(target_arch = "wasm32")]
++    pub(crate) fn resident_rows(&self) -> usize {
++        self.rows.iter().flatten().count()
++    }
++
 +    pub(crate) fn capture(v: &Vdp2, sprites: &Vdp1, field: u64) -> Result<Self, String> {
 +        let size = v.output_dimensions();
 +        let mut rows = Vec::new();
@@ -351,10 +361,10 @@ index df8d007..761b43a 100644
  #[cfg(test)]
  mod rotation_fetch_tests;
 diff --git a/src/wasm.rs b/src/wasm.rs
-index 9958eee..a772f46 100644
+index 9958eee..56a23f6 100644
 --- a/src/wasm.rs
 +++ b/src/wasm.rs
-@@ -1290,3 +1290,27 @@ impl VideoCheckpoint {
+@@ -1290,3 +1290,31 @@ impl VideoCheckpoint {
          }
      }
  }
@@ -365,6 +375,10 @@ index 9958eee..a772f46 100644
 +#[cfg(feature = "video-worker")]
 +#[wasm_bindgen]
 +impl VideoOutput {
++    pub fn resident_rows(&self) -> usize {
++        self.0.resident_rows()
++    }
++
 +    pub fn charge(&self) -> usize {
 +        self.0.charge()
 +    }
@@ -554,7 +568,7 @@ index 9a8dc83..dabe1bc 100644
        }
      };
 diff --git a/web/worker.js b/web/worker.js
-index 3a9a697..6b46332 100644
+index 3a9a697..eb4bac3 100644
 --- a/web/worker.js
 +++ b/web/worker.js
 @@ -9,6 +9,9 @@ export function connect(port, mode, fail, VideoCheckpoint) {
@@ -563,11 +577,18 @@ index 3a9a697..6b46332 100644
    const pool=[];
 +  const seal=mode.includes("seal");
 +  const single=mode.includes("single");
-+  let pinned=0, compact;
++  let pinned=0, compact, lastSealed;
    // One immutable base per outstanding segment. A later field may
    // append chunks but cannot recycle a slot before FIFO retirement.
    function rotate(renderer) {
-@@ -237,6 +240,10 @@ export function connect(port, mode, fail, VideoCheckpoint) {
+@@ -231,12 +234,16 @@ export function connect(port, mode, fail, VideoCheckpoint) {
+   return {
+     ready,
+     invalidate(){
+-      archive=previous=null;
++      lastSealed=archive=previous=null;
+       releaseShadow();
+       atBoundary=true;
      },
      remember(renderer,bytes){
        if(!recovery) return;
@@ -578,7 +599,16 @@ index 3a9a697..6b46332 100644
        if(shadow) return stream(bytes);
        // Snapshot at a chunk boundary. Outstanding slots retain their
        // earlier snapshot and immutable chunk prefix until FIFO release.
-@@ -320,6 +327,18 @@ export function connect(port, mode, fail, VideoCheckpoint) {
+@@ -278,6 +285,8 @@ export function connect(port, mode, fail, VideoCheckpoint) {
+       await Promise.all(prefix);
+       prefix=[]; stats={}; partial=false;
+       await retirement;
++      // Force a full upload after observation, but a save leaves the
++      // sealed predecessor intact until an epoch or owner change.
+       previous=null;
+     },
+     async present(renderer, id, width, height, meta, reference) {
+@@ -320,6 +329,23 @@ export function connect(port, mode, fail, VideoCheckpoint) {
          } else s.archiveBytes=checkpoint.base.byteLength+checkpoint.bytes;
        }
        const prime=previous?.fields===id.fields-1 && previous.epoch===id.epoch;
@@ -587,7 +617,12 @@ index 3a9a697..6b46332 100644
 +      let image;
 +      if (seal && recovery && captured) {
 +        const start=performance.now();
-+        image=renderer.freeze_output(!!prime);
++        // An admission can announce a new epoch after its first seal.
++        // Check the two field identities directly, independent of admission.
++        const continuous=lastSealed?.epoch===id.epoch &&
++          lastSealed.sequence+1===id.sequence && lastSealed.fields+1===id.fields;
++        image=renderer.freeze_output(continuous);
++        lastSealed=id;
 +        s.streamImage=image.charge();
 +        pinned+=s.streamImage;
 +        s.pooled=pinned;
@@ -597,7 +632,7 @@ index 3a9a697..6b46332 100644
        const jobs=prefix;
        prefix=[]; stats={};
        const consecutive=previous && previous.sequence+1===id.sequence && previous.epoch===id.epoch &&
-@@ -338,7 +357,14 @@ export function connect(port, mode, fail, VideoCheckpoint) {
+@@ -338,7 +364,14 @@ export function connect(port, mode, fail, VideoCheckpoint) {
            s.wasmBytes=self.packetMemory.buffer.byteLength;
            // The early queue write consumes the borrowed bytes before
            // replay can grow memory. A deferred upload needs its own copy.
@@ -613,7 +648,7 @@ index 3a9a697..6b46332 100644
          } else raw=renderer.resident_field(!consecutive);
        }
        s.pack=performance.now()-start;
-@@ -347,7 +373,7 @@ export function connect(port, mode, fail, VideoCheckpoint) {
+@@ -347,7 +380,7 @@ export function connect(port, mode, fail, VideoCheckpoint) {
        s.available=absolute();
        let header=raw?.[0];
        let prepareError;
@@ -622,7 +657,7 @@ index 3a9a697..6b46332 100644
          partial=true;
          s.beforeAdmitMessage=Number(!epochs.has(id.sequence));
          try {
-@@ -359,7 +385,7 @@ export function connect(port, mode, fail, VideoCheckpoint) {
+@@ -359,7 +392,7 @@ export function connect(port, mode, fail, VideoCheckpoint) {
          }
          raw=null;
        }
@@ -631,7 +666,7 @@ index 3a9a697..6b46332 100644
        const ahead=retiring;
        const priorCanvas=canvasTail;
        const turn=Promise.withResolvers();
-@@ -375,12 +401,13 @@ export function connect(port, mode, fail, VideoCheckpoint) {
+@@ -375,12 +408,13 @@ export function connect(port, mode, fail, VideoCheckpoint) {
          s.admittedAt=absolute();
          const admission=epochs.get(id.sequence);
          s.pageAdmittedAt=admission.pageAdmittedAt;
@@ -646,7 +681,7 @@ index 3a9a697..6b46332 100644
            await display.opportunity(s);
          const stale=admission.epoch!==id.epoch || ((paced || early) && id.epoch!==generation);
          epochs.delete(id.sequence);
-@@ -468,7 +495,7 @@ export function connect(port, mode, fail, VideoCheckpoint) {
+@@ -468,7 +502,7 @@ export function connect(port, mode, fail, VideoCheckpoint) {
            if (jobs.length) await Promise.all([...jobs,draw]);
            else await draw;
          } catch (error) {
@@ -655,7 +690,7 @@ index 3a9a697..6b46332 100644
              // A synchronous canvas/encoding failure can leave the scope
              // open. Never close a newer slot's validation scope.
              await display.abort(s);
-@@ -496,7 +523,7 @@ export function connect(port, mode, fail, VideoCheckpoint) {
+@@ -496,7 +530,7 @@ export function connect(port, mode, fail, VideoCheckpoint) {
        retirement=retirement.then(()=>done).then(result=>{
          if(packet.direct && (fault || result)){
            const error=fault??=result;
@@ -664,7 +699,7 @@ index 3a9a697..6b46332 100644
              // The live renderer can already be at the next field. Prime
              // its own presenter once before continuing in software.
              if(enabled){
-@@ -508,8 +535,13 @@ export function connect(port, mode, fail, VideoCheckpoint) {
+@@ -508,8 +542,13 @@ export function connect(port, mode, fail, VideoCheckpoint) {
              enabled=recovery=false;
              archive=null;
              releaseShadow();
@@ -679,7 +714,7 @@ index 3a9a697..6b46332 100644
                s.restoreLinear=self.packetMemory.buffer.byteLength;
                packet.pixels=frozenPixels;
                packet.direct=false;
-@@ -545,6 +577,10 @@ export function connect(port, mode, fail, VideoCheckpoint) {
+@@ -545,6 +584,10 @@ export function connect(port, mode, fail, VideoCheckpoint) {
          s.critical=performance.now()-submitted;
          return send();
        }).finally(()=>{

@@ -33,10 +33,13 @@ changes to the corrected flow tree. It also includes a wire-only control.
   field. At the exact frame marker, freeze the completed scanout by cloning
   the vector of immutable row references and packing only uncovered
   software lines. A progressive image needs no predecessor. For woven
-  output also retain the preceding raw image on continuity. A reset
-  replaces the owner, a restore starts without history, and the existing
-  presenter checks field number and size. A snapshot never points to a
-  chain of previous snapshots. On failure, realize rows from their
+  output also retain the preceding raw image on continuity. The corrected
+  worker tracks sealed identities separately from upload reuse. A save
+  forces a fresh upload but preserves the predecessor across the drain.
+  Epoch, sequence or field discontinuities break the pair. Reset and
+  restore replace the owner, and the presenter checks field number and
+  size. A snapshot never points to a chain of previous snapshots.
+  On failure, realize rows from their
   own latched front, bitmap, palette, tables and registers, prime from
   the prior raw picture, then present the current one. There is no journal
   rotation, mid-field checkpoint or duplicate replay in this arm. Save and
@@ -168,8 +171,24 @@ The faster recovery also did not consistently beat software.
   compares two independent builds over 1,710 fields with original guests
   and test fixtures. It checks register sets, held state at the video
   boundary, clocks, PCM, renderer and board bytes, presentation and
-  restored continuity. It additionally realizes every sealed output
-  after later guest work, including owner replacements.
+  restored continuity. The corrected probe freezes before checkpoint,
+  save or framebuffer readback can resolve rows. It checks the actual
+  pinned row count against the packet count and defers realization
+  through the next replay or final owner release. Across 1,572 active
+  fields it retained 344,558 row references. On 182 of those fields
+  the renderer was replaced before realization.
+* [Transition trials](../experiments/issue-468/transitions.jsonl) saved
+  after sequence 72 and failed the next woven draw. Restoring the old
+  history flag changed the first hash. With the correction, all eight
+  hashes through sequence 80 matched software for each of device loss,
+  invalid encoding and canvas unconfiguration. Six reset trials held
+  consecutive pairs starting at 70 through 75 around the 8 MiB,
+  8 MiB + 1 and 16 MiB injections at 72–74. Each delayed the first
+  completion and withheld the second PCM admission until reset with
+  both slots occupied. The first draw retired before the cancellation,
+  both stale callbacks were suppressed, credits stayed ordered and all
+  queues drained. All 96 subsequent native Clean readbacks matched the
+  independent software renderer, including changed images.
 * [Limits](../experiments/issue-468/limits.mjs) compares saved renderer
   and boundary bytes. Tested 8 MiB, 8 MiB + 1, 16 MiB, 65,537 tiny
   envelopes, a subview of a 16 MiB backing store, partial writes, reset,
@@ -415,7 +434,11 @@ at this Run's input `5f89102c83de2b7d57a02a64a37d508f51294f26`.
 Rebuilt the frozen controls including #462, corrected #464, #466 and
 software. Matched the previous manifest and verified the candidate
 Wasm and generated JS against a second build. The [asset manifest](../experiments/issue-468/SHA256SUMS)
-pins the files, including the additional Clean shader host variant.
+pins the corrected files, including the additional Clean shader host variant.
+The original performance and fault records use the
+[earlier hashes](../experiments/issue-468/pre-fix.sha256) for the three
+changed assets. The corrected worker and Wasm row counter were tested
+separately. The original 489-window archive remains unchanged.
 PGO reported stale counts. Used Apple M4 Max, macOS 27.2.1, headless
 Chrome 159.0.8154.113 with GPU enabled, non-fallback apple/metal-3,
 Node 26.12.1, Playwright 1.58.2, Rust 1.100.0, wasm-bindgen 0.2.129
@@ -427,7 +450,11 @@ from the repository root with Python and the adjacent #462 and #466
 reducers. JSON lines are pairs of series name and original result.
 The [main CSV](../experiments/issue-468/results468.csv) has one row
 per integrated trial. Retain sequence arrays and actual hashes in the
-raw records. Worker prefixes, marker, injection and diagnostic hooks
+raw records. The archive check also reads `sealed.txt` and
+`transitions.jsonl`. In the latter, each retirement records sequence,
+epoch, injected bytes, completion, cancellation and continuity. The
+checked rows pair sequence and field with Clean and software hashes.
+Worker prefixes, marker, injection and diagnostic hooks
 can change served assets. Quantiles use nearest rank. Read timeline,
 PCM, dependencies, observer and phase arrays as in #466. Ownership
 appends replay, pack, reserve estimate, opportunity wait, copied staging

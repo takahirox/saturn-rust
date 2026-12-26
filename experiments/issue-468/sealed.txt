@@ -1,18 +1,18 @@
-{ name: 'prism', fields: 128, active: 110, checked: 128 }
-{ name: 'stress', fields: 128, active: 110, checked: 128 }
-{ name: 'deep', fields: 128, active: 110, checked: 128 }
-{ name: 'wide', fields: 128, active: 110, checked: 128 }
-{ name: 'byte', fields: 128, active: 110, checked: 128 }
-{ name: 'index', fields: 128, active: 110, checked: 128 }
-{ name: 'sparse', fields: 128, active: 110, checked: 128 }
-{ name: 'cycle', fields: 128, active: 110, checked: 128 }
-{ name: 'mixed', fields: 128, active: 110, checked: 128 }
-{ name: 'size', fields: 128, active: 110, checked: 128 }
-{ name: 'parity', fields: 128, active: 110, checked: 128 }
-{ name: 'lab', fields: 128, active: 114, checked: 128 }
-{ name: 'rotate', fields: 128, active: 114, checked: 128 }
-{ name: 'rotation-fetch-tile', fields: 8, active: 0, checked: 8 }
-{ name: 'rotation-fetch-rbg1', fields: 8, active: 0, checked: 8 }
-{ name: 'sprite-interlace', fields: 12, active: 0, checked: 12 }
-{ name: 'sprite-rotation16', fields: 8, active: 0, checked: 8 }
-{ name: 'tiles', fields: 10, active: 0, checked: 10 }
+{"name":"prism","fields":128,"active":120,"checked":128,"rows":26470,"replaced":14}
+{"name":"stress","fields":128,"active":120,"checked":128,"rows":26470,"replaced":14}
+{"name":"deep","fields":128,"active":120,"checked":128,"rows":26470,"replaced":14}
+{"name":"wide","fields":128,"active":120,"checked":128,"rows":26470,"replaced":14}
+{"name":"byte","fields":128,"active":120,"checked":128,"rows":26470,"replaced":14}
+{"name":"index","fields":128,"active":120,"checked":128,"rows":26470,"replaced":14}
+{"name":"sparse","fields":128,"active":120,"checked":128,"rows":26470,"replaced":14}
+{"name":"cycle","fields":128,"active":120,"checked":128,"rows":26470,"replaced":14}
+{"name":"mixed","fields":128,"active":120,"checked":128,"rows":26382,"replaced":14}
+{"name":"size","fields":128,"active":120,"checked":128,"rows":23568,"replaced":14}
+{"name":"parity","fields":128,"active":120,"checked":128,"rows":26400,"replaced":14}
+{"name":"lab","fields":128,"active":126,"checked":128,"rows":28224,"replaced":14}
+{"name":"rotate","fields":128,"active":126,"checked":128,"rows":28224,"replaced":14}
+{"name":"rotation-fetch-tile","fields":8,"active":0,"checked":8,"rows":0,"replaced":0}
+{"name":"rotation-fetch-rbg1","fields":8,"active":0,"checked":8,"rows":0,"replaced":0}
+{"name":"sprite-interlace","fields":12,"active":0,"checked":12,"rows":0,"replaced":0}
+{"name":"sprite-rotation16","fields":8,"active":0,"checked":8,"rows":0,"replaced":0}
+{"name":"tiles","fields":10,"active":0,"checked":10,"rows":0,"replaced":0}
