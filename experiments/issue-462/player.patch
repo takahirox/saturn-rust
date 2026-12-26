@@ -1,0 +1,763 @@
+diff --git a/src/bus/video_queue/checkpoint.rs b/src/bus/video_queue/checkpoint.rs
+new file mode 100644
+index 0000000..3e9961e
+--- /dev/null
++++ b/src/bus/video_queue/checkpoint.rs
+@@ -0,0 +1,101 @@
++// Private same-build snapshots. Detach bulk planes only while serializing
++// the small scalar state. No callbacks or guest execution in this interval.
++use super::Renderer;
++
++#[derive(Default)]
++pub(crate) struct Checkpoint {
++    planes: [Vec<u8>; 7],
++    header: Vec<u8>,
++    rows: crate::vdp2::FrozenRows,
++}
++
++impl Renderer {
++    fn swap_planes(&mut self, planes: &mut [Vec<u8>; 7]) {
++        let [front, back] = &mut self.sprites.buffers;
++        let video = &mut self.video;
++        let mut absent = Vec::new();
++        let done = video
++            .completed
++            .as_mut()
++            .and_then(|r| r.as_mut().ok())
++            .unwrap_or(&mut absent);
++        for (plane, slot) in [
++            &mut self.sprites.vram,
++            front,
++            back,
++            &mut video.vram,
++            &mut video.cram,
++            &mut video.scanning,
++            done,
++        ]
++        .into_iter()
++        .zip(planes)
++        {
++            std::mem::swap(plane, slot);
++        }
++    }
++}
++
++impl Checkpoint {
++    pub(crate) fn seal(&mut self, live: &mut Renderer) -> [usize; 3] {
++        let mut bulk = Default::default();
++        live.swap_planes(&mut bulk);
++        self.header.clear();
++        let status = bincode::serialize_into(&mut self.header, &*live);
++        live.swap_planes(&mut bulk);
++        status.unwrap();
++        let bytes = live.video.freeze_rows(&mut self.rows);
++        [self.header.len(), self.header.capacity(), bytes]
++    }
++    pub(crate) fn update(&mut self, live: &mut Renderer) -> [usize; 3] {
++        let mut bulk = Default::default();
++        live.swap_planes(&mut bulk);
++        let mut compared = 0;
++        let mut copied = 0;
++        let mut allocated = 0;
++        for (src, dst) in bulk.iter().zip(&mut self.planes) {
++            if src.len() != dst.len() {
++                dst.clone_from(src);
++                copied += src.len();
++            } else {
++                for (s, d) in src.chunks(4096).zip(dst.chunks_mut(4096)) {
++                    compared += s.len();
++                    if s != d {
++                        d.copy_from_slice(s);
++                        copied += s.len();
++                    }
++                }
++            }
++            allocated += dst.capacity();
++        }
++        live.swap_planes(&mut bulk);
++        [compared, copied, allocated]
++    }
++    pub(crate) fn restore(&self) -> Renderer {
++        let mut renderer: Renderer = bincode::deserialize(&self.header).unwrap();
++        renderer.swap_planes(&mut self.planes.clone());
++        renderer.video.thaw_rows(&self.rows);
++        renderer.video.resolve_all();
++        renderer
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::Renderer;
++    use crate::bus::video_queue::Checkpoint;
++    #[test]
++    fn sealed_pages_survive_live_mutation_and_reuse() {
++        let mut r = Renderer::default();
++        let mut c = Checkpoint::default();
++        for i in [0, 4095, 4096, 524287] {
++            let expected = bincode::serialize(&r).unwrap();
++            c.seal(&mut r);
++            c.update(&mut r);
++            assert_eq!(c.update(&mut r)[1], 0);
++            r.video.vram[i] ^= 1;
++            assert!(bincode::serialize(&c.restore()).unwrap() == expected);
++            assert_eq!(c.update(&mut r)[1], 4096);
++        }
++    }
++}
+diff --git a/src/bus/video_queue.rs b/src/bus/video_queue.rs
+index 58cd4f1..f36e352 100644
+--- a/src/bus/video_queue.rs
++++ b/src/bus/video_queue.rs
+@@ -716,3 +716,8 @@ impl Journal {
+
+ #[cfg(test)]
+ mod tests;
++
++#[cfg(any(test, target_arch = "wasm32"))]
++mod checkpoint;
++#[cfg(any(test, target_arch = "wasm32"))]
++pub(crate) use checkpoint::Checkpoint;
+diff --git a/src/vdp1.rs b/src/vdp1.rs
+index 618df92..9ccd056 100644
+--- a/src/vdp1.rs
++++ b/src/vdp1.rs
+@@ -444,7 +444,7 @@ pub struct Vdp1 {
+     display_journal: Option<FrontJournal>,
+     #[serde(with = "serde_bytes")]
+     pub vram: Vec<u8>,
+-    buffers: [Vec<u8>; 2],
++    pub(crate) buffers: [Vec<u8>; 2],
+     draw: usize,
+     tvmr: u16,
+     fbcr: u16,
+diff --git a/src/vdp2/resident.rs b/src/vdp2/resident.rs
+index b5b37c9..ea2985c 100644
+--- a/src/vdp2/resident.rs
++++ b/src/vdp2/resident.rs
+@@ -22,6 +22,8 @@ type Slot = Option<Arc<Row>>;
+
+ #[derive(Default)]
+ struct Sent {
++    color: bool,
++    prefix_bytes: usize,
+     rows: Vec<Slot>,
+     software: Vec<Vec<u8>>,
+     // Packet-local byte-indexed CRAM + register image. Never refer to
+@@ -37,6 +39,9 @@ pub(crate) struct Resident {
+     pub delta: bool,
+     pub indexed: bool,
+     pub byte_index: bool,
++    pub color: bool,
++    #[cfg(target_arch = "wasm32")]
++    pub direct: bool,
+     #[cfg(target_arch = "wasm32")]
+     pub arena: Vec<u8>,
+     pub(super) scanning: Vec<Slot>,
+@@ -86,7 +91,11 @@ impl Sent {
+             let base = base.filter(|r| r.bitmap.len() == row.bitmap.len());
+             let end = if byte { 512 } else { row.bitmap.len() };
+             let a = Self::span(base.map(|r| &r.bitmap[..end]), &row.bitmap[..end]);
+-            let b = Self::span(base.map(|r| r.front.as_slice()), &row.front);
++            let mut b = Self::span(base.map(|r| r.front.as_slice()), &row.front);
++            let clear = self.color && !b.is_empty() && row.front.iter().all(|&v| v == 0);
++            if clear {
++                b = 0..0;
++            }
+             let latch = base.is_none_or(|r| {
+                 r.registers != row.registers
+                     || r.tables.back != row.tables.back
+@@ -100,11 +109,13 @@ impl Sent {
+                         && r.bitmap[512..] == row.bitmap[512..]
+                 });
+             let tag = y as u32
++                | (u32::from(clear) << 26)
+                 | (u32::from(byte) << 28)
+                 | (u32::from(shared) << 27)
+                 | (u32::from(row.rotation) << 30);
+             if delta {
+-                if !latch
++                if !clear
++                    && !latch
+                     && a.is_empty()
+                     && b.is_empty()
+                     && base.is_some_and(|r| r.rotation == row.rotation)
+@@ -127,7 +138,10 @@ impl Sent {
+             } else if latch {
+                 if byte {
+                     // The first byte of a sealed packet is the parity marker.
+-                    self.shared = Some((row.clone(), ((packet.len() - 1) / 4) as u32));
++                    self.shared = Some((
++                        row.clone(),
++                        ((packet.len() - 1 - self.prefix_bytes) / 4) as u32,
++                    ));
+                     packet.extend_from_slice(&row.bitmap[512..]);
+                 }
+                 for reg in row.registers {
+@@ -208,7 +222,12 @@ impl Resident {
+                 v.cram[..512].copy_from_slice(&row.bitmap[512..]);
+             } else if row.registers[0x28 / 2] & 255 == 2 {
+                 v.vram[row.address..row.address + 256].copy_from_slice(&row.bitmap[..256]);
+-                v.cram[..32].copy_from_slice(&row.bitmap[256..288]);
++                let n = if row.registers[7] & 0x3000 == 0x2000 {
++                    64
++                } else {
++                    32
++                };
++                v.cram[..n].copy_from_slice(&row.bitmap[256..256 + n]);
+             } else {
+                 v.vram[row.address..row.address + width * 2].copy_from_slice(&row.bitmap);
+             }
+@@ -259,6 +278,13 @@ impl Vdp2 {
+         let mut packet = Vec::new();
+         r.sent[slot].shared = None;
+         packet.clear();
++        r.sent[slot].color = r.color;
++        #[cfg(target_arch = "wasm32")]
++        if r.direct {
++            // Reserve a right-aligned compact directory before the payload.
++            r.sent[slot].prefix_bytes = 450 * 4;
++            packet.resize(450 * 4, 0);
++        }
+         packet.push(1 + self.completed_rows.map_or(0, |p| p as u8 + 1));
+         for (y, line) in pixels.chunks_exact(width * 4).enumerate() {
+             let row = r.completed.get(y).unwrap_or(&None);
+@@ -412,9 +438,10 @@ impl Vdp2 {
+         };
+         // 512-dot NBG0 bitmap, bank zero, RGB555 CRAM, no special priority.
+         let byte = self.resident.byte_index && self.resident.delta && self.word(0x28) & 255 == 0x12;
++        let rgba = self.resident.color && !byte && self.word(0xe) & 0x3000 == 0x2000;
+         let indexed = self.resident.indexed
+             && (byte || self.word(0x28) & 255 == 2)
+-            && self.word(0xe) & 0x3000 == 0
++            && (rgba || self.word(0xe) & 0x3000 == 0)
+             && self.word(0x2c) & 255 == 0
+             && self.word(0xe4) & 7 == 0
+             && self.word(0xec) == 0;
+@@ -475,7 +502,8 @@ impl Vdp2 {
+         } else if indexed {
+             let start = sy * 256;
+             plane[..256].copy_from_slice(&self.vram[start..start + 256]);
+-            plane[256..288].copy_from_slice(&self.cram[..32]);
++            let n = if rgba { 64 } else { 32 };
++            plane[256..256 + n].copy_from_slice(&self.cram[..n]);
+             (start, &plane[..width * 2])
+         } else {
+             let start = sy * 1024 + sx * 2;
+@@ -618,23 +646,30 @@ mod tests {
+     #[test]
+     fn indexed_beam_owns_vram_and_cram() {
+         for (format, stride) in [(2, 256), (0x12, 512)] {
+-            check_indexed(format, stride);
++            check_indexed(format, stride, 0);
++            if format == 2 {
++                check_indexed(format, stride, 0x2000);
++            }
+         }
+     }
+-    fn check_indexed(format: u16, stride: usize) {
++    fn check_indexed(format: u16, stride: usize, ramctl: u16) {
+         let mut a = display();
+         let mut b = display();
+         b.resident.enabled = true;
+         b.resident.indexed = true;
+         b.resident.delta = true;
+         b.resident.byte_index = true;
++        b.resident.color = true;
+         let s = Vdp1::default();
+         for y in 0..224 {
+             for v in [&mut a, &mut b] {
++                v.write16(VDP2 + 14, ramctl).unwrap();
+                 v.write16(VDP2 + 0x28, format).unwrap();
+                 v.write16(VDP2 + 0xec, 0).unwrap();
+                 v.write16(VDP2 + 0x70, (y as u16 & 63) * 2).unwrap();
+-                v.cram[..512].fill(y as u8);
++                for (i, c) in v.cram[..512].iter_mut().enumerate() {
++                    *c = (y + i) as u8;
++                }
+                 v.begin_scanline(y);
+             }
+             a.scanline(&s, y);
+@@ -864,3 +899,34 @@ mod tests {
+         assert!(!v.capture_row(&s, 0));
+     }
+ }
++
++#[cfg(any(test, target_arch = "wasm32"))]
++#[derive(Default)]
++pub(crate) struct FrozenRows(Vec<Slot>, Vec<Slot>, Option<usize>);
++#[cfg(any(test, target_arch = "wasm32"))]
++impl Vdp2 {
++    pub(crate) fn freeze_rows(&self, saved: &mut FrozenRows) -> usize {
++        saved.0.clone_from(&self.resident.scanning);
++        saved.1.clone_from(&self.resident.completed);
++        saved.2 = self.completed_rows;
++        // Charge both arcs even when scanning and completed alias.
++        (saved.0.capacity() + saved.1.capacity()) * size_of::<Slot>()
++            + saved
++                .0
++                .iter()
++                .chain(&saved.1)
++                .flatten()
++                .map(|r| {
++                    size_of::<Row>()
++                        + 2 * size_of::<usize>()
++                        + r.bitmap.capacity()
++                        + r.front.capacity()
++                })
++                .sum::<usize>()
++    }
++    pub(crate) fn thaw_rows(&mut self, saved: &FrozenRows) {
++        self.resident.scanning.clone_from(&saved.0);
++        self.resident.completed.clone_from(&saved.1);
++        self.completed_rows = saved.2;
++    }
++}
+diff --git a/src/vdp2.rs b/src/vdp2.rs
+index 82200f9..df8d007 100644
+--- a/src/vdp2.rs
++++ b/src/vdp2.rs
+@@ -19,6 +19,8 @@ mod retained;
+ pub(crate) use retained::RetainedRows;
+ #[cfg(any(test, feature = "video-worker"))]
+ mod resident;
++#[cfg(any(test, all(feature = "video-worker", target_arch = "wasm32")))]
++pub(crate) use resident::FrozenRows;
+ mod rotation;
+ #[cfg(test)]
+ mod rotation_fetch_tests;
+@@ -58,7 +60,7 @@ pub struct Vdp2 {
+     external_latched: Cell<bool>,
+     #[serde(with = "serde_bytes")]
+     pub(crate) scanning: Vec<u8>,
+-    completed: Option<Result<Vec<u8>, String>>,
++    pub(crate) completed: Option<Result<Vec<u8>, String>>,
+     /// Parity of the rows the completed field wrote into a double-density
+     /// frame. Presentation only; a restored renderer learns it from its next
+     /// field.
+diff --git a/src/wasm.rs b/src/wasm.rs
+index e297075..9958eee 100644
+--- a/src/wasm.rs
++++ b/src/wasm.rs
+@@ -549,6 +549,14 @@ impl VideoRenderer {
+         r.indexed = indexed;
+         r.sampled_rotation = rotation;
+     }
++    pub fn resolve_checkpoint(&mut self) {
++        self.inner.resident().resolve_all();
++    }
++    pub fn options462(&mut self, color: bool, direct: bool) {
++        let r = &mut self.inner.resident().resident;
++        r.color = color;
++        r.direct = direct;
++    }
+     pub fn byte_index(&mut self) {
+         self.inner.resident().resident.byte_index = true;
+     }
+@@ -1255,3 +1263,30 @@ impl Emulator {
+         self.machine.region_probe().to_vec()
+     }
+ }
++
++#[cfg(feature = "video-worker")]
++#[wasm_bindgen]
++#[derive(Default)]
++pub struct VideoCheckpoint(crate::bus::video_queue::Checkpoint);
++#[cfg(feature = "video-worker")]
++#[wasm_bindgen]
++impl VideoCheckpoint {
++    #[wasm_bindgen(constructor)]
++    pub fn new() -> Self {
++        Self::default()
++    }
++    pub fn seal(&mut self, renderer: &mut VideoRenderer) -> Vec<u32> {
++        self.0.seal(&mut renderer.inner).map(|x| x as u32).to_vec()
++    }
++    pub fn update(&mut self, renderer: &mut VideoRenderer) -> Vec<u32> {
++        self.0
++            .update(&mut renderer.inner)
++            .map(|x| x as u32)
++            .to_vec()
++    }
++    pub fn restore(&self) -> VideoRenderer {
++        VideoRenderer {
++            inner: self.0.restore(),
++        }
++    }
++}
+diff --git a/web/display.js b/web/display.js
+index ddedb03..864306a 100644
+--- a/web/display.js
++++ b/web/display.js
+@@ -74,7 +74,8 @@ export async function createDisplay(canvas, mode) {
+   const tiles=mode.includes("tile");
+   const compact=mode.includes("arena") || tiles;
+   const slots=22*56;
+-  const staging=compact && new Uint32Array(capacity/4+450+slots);
++  const lean=mode.includes("lean");
++  const staging=compact && !lean && new Uint32Array(capacity/4+450+slots);
+   const pop=new Uint8Array(256);
+   for(let i=1;i<256;i++) pop[i]=pop[i>>1]+(i&1);
+   const masks=tiles && new Uint8Array(slots);
+@@ -88,7 +89,7 @@ export async function createDisplay(canvas, mode) {
+     compute:{module:await compile(layout(unpack)),entryPoint:"main"}});
+   const storage=size=>device.createBuffer({size,usage:GPUBufferUsage.STORAGE|GPUBufferUsage.COPY_DST});
+   const offsets=new Uint32Array(449);
+-  let buffers=compact?staging.byteLength:delta?capacity+offsets.byteLength:size;
++  let buffers=lean?capacity+1800:compact?staging.byteLength:delta?capacity+offsets.byteLength:size;
+   const compute = await device.createComputePipelineAsync({layout:"auto",
+     compute:{module:await compile(delta?layout(fused?fuse(unpack,decoder):tiles?tiled(decoder):decoder):code), entryPoint:"main"}});
+   const module = device.createShaderModule({code:shader});
+@@ -225,6 +226,7 @@ export async function createDisplay(canvas, mode) {
+     const textures=writes.get(s);
+     if (!textures.has(rgb)) textures.set(rgb,new Set());
+     const rows=textures.get(rgb);
++    const validationStart=now();
+     const records=new DataView(bytes.buffer,bytes.byteOffset,bytes.byteLength);
+     if(tiles) masks.fill(0);
+     function mark(y,first,end) {
+@@ -250,6 +252,7 @@ export async function createDisplay(canvas, mode) {
+         for(const v of [a,b]) if((v&65535)+(v>>>16)>rgb.w/2) throw Error("bad span");
+         const latch=(tag>>>29)&1;
+         const indexed8=(tag>>>28)&1, ref=(tag>>>27)&1;
++        if(tag&0x04000000) add(s,"clears");
+         if(indexed8) add(s,"byteRows");
+         if(ref) add(s,"shared");
+         if(mode.includes("index") && !indexed8 && latch && !(tag&0x40000000)
+@@ -273,7 +276,19 @@ export async function createDisplay(canvas, mode) {
+     const start=now();
+     let bins=0;
+     let shared;
+-    if(compact) {
++    s.scanMs=start-validationStart;
++    if(lean){
++      // Right-align the variable directory inside the reserved Wasm
++      // prefix. The parity byte has already been consumed by the owner.
++      const base=2+count;
++      const packet=new DataView(bytes.buffer,bytes.byteOffset-base*4,base*4+bytes.length);
++      packet.setUint32(0,rgb.w,true);
++      packet.setUint32(4,base,true);
++      for(let i=0;i<count;i++) packet.setUint32(8+4*i,base+offsets[i],true);
++      queue.writeBuffer(input,0,packet);
++      add(s,"indices",base*4);
++      s.staging=0;
++    } else if(compact) {
+       if(tiles) for(let i=0;i<slots;i++) if(masks[i]){
+         staging[2+count+bins++]=((i/22|0)<<19)|((i%22)<<8)|masks[i];
+         add(s,"tileRows",pop[masks[i]]);
+@@ -394,7 +409,34 @@ export async function createDisplay(canvas, mode) {
+     if (rgba.length!==packet.oracle.length || rgba.some((v,i)=>v!==packet.oracle[i]))
+       throw Error("source mismatch "+packet.sequence);
+   }
+-  let acquired;
++  let acquired, pendingOpportunity;
++  // A page rAF is a scheduling hint only. Bound waits if rendering
++  // opportunities disappear while hidden. No queue token is released.
++  function markCanvas(s){
++    if(!mode.includes("local")) return;
++    const gate=Promise.withResolvers();
++    pendingOpportunity=gate;
++    const finish=()=>{
++      if(pendingOpportunity===gate) pendingOpportunity=null;
++      gate.resolve();
++    };
++    gate.submitted=s.drawSubmit;
++    gate.finish=finish;
++    gate.timer=setTimeout(finish,24);
++  }
++  function pulse(time){
++    if(pendingOpportunity && time>pendingOpportunity.submitted+0.31){
++      clearTimeout(pendingOpportunity.timer);
++      const finish=pendingOpportunity.finish;
++      setTimeout(finish,0);
++    }
++  }
++  async function opportunity(s){
++    if(!pendingOpportunity) return;
++    const start=now();
++    await pendingOpportunity.promise;
++    s.waitOpportunity=now()-start;
++  }
+   async function frame(packet, view, redraw=false) {
+     const {stats:s, width:w, height:h, raw, pixels, sequence}=packet;
+     const a=adapter.info;
+@@ -498,6 +540,7 @@ export async function createDisplay(canvas, mode) {
+     s.drawBegin=performance.timeOrigin+now();
+     const done=submit(encoder,s);
+     s.drawSubmit=performance.timeOrigin+now();
++    markCanvas(s);
+     const pending=packet.oracle && Promise.withResolvers();
+     if(pending){
+       verified=pending.promise;
+@@ -540,5 +583,5 @@ export async function createDisplay(canvas, mode) {
+   async function abort(s){
+     if(open===s) await fence(s).catch(()=>{});
+   }
+-  return {prefix,frame,fence,abort,redraw:view=>last && frame({stats:{}},view,true)};
++  return {prefix,frame,fence,abort,opportunity,pulse,redraw:view=>last && frame({stats:{}},view,true)};
+ }
+diff --git a/web/page.js b/web/page.js
+index 226bb07..9f25e86 100644
+--- a/web/page.js
++++ b/web/page.js
+@@ -41,7 +41,18 @@ export function attach(port, receive, fail, mode, current) {
+       port.postMessage({type:"init",surface},surface?[surface]:[]);
+     } catch(error) {port.postMessage({type:"init",error:String(error)})}
+   }
++  // A nested worker cannot request its own animation callback here.
++  // At most one outstanding clock sample. Independent of field credits.
++  let pending=false;
++  if(mode.includes("local")) requestAnimationFrame(function pulse(){
++    if(!pending){
++      pending=true;
++      port.postMessage({type:"pulse",time:performance.timeOrigin+performance.now()});
++    }
++    requestAnimationFrame(pulse);
++  });
+   port.onmessage=event=>{
++    if(event.data.type==="sampled"){pending=false;return;}
+     const packet=event.data;
+     if(packet.type==="request"){
+       const {sequence,epoch}=packet;
+diff --git a/web/resident.js b/web/resident.js
+index 1d27dad..3521cb5 100644
+--- a/web/resident.js
++++ b/web/resident.js
+@@ -103,6 +103,9 @@ fn main(@builtin(workgroup_id) group:vec3u,@builtin(local_invocation_index) i:u3
+     for(var x=i;x<w;x+=64){records[dst+1+x]=packet[off+1+x];}
+     return;
+   }
++  if (tag&0x04000000)!=0 {
++    for(var x=i;x<w/2;x+=64){records[dst+1+w/2+x]=0;}
++  }
+   let a=packet[off+1]; let b=packet[off+2];
+   for(var x=i;x<(a>>16);x+=64){records[dst+1+(a&65535)+x]=packet[off+3+x];}
+   for(var x=i;x<(b>>16);x+=64){records[dst+1+w/2+(b&65535)+x]=packet[off+3+(a>>16)+x];}
+@@ -131,11 +134,13 @@ fn main(@builtin(global_invocation_id) id:vec3u) {
+ // The bitmap plane for CHCTLA=2 holds the unscrolled 512-dot VRAM
+ // scanline and 16 big-endian CRAM words. Transparency uses the index.
+ export const paletteCode=residentCode.replace("let bg=dot16(r,x);",`
++  var wide=0u;
+   var bg=dot16(r,x);
+   if (reg(r,0x28)&255)==2 && (data[r-1]&0x40000000)==0 {
+     let sx=(reg(r,0x70)+x)&511;
+     let shift=4u*((sx&7)^1u);
+     let index=(data[r+sx/8]>>shift)&15;
++    wide=data[r+64+index];
+     bg=(dot16(r+64,index)&32767) | select(0u,32768u,index!=0);
+   }`);
+
+@@ -167,7 +172,13 @@ export const byteScatter = scatter.replace("w+74","w+202").replace(
+     }
+     for(var x=i;x<73;x+=64){records[dst+1+w+x]=packet[latch+x];}`);
+
+-export const byteCode = paletteCode.replace("w+74","w+202").replace(
++// RGB888 CRAM is stored as big-endian 00 BB GG RR. This mode
++// is admitted only without color calculation. Preserve all eight bits.
++export const byteCode = paletteCode.replace("var c=rgb(a);",`
++  var c=rgb(a);
++  if show && !sprite && (reg(r,0x28)&255)==2 && (reg(r,0xe)&0x3000)==0x2000 {
++    c=(vec3u(wide)>>vec3u(24,16,8))&vec3u(255);
++  }`).replace("w+74","w+202").replace(
+   "var bg=dot16(r,x);",`
+   var bg=dot16(r,x);
+   if (data[r-1]&0x10000000)!=0 {
+diff --git a/web/video-worker.js b/web/video-worker.js
+index 4386eb6..f58f8b7 100644
+--- a/web/video-worker.js
++++ b/web/video-worker.js
+@@ -1,6 +1,6 @@
+ // Optional original-Rust renderer. This Worker never owns guest firmware,
+ // CPU execution or authoritative device state; it consumes owned video data.
+-import init, { VideoRenderer } from "./pkg/saturn_rust.js";
++import init, { VideoCheckpoint, VideoRenderer } from "./pkg/saturn_rust.js";
+
+ import { connect } from "./worker.js";
+ let owner;
+@@ -47,7 +47,7 @@ self.onmessage = ({ data }) => {
+       if (presentationPort || nextFrame !== 0 || !data.port) throw new Error("Unexpected presentation port");
+       presentationPort = data.port;
+       if (self.directTest) {
+-        owner=connect(presentationPort,self.directTest,reportError);
++        owner=connect(presentationPort,self.directTest,reportError,VideoCheckpoint);
+         await owner.ready;
+       }
+       return;
+@@ -114,6 +114,7 @@ self.onmessage = ({ data }) => {
+       if (render || owner?.capture) renderer.resident_mode(true);
+       renderer.experiment(self.directTest?.includes("delta"),self.directTest?.includes("rot"),self.directTest?.includes("index"));
+       if(self.directTest?.includes("byte")) renderer.byte_index();
++      renderer.options462(self.directTest?.includes("color"),self.directTest?.includes("lean"));
+       owner?.remember(renderer,data.bytes);
+       renderer.exact_rows(!self.directTest?.includes("scan"));
+       renderer.replay(data.bytes);
+diff --git a/web/worker.js b/web/worker.js
+index 8e5d9f9..8952434 100644
+--- a/web/worker.js
++++ b/web/worker.js
+@@ -2,11 +2,32 @@ import { createDisplay } from "./display.js";
+
+ // Independent audio admission on the presentation port. Renderer receipts
+ // can release replay capacity but only the page releases a Machine field.
+-export function connect(port, mode, fail) {
++export function connect(port, mode, fail, VideoCheckpoint) {
+   const local=mode.startsWith("page");
+   const delta=mode.includes("delta");
+   const early=mode.includes("early");
+   const arena=mode.includes("arena");
++  const incremental=mode.includes("pages");
++  const pool=[];
++  // One immutable base per outstanding segment. A later field may
++  // append chunks but cannot recycle a slot before FIFO retirement.
++  function rotate(renderer) {
++    let next=pool.find(x=>!x.pins);
++    if(!next){
++      if(pool.length===2) throw Error("both checkpoint slots pinned");
++      next={pins:0,base:new VideoCheckpoint()};
++      pool.push(next);
++    }
++    const start=performance.now();
++    const [metadata,allocated,rows]=next.base.seal(renderer);
++    const middle=performance.now();
++    const [compared,copied,planes]=next.base.update(renderer);
++    Object.assign(stats,{metadata,rows,compared,copied,planes,
++      sealMs:middle-start,pageMs:performance.now()-middle});
++    next.size=allocated+rows+planes;
++    if(next.size>8*1024*1024) throw Error("checkpoint snapshot capacity exceeded");
++    return Object.assign(next,{chunks:[],fields:0,bytes:0,ends:new Map()});
++  }
+   const paced=mode.includes("ring");
+   const slots=[null,null];
+   const absolute=()=>performance.timeOrigin+performance.now();
+@@ -113,6 +134,11 @@ export function connect(port, mode, fail) {
+   const ready=new Promise(resolve=>initialize=resolve);
+   const epochs=new Map();
+   port.onmessage=async ({data})=>{
++    if(data.type==="pulse"){
++      display?.pulse(data.time);
++      port.postMessage({type:"sampled"});
++      return;
++    }
+     if(data.type==="epoch"){
+       invalidate(data.epoch);
+     } else if(data.type==="tick"){
+@@ -149,10 +175,22 @@ export function connect(port, mode, fail) {
+       // Snapshot at a chunk boundary. Outstanding slots retain their
+       // earlier snapshot and immutable chunk prefix until FIFO release.
+       if(!archive || atBoundary && (archive.fields>=32 || archive.bytes>=limit/2)){
+-        archive={base:renderer.save_state(),chunks:[],bytes:0,fields:0,ends:new Map()};
++        const start=performance.now();
++        if(incremental) archive=rotate(renderer);
++        else {
++          renderer.resolve_checkpoint();
++          const mid=performance.now();
++          archive={base:renderer.save_state(),chunks:[],bytes:0,fields:0,ends:new Map()};
++          stats.resolveMs=mid-start;
++          stats.serializeMs=performance.now()-mid;
++        }
++        stats.rotationMs=performance.now()-start;
++        stats.rotated=1;
+       }
+       atBoundary=false;
+       if(bytes.length>limit-archive.bytes) throw Error("video journal capacity exceeded");
++      if(incremental && (archive.chunks.length>=4096 || bytes.buffer.byteLength!==bytes.length))
++        throw Error("journal ownership or count");
+       archive.chunks.push(bytes);
+       archive.bytes+=bytes.length;
+     },
+@@ -189,7 +227,13 @@ export function connect(port, mode, fail) {
+         // this slot. Outstanding slots can refer to different prefixes.
+         checkpoint.ends.set(id.fields,end);
+         checkpoint.fields++;
+-        s.archiveBytes=checkpoint.base.byteLength+checkpoint.bytes;
++        if(incremental){
++          checkpoint.pins++;
++          s.journalCount=end;
++          s.segments=pool.length;
++          s.pooled=pool.reduce((sum,x)=>sum+x.size+x.bytes,0);
++          s.archiveBytes=checkpoint.size+checkpoint.bytes;
++        } else s.archiveBytes=checkpoint.base.byteLength+checkpoint.bytes;
+       }
+       const prime=previous?.fields===id.fields-1 && previous.epoch===id.epoch;
+       const jobs=prefix;
+@@ -206,6 +250,7 @@ export function connect(port, mode, fail) {
+           const n=renderer.arena_field(!consecutive);
+           const ptr=renderer.arena_ptr();
+           raw=new Uint8Array(self.packetMemory.buffer,ptr,n);
++          if(n && mode.includes("lean")) raw=raw.subarray(1800);
+           s.wasmBytes=self.packetMemory.buffer.byteLength;
+           // The early queue write consumes the borrowed bytes before
+           // replay can grow memory. A deferred upload needs its own copy.
+@@ -215,6 +260,7 @@ export function connect(port, mode, fail) {
+       s.pack=performance.now()-start;
+       // Submit private work independently of the PCM message. Keep
+       // redraws out until the matching final draw uses this generation.
++      s.available=absolute();
+       let header=raw?.[0];
+       let prepareError;
+       if(early && raw?.length>1){
+@@ -228,6 +274,7 @@ export function connect(port, mode, fail) {
+         }
+         raw=null;
+       }
++      if(mode.includes("local")) partial=true;
+       const wait=performance.now();
+       if (!epochs.has(id.sequence)) await new Promise(resolve=>wake=resolve);
+       s.admission=performance.now()-wait;
+@@ -237,6 +284,10 @@ export function connect(port, mode, fail) {
+       s.epoch=id.epoch;
+       s.delta=Number(delta);
+       wake=null;
++      // While the previous changed canvas is awaiting a browser render
++      // opportunity, independent private work above is still allowed.
++      if(enabled && !prepareError && mode.includes("local"))
++        await display.opportunity(s);
+       const stale=admission.epoch!==id.epoch || ((paced || early) && id.epoch!==generation);
+       epochs.delete(id.sequence);
+       if (stale) {
+@@ -343,7 +394,11 @@ export function connect(port, mode, fail) {
+             }
+             enabled=recovery=false;
+             archive=null;
+-            const restored=renderer.constructor.prepare_state(checkpoint.base);
++            const start=performance.now();
++            const restored=incremental ? checkpoint.base.restore() :
++              renderer.constructor.prepare_state(checkpoint.base);
++            const replay=performance.now();
++            s.restoreMs=replay-start;
+             try {
+               const prior=checkpoint.ends.get(id.fields-1)??0;
+               for(let i=0;i<prior;i++) restored.replay(checkpoint.chunks[i]);
+@@ -356,6 +411,7 @@ export function connect(port, mode, fail) {
+               delete packet.raw;
+               s.reason=reason=String(error);
+               s.recovered=1;
++              s.rebuildMs=performance.now()-replay;
+               return send();
+             } finally {restored.free()}
+           }
+@@ -363,6 +419,11 @@ export function connect(port, mode, fail) {
+
+         s.critical=performance.now()-submitted;
+         return send();
++      }).finally(()=>{
++        if(incremental && checkpoint && !--checkpoint.pins && checkpoint!==archive){
++          checkpoint.chunks=[];
++          checkpoint.bytes=0;
++        }
+       }).catch(stop);
+       if (["sync","loss","invalid","transport","timestamps"].includes(mode) || mode.includes("timestamps") || (reference && !paced && !early)) await retirement;
+     }
+diff --git a/scripts/benchmark-player.mjs b/scripts/benchmark-player.mjs
+index 3e49ffd..6bf8df9 100644
+--- a/scripts/benchmark-player.mjs
++++ b/scripts/benchmark-player.mjs
+@@ -537,6 +537,8 @@ try {
+       .map(k=>[k,distribution(frames.map(f=>f[k]).filter(Number.isFinite))]));
+     const generations=frames.map(f=>[f.sequence,f.sourceId,f.outputId,f.depth,f.dirty,f.gpuRows,f.composed,f.motion,f.odd,f.height,f.updated,f.retained]);
+     return {
++      phases:frames.map(f=>[f.available-performance.timeOrigin,f.waitOpportunity,f.rotationMs,f.resolveMs,f.serializeMs,
++        f.sealMs,f.pageMs,f.metadata,f.rows,f.compared,f.copied,f.planes,f.pooled,f.journalCount,f.wasmBytes,f.clears]),
+       preparation:frames.map(f=>[f.sequence,f.prepared-performance.timeOrigin,f.drawBegin-performance.timeOrigin,f.fieldMs,f.archiveBytes]),
+       pcmOrder:frames.map(f=>[f.sequence,f.pageAdmittedAt-performance.timeOrigin,
+         f.firstBatch-performance.timeOrigin,f.privateEnd-performance.timeOrigin]),
