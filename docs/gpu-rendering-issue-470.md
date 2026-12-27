@@ -70,11 +70,13 @@ also owns a canvas (`OffscreenCanvas`) and a `VideoDisplay`
 3. A stepped field, a paused player, a capture and a saved state read the
    adapter's frame back, so the page's own canvas, screenshots and saved
    states hold exactly the dots that were shown.
-4. A lost device, a validation error, or an adapter that stays more than
-   four fields behind for sixty fields in a row ends the display for the
-   session: capture goes off and the software renderer composes from its
-   next line. At most two pictures are stale. This is a failure, taken
-   once, not a choice of renderer by load.
+4. A lost device or a validation error ends the display: capture goes off
+   and the software renderer composes from its next line. At most two
+   pictures are stale. A second later the Worker asks for a device again
+   and verifies it like the first, twice at most in a session.
+5. An adapter that stays more than four fields behind for sixty fields in
+   a row ends the display for the session. This is a failure, taken once,
+   not a choice of renderer by load.
 
 `?video=software` keeps the software renderer. So does a browser without
 WebGPU, without an adapter, or one that cannot transfer the canvas to a
@@ -94,7 +96,7 @@ every compared frame.
 | Generated scenes, seeds 0 to 6,000 once, 0 to 400 on every `cargo test` | identical; 400 scenes cover 282,344 composed lines, 17,625 software rows, 263 interlaced presentations, 100 hand-overs in mid-session and 100 returns to software |
 | One-line mutations of the program (28) | 22 detected by 400 scenes; the rest need more scenes, see limits |
 | Blend ratio off by one; deinterlacer threshold off by one | both detected |
-| Browser, Chromium with an adapter: stepped fields, a saved and reloaded state, three TV modes including 704×480 interlaced, playing, resting, after a lost device, after an adapter that fell behind | identical to a `?video=software` session (`scripts/gpu-display.mjs`, in the `crtDisplay` group) |
+| Browser, Chromium with an adapter: stepped fields, a saved and reloaded state, three TV modes including 704×480 interlaced, playing, resting, after a lost device and its replacement, after an adapter that fell behind | identical to a `?video=software` session (`scripts/gpu-display.mjs`, in the `crtDisplay` group) |
 | CI, Mesa's software Vulkan adapter, 120 generated scenes | identical |
 | Browser, clean filter: the Worker's canvas sampled at the centre of every dot | identical to the picture |
 
@@ -177,7 +179,8 @@ Native, per field, replaying recorded video streams:
   compositor must be repeated in the WGSL program. The generated-scene test
   fails when they differ, locally and in CI.
 - **A lost device** shows up to two stale pictures before software
-  continues. The display does not come back in that session.
+  continues, and software plays for at least a second before a new device
+  takes over.
 - **Paused pictures under a television filter** are drawn by the existing
   WebGL filter from the read-back frame, playing ones by its WGSL port.
 

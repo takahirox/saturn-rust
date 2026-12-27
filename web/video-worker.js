@@ -46,7 +46,12 @@ function displayStatus(state, reason, request) {
   presentationPort?.postMessage({ type: "display", state, reason: reason && String(reason?.message ?? reason),
     request, pace: display?.pace() });
 }
+// A lost device can come back: a driver reset, a restarted graphics
+// process. A new one is verified like the first, twice at most.
+let displayCanvas = null, restarts = 0;
+const RESTARTS = 2, RESTART_AFTER = 1000;
 async function startDisplay(canvas) {
+  displayCanvas = canvas;
   try {
     if (!VideoDisplay) throw new Error("This build has no GPU display");
     const adapter = await navigator.gpu?.requestAdapter();
@@ -60,7 +65,7 @@ async function startDisplay(canvas) {
 }
 // The software renderer composes again from its next line. The field in
 // flight has no picture.
-function loseDisplay(error) {
+function loseDisplay(error, again = true) {
   if (!display) return;
   const reason = display.error() ?? error;
   renderer.capture_fields(false);
@@ -69,6 +74,10 @@ function loseDisplay(error) {
   developedSlot = shownSlot = -1;
   behind = 0;
   displayStatus("lost", reason);
+  if (again && restarts < RESTARTS) {
+    restarts++;
+    setTimeout(() => void startDisplay(displayCanvas), RESTART_AFTER);
+  }
 }
 // The display's frame becomes the renderer's own: a saved state and a
 // renderer set aside hold the picture on the screen.
@@ -199,7 +208,7 @@ self.onmessage = ({ data }) => {
       if (developed >= 0) developedSlot = developed;
       behind = display.backlog() > BEHIND_FIELDS ? behind + 1 : 0;
       if (display.failed()) loseDisplay();
-      else if (behind >= BEHIND_LIMIT) loseDisplay("The graphics adapter fell behind the fields");
+      else if (behind >= BEHIND_LIMIT) loseDisplay("The graphics adapter fell behind the fields", false);
     }
     if (display?.composed() && data.capture) {
       // A playback field goes to the canvas from its slot. A stepped field

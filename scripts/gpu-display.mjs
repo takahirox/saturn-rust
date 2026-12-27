@@ -98,12 +98,15 @@ async function session(page, guests, { lose } = {}) {
         for (let i = 0; i < 600 && played.display + played.pixels < from + count; i++) await new Promise(resolve => setTimeout(resolve, 10));
         const visible = !canvas.hidden;
         if (visible) {
-          // The renderer's canvas covers the picture exactly, at the
-          // screen's own pixels.
+          // The renderer's canvas covers the picture exactly; a television
+          // filter draws at the screen's own pixels.
           const picture = screen.getBoundingClientRect(), drawn = canvas.getBoundingClientRect();
-          result.covers = ["x", "y", "width", "height"].every(side => picture[side] === drawn[side])
-            && Math.abs(canvas.width - picture.width * devicePixelRatio) <= 1
-            && Math.abs(canvas.height - picture.height * devicePixelRatio) <= 1;
+          // The clean picture is drawn dot for dot and scaled by the page.
+          const [width, height] = selector.value === "clean" ? [screen.width, screen.height]
+            : [picture.width * devicePixelRatio, picture.height * devicePixelRatio];
+          const covers = ["x", "y", "width", "height"].every(side => picture[side] === drawn[side])
+            && Math.abs(canvas.width - width) <= 1 && Math.abs(canvas.height - height) <= 1;
+          if (!covers) (result.uncovered ??= []).push([picture.toJSON(), drawn.toJSON(), canvas.width, canvas.height, devicePixelRatio]);
         }
         await client.pause();
         return visible;
@@ -141,6 +144,13 @@ async function session(page, guests, { lose } = {}) {
         client.display({ type: "fault", how: lose });
         for (let i = 0; i < 200 && gpuDisplay.state !== "lost"; i++) await client.advance(1);
         result.lost = { state: gpuDisplay.state, reason: gpuDisplay.reason, hidden: canvas.hidden };
+        // A lost device is replaced by a new one, verified like the first.
+        // An adapter that fell behind is not tried again.
+        if (lose === "device") {
+          const from = performance.now();
+          while (gpuDisplay.state !== "ready" && performance.now() - from < 20000) await client.advance(1);
+        }
+        result.afterLoss = gpuDisplay.state;
       }
       // The same session again, past any loss.
       await machine.reset_disc(Uint8Array.from(iso));
@@ -200,18 +210,21 @@ export async function gpuDisplay(browser, url, rom) {
     assert(display.activeWhileStepping, "The adapter composed the stepped fields");
     assert(display.visibleWhilePlaying && display.played.display >= 20 && display.played.pixels === 0,
       `Playback is drawn by the renderer: ${JSON.stringify(display.played)}`);
-    assert(display.covers, "The renderer's canvas covers the picture");
+    assert.deepEqual(display.uncovered, undefined, "The renderer's canvas covers the picture");
     assert.equal(display.canvas.different, 0, `The renderer's canvas shows the picture: ${JSON.stringify(display.canvas)}`);
     assert(display.filtered.different > display.filtered.dots / 10, `A television filter changes the canvas: ${JSON.stringify(display.filtered)}`);
     assert.deepEqual([display.lost.state, display.lost.hidden], ["lost", true], JSON.stringify(display.lost));
-    assert(display.playedAtEnd.display === 0 && display.playedAtEnd.pixels >= 10, "The software renderer plays after the loss");
+    assert.equal(display.afterLoss, "ready", "A new device is verified after the loss");
+    assert(display.playedAtEnd.display >= 10 && display.playedAtEnd.pixels === 0,
+      `The new device draws playback: ${JSON.stringify(display.playedAtEnd)}`);
     // An adapter that cannot keep up ends the same way.
     const slow = await run("", { lose: "behind" });
     assert.deepEqual(pictures(slow), pictures(software));
     assert.deepEqual([slow.lost.state, slow.lost.hidden], ["lost", true], JSON.stringify(slow.lost));
     assert.match(slow.lost.reason, /fell behind/);
-    assert(slow.playedAtEnd.display === 0 && slow.playedAtEnd.pixels >= 10);
-    console.log(`GPU display passed: stepped, saved, restored, interlaced, played and resting pictures equal the software renderer's; after a lost device (${display.lost.reason}) and after an adapter that fell behind, the software renderer continued. The adapter took ${display.pace.toFixed(2)} ms for a full probe picture.`);
+    assert.equal(slow.afterLoss, "lost");
+    assert(slow.playedAtEnd.display === 0 && slow.playedAtEnd.pixels >= 10, "The software renderer plays from then on");
+    console.log(`GPU display passed: stepped, saved, restored, interlaced, played and resting pictures equal the software renderer's; after a lost device (${display.lost.reason}) the software renderer continued until a new device was verified, and after an adapter that fell behind it continued for good. The adapter took ${display.pace.toFixed(2)} ms for a full probe picture.`);
   } else {
     assert.equal(display.display.state, "unavailable");
     assert(display.display.reason, "A display that did not start says why");
