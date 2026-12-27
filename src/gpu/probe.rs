@@ -828,13 +828,16 @@ pub async fn pace(
     if all == 0 {
         return Err("No line to compose".into());
     }
-    // A difference that the clock cannot tell leaves the whole scenes.
-    let (time, dots) = if after > 0 && times[1] > times[0] {
-        (times[1] - times[0], after)
+    // The whole scenes bound the pace from above. A difference that the
+    // clock cannot tell, or that other work in the first pass shrank,
+    // counts for no less than a quarter of that.
+    let whole = times[1] / all as f64;
+    let later = if after > 0 {
+        (times[1] - times[0]) / after as f64
     } else {
-        (times[1], all)
+        whole
     };
-    Ok(time / dots as f64 * FULL_FIELD)
+    Ok(later.max(whole / 4.0) * FULL_FIELD)
 }
 
 fn compare(

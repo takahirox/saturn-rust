@@ -28,10 +28,9 @@ export class GpuDisplay {
 
   // From the renderer: "ready" once its adapter is verified, "shown" when
   // a requested frame is on the canvas, "lost" or "unavailable" otherwise.
-  status({ state, reason, pace, backlog, request }) {
+  status({ state, reason, pace, request }) {
     this.state = state;
     if (pace !== undefined) this.pace = pace;
-    if (backlog !== undefined) this.backlog = backlog;
     if (state === "ready") {
       this.active = true;
       if (!this.observer) {

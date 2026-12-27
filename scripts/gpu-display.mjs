@@ -28,7 +28,11 @@ async function session(page, guests, { lose } = {}) {
     client.onFrame = frame => {
       present(frame);
       if (frame.type === "still") return;
-      if (frame.slot !== undefined) { played.display++; return; }
+      if (frame.slot !== undefined) {
+        played.display++;
+        played.owed = Math.max(played.owed ?? 0, frame.owed ?? Infinity);
+        return;
+      }
       played.pixels++;
       frames.push(Promise.all([frame.width, frame.height, digest(frame.pixels), shown()]));
     };
@@ -122,7 +126,6 @@ async function session(page, guests, { lose } = {}) {
         return visible;
       };
       result.visibleWhilePlaying = await playing(20);
-      result.backlog = gpuDisplay.backlog;
       result.played = { ...played };
       await take();
       result.hiddenAtRest = canvas.hidden;
@@ -227,7 +230,7 @@ export async function gpuDisplay(browser, url, rom) {
     assert(display.visibleWhilePlaying && display.played.display >= 20 && display.played.pixels === 0,
       `Playback is drawn by the renderer: ${JSON.stringify(display.played)}`);
     assert.deepEqual(display.uncovered, undefined, "The renderer's canvas covers the picture");
-    assert(display.backlog <= 4, `The adapter keeps up: ${display.backlog} fields owed`);
+    assert(display.played.owed <= 4, `The adapter keeps up: ${display.played.owed} fields owed at most`);
     assert.equal(display.canvas.different, 0, `The renderer's canvas shows the picture: ${JSON.stringify(display.canvas)}`);
     assert(display.filtered.different > display.filtered.dots / 10, `A television filter changes the canvas: ${JSON.stringify(display.filtered)}`);
     assert.deepEqual([display.lost.state, display.lost.hidden], ["lost", true], JSON.stringify(display.lost));

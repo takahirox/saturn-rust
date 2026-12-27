@@ -120,11 +120,9 @@ impl VideoDisplay {
     pub fn field(&mut self, renderer: &mut VideoRenderer, presented: bool) -> i32 {
         while let Some(field) = renderer.inner.take_captured_field() {
             // A field without a frame leaves the one before it, which may
-            // be another renderer's.
-            if self.compositor.compose(&field) {
-                self.undeveloped = Some(field.fresh);
-                self.composed = true;
-            }
+            // be another renderer's or from before a reset.
+            self.composed = self.compositor.compose(&field);
+            self.undeveloped = self.composed.then_some(field.fresh);
         }
         if !presented {
             return -1;

@@ -44,7 +44,7 @@ let chain = loaded.then(() => {
 
 function displayStatus(state, reason, request) {
   presentationPort?.postMessage({ type: "display", state, reason: reason && String(reason?.message ?? reason),
-    request, pace: display?.pace(), backlog: display?.backlog() });
+    request, pace: display?.pace() });
 }
 // A lost device can come back: a driver reset, a restarted graphics
 // process. A new one is verified like the first, twice at most.
@@ -204,14 +204,14 @@ self.onmessage = ({ data }) => {
     if (direct && data.capture && (!data.presentation || data.presentation.fields !== frames)) {
       throw new Error("Missing presentation identity");
     }
-    let pixels, slot;
+    let pixels, slot, owed;
     // A playback field, a stepped one and a resting player's picture are
     // presented; an explicit capture and a field nobody sees are not.
     const presented = Boolean(data.capture && (data.presentation || data.observe));
     if (display) {
       const start = performance.now();
       // What the adapter owed before this frame's fields.
-      const owed = display.backlog();
+      owed = display.backlog();
       const developed = display.field(renderer, presented);
       replayMs += performance.now() - start;
       if (developed >= 0) developedSlot = developed;
@@ -242,7 +242,7 @@ self.onmessage = ({ data }) => {
       pixels = data.presentation ? renderer.presentation() : renderer.framebuffer();
     }
     if (direct && data.capture) {
-      presentationPort.postMessage({ ...data.presentation, type: "frame", width, height, pixels, slot },
+      presentationPort.postMessage({ ...data.presentation, type: "frame", width, height, pixels, slot, owed },
         pixels ? [pixels.buffer] : []);
     }
     self.postMessage({ type: "frame", sequence: data.sequence, frames, width, height, display: slot !== undefined,
