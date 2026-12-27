@@ -256,6 +256,7 @@ impl Vdp2 {
         self.capture = Some(capture);
         // As after a software scan of the whole line.
         self.scan_x = size.0;
+        self.display_fetch.pixel.set(size.0 - 1);
         true
     }
     /// Everything the program implements. Gradation reads the two dots to
@@ -374,12 +375,24 @@ impl Vdp2 {
         Some(field)
     }
     /// Take a frame the program composed as this renderer's own, so that
-    /// a saved state and a capture hold the dots that were shown.
+    /// a saved state and a capture hold the dots that were shown. Rows the
+    /// software renderer has composed since in the field under way stay.
     pub(crate) fn adopt_frame(&mut self, pixels: &[u8]) -> bool {
         if pixels.len() != self.scanning.len() || self.scanning.is_empty() {
             return false;
         }
-        self.scanning.copy_from_slice(pixels);
+        let stride = self.scan_size.0 * 4;
+        let under_way = self.capture.as_deref().map_or(&[][..], |c| &c.rows);
+        for (y, (row, shown)) in self
+            .scanning
+            .chunks_exact_mut(stride)
+            .zip(pixels.chunks_exact(stride))
+            .enumerate()
+        {
+            if under_way.get(y).is_none_or(|entry| entry & 3 != ROW_PIXELS) {
+                row.copy_from_slice(shown);
+            }
+        }
         if let Some(Ok(completed)) = &mut self.completed
             && completed.len() == pixels.len()
         {

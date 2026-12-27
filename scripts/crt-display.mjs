@@ -2,6 +2,7 @@
 // Original patterns and guests. Readbacks are confined to this browser test.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { gpuDisplay } from "./gpu-display.mjs";
 
 const presets = ["clean", "composite", "s-video", "rgb"];
 const filter = page => page.getByLabel("Display filter", { exact: true });
@@ -531,4 +532,5 @@ export async function crtDisplay(browser, url) {
   await run(checkGuest);
   await run(checkPlayer);
   for (const failure of ["creation", "compile", "link"]) await run(page => checkFallback(page, url, failure), false);
+  await gpuDisplay(browser, url, rom);
 }

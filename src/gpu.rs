@@ -12,6 +12,10 @@
 //! moving picture. Nothing here is authoritative: the renderer keeps all
 //! of the machine's state, and a compositor that fails is dropped and the
 //! renderer composes in software again from its next line.
+pub mod probe;
+#[cfg(target_arch = "wasm32")]
+mod web;
+
 pub use wgpu;
 
 use crate::vdp2::capture::{
@@ -39,6 +43,7 @@ struct Frame {
 }
 
 pub struct Compositor {
+    adapter: Option<wgpu::Adapter>,
     device: wgpu::Device,
     queue: wgpu::Queue,
     failed: Arc<AtomicBool>,
@@ -119,7 +124,9 @@ impl Compositor {
             })
             .await
             .map_err(|error| error.to_string())?;
-        Ok(Self::on(device, queue))
+        let mut compositor = Self::on(device, queue);
+        compositor.adapter = Some(adapter);
+        Ok(compositor)
     }
 
     /// A compositor on a device the caller made.
@@ -236,6 +243,7 @@ impl Compositor {
             staging_bytes,
             frame: None,
             current: 0,
+            adapter: None,
             failed,
             error,
             pipeline,
@@ -258,6 +266,26 @@ impl Compositor {
 
     pub fn device(&self) -> &wgpu::Device {
         &self.device
+    }
+
+    /// A format of `surface` that shows the levels written to it as they
+    /// are: one without a transfer function of its own.
+    pub fn surface_format(&self, surface: &wgpu::Surface<'_>) -> Option<wgpu::TextureFormat> {
+        let formats = surface.get_capabilities(self.adapter.as_ref()?).formats;
+        formats.into_iter().find(|format| {
+            matches!(
+                format,
+                wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Rgba8Unorm
+            )
+        })
+    }
+
+    /// Whether the adapter is a software one, which composes more slowly
+    /// than the software renderer.
+    pub fn software_adapter(&self) -> bool {
+        self.adapter
+            .as_ref()
+            .is_some_and(|adapter| adapter.get_info().device_type == wgpu::DeviceType::Cpu)
     }
 
     pub fn queue(&self) -> &wgpu::Queue {
@@ -344,7 +372,12 @@ impl Compositor {
         });
         // Each band's block names the frame size and the band.
         let mut passes = vec![0u8; SLOTS * PASS_STRIDE];
-        for (band, block) in passes.chunks_exact_mut(PASS_STRIDE).enumerate() {
+        for (band, block) in passes
+            .as_chunks_mut::<PASS_STRIDE>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
             block[..12].copy_from_slice(words(&[size.0 as u32, size.1 as u32, band as u32]));
         }
         self.queue.write_buffer(&self.passes, 0, &passes);
@@ -560,72 +593,91 @@ impl Compositor {
 
     /// The RGBA dots of the frame the last field completed, as the
     /// software renderer's `framebuffer` gives them.
-    pub async fn read(&self) -> Result<Vec<u8>, String> {
-        let frame = self.frame.as_ref().ok_or("No frame")?;
-        self.read_texture(&frame.textures[self.current], frame.size)
-            .await
+    pub fn read(&self) -> impl Future<Output = Result<Vec<u8>, String>> + use<> {
+        let frame = self
+            .frame
+            .as_ref()
+            .map(|frame| (frame.textures[self.current].clone(), frame.size));
+        let (device, queue) = (self.device.clone(), self.queue.clone());
+        async move {
+            let (texture, size) = frame.ok_or("No frame")?;
+            read_texture(device, queue, texture, size).await
+        }
     }
 
     /// The dots of an RGBA or BGRA `texture` of `size`, in its own order.
-    pub async fn read_texture(
+    pub fn read_texture(
         &self,
         texture: &wgpu::Texture,
         size: (usize, usize),
-    ) -> Result<Vec<u8>, String> {
-        let (width, height) = size;
-        let pitch = (width * 4).next_multiple_of(256);
-        let buffer = self.device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("read"),
-            size: (pitch * height) as u64,
-            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-            mapped_at_creation: false,
-        });
-        let mut encoder = self
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("read"),
-            });
-        encoder.copy_texture_to_buffer(
-            texture.as_image_copy(),
-            wgpu::TexelCopyBufferInfo {
-                buffer: &buffer,
-                layout: wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(pitch as u32),
-                    rows_per_image: None,
-                },
-            },
-            wgpu::Extent3d {
-                width: width as u32,
-                height: height as u32,
-                depth_or_array_layers: 1,
-            },
-        );
-        self.queue.submit([encoder.finish()]);
-        let mapped = Arc::new(Signal::default());
-        let signal = mapped.clone();
-        buffer
-            .slice(..)
-            .map_async(wgpu::MapMode::Read, move |result| {
-                signal.set(result.is_ok())
-            });
-        #[cfg(not(target_arch = "wasm32"))]
-        self.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|error| error.to_string())?;
-        if !Wait(mapped).await {
-            return Err("The frame could not be read back".into());
-        }
-        let mapped = buffer
-            .slice(..)
-            .get_mapped_range()
-            .map_err(|error| error.to_string())?;
-        let mut pixels = Vec::with_capacity(width * height * 4);
-        for row in mapped.chunks_exact(pitch) {
-            pixels.extend_from_slice(&row[..width * 4]);
-        }
-        Ok(pixels)
+    ) -> impl Future<Output = Result<Vec<u8>, String>> + use<> {
+        read_texture(
+            self.device.clone(),
+            self.queue.clone(),
+            texture.clone(),
+            size,
+        )
     }
+}
+
+async fn read_texture(
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    texture: wgpu::Texture,
+    size: (usize, usize),
+) -> Result<Vec<u8>, String> {
+    let (width, height) = size;
+    let pitch = (width * 4).next_multiple_of(256);
+    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("read"),
+        size: (pitch * height) as u64,
+        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+        mapped_at_creation: false,
+    });
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("read"),
+    });
+    encoder.copy_texture_to_buffer(
+        texture.as_image_copy(),
+        wgpu::TexelCopyBufferInfo {
+            buffer: &buffer,
+            layout: wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(pitch as u32),
+                rows_per_image: None,
+            },
+        },
+        wgpu::Extent3d {
+            width: width as u32,
+            height: height as u32,
+            depth_or_array_layers: 1,
+        },
+    );
+    queue.submit([encoder.finish()]);
+    let mapped = Arc::new(Signal::default());
+    let signal = mapped.clone();
+    buffer
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, move |result| {
+            signal.set(result.is_ok())
+        });
+    // A browser runs the callback from its event loop.
+    #[cfg(not(target_arch = "wasm32"))]
+    device
+        .poll(wgpu::PollType::wait_indefinitely())
+        .map_err(|error| error.to_string())?;
+    if !Wait(mapped).await {
+        return Err("The frame could not be read back".into());
+    }
+    let mapped = buffer
+        .slice(..)
+        .get_mapped_range()
+        .map_err(|error| error.to_string())?;
+    let mut pixels = Vec::with_capacity(width * height * 4);
+    for row in mapped.chunks_exact(pitch) {
+        pixels.extend_from_slice(&row[..width * 4]);
+    }
+    Ok(pixels)
 }
 
 /// How a developed frame goes to a surface.
@@ -723,7 +775,12 @@ impl Screen {
             mapped_at_creation: false,
         });
         let mut blocks = vec![0u8; 3 * PASS_STRIDE];
-        for (fresh, block) in blocks.chunks_exact_mut(PASS_STRIDE).enumerate() {
+        for (fresh, block) in blocks
+            .as_chunks_mut::<PASS_STRIDE>()
+            .0
+            .iter_mut()
+            .enumerate()
+        {
             block[..4].copy_from_slice(words(&[fresh as u32]));
         }
         compositor.queue.write_buffer(&weaves, 0, &blocks);
@@ -944,6 +1001,11 @@ impl Screen {
         Some(slot)
     }
 
+    /// Start without a frame before: the next one is developed as it is.
+    pub fn forget(&mut self) {
+        self.last = None;
+    }
+
     /// The size of the developed frames.
     pub fn size(&self) -> Option<(usize, usize)> {
         self.developed.as_ref().map(|developed| developed.size)
@@ -993,11 +1055,9 @@ impl Screen {
             Filter::Television(preset) => preset,
         };
         let mut settings = [0u8; 32];
-        for (bytes, value) in settings
-            .chunks_exact_mut(4)
-            .zip(preset.into_iter().chain([size.0 as f32, size.1 as f32]))
-        {
-            bytes.copy_from_slice(&value.to_ne_bytes());
+        let values = preset.into_iter().chain([size.0 as f32, size.1 as f32]);
+        for (bytes, value) in settings.as_chunks_mut::<4>().0.iter_mut().zip(values) {
+            *bytes = value.to_ne_bytes();
         }
         compositor.queue.write_buffer(&self.settings, 0, &settings);
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {

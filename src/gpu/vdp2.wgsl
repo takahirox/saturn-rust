@@ -467,7 +467,7 @@ fn tile_map(
             character = (number << 2u) | ((pnc & select(0x1Cu, 0x10u, aux)) << 10u) | (pnc & 3u);
         }
         if format == 0u {
-            colors = (name >> 12u) * 16u | ((pnc & 0xE0u) << 3u);
+            colors = ((name >> 12u) * 16u) | ((pnc & 0xE0u) << 3u);
         } else {
             colors = (name & 0x7000u) >> 4u;
         }

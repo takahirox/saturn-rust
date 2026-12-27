@@ -30,7 +30,7 @@ build_package() {
   flags="$1"
   output="$2"
   shift 2
-  RUSTFLAGS="$flags" cargo rustc --locked --release --target wasm32-unknown-unknown --lib --features sound-worker -- "$@"
+  RUSTFLAGS="$flags" cargo rustc --locked --release --target wasm32-unknown-unknown --lib --features sound-worker,gpu -- "$@"
   wasm-bindgen --target web --out-dir "$output" --no-typescript "$target_wasm"
 }
 

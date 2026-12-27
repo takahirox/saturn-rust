@@ -1,12 +1,25 @@
 // Optional original-Rust renderer. This Worker never owns guest firmware,
 // CPU execution or authoritative device state; it consumes owned video data.
-import init, { VideoRenderer } from "./pkg/saturn_rust.js";
+//
+// With a display canvas and a graphics adapter that composes the probe
+// scenes exactly as the software renderer does, the renderer leaves whole
+// lines to the adapter and the canvas shows them (`src/gpu.rs`). The
+// software renderer stays the owner of all video state and takes the lines
+// back when the adapter fails.
+import init, * as wasm from "./pkg/saturn_rust.js";
+
+// A build without the GPU feature has no display.
+const { VideoRenderer, VideoDisplay } = wasm;
 
 let renderer, presentationPort, staged;
 let replayMs = 0;
 let nextChunk = 0;
 let nextFrame = 0;
 let receivedBytes = 0;
+// `display` composes for `renderer`; `verified` waits for a field boundary.
+let display = null, verified = null;
+let developedSlot = -1, shownSlot = -1;
+let filter = { name: "clean", width: 0, height: 0 };
 function discardStaged() {
   const unused = staged;
   staged = null;
@@ -18,16 +31,69 @@ function reportError(error) {
   self.close();
 }
 
-let chain = init().then(() => {
+const loaded = init();
+let chain = loaded.then(() => {
   renderer = new VideoRenderer();
   self.postMessage({ type: "ready" });
 }).catch(reportError);
 
+function displayStatus(state, reason) {
+  presentationPort?.postMessage({ type: "display", state, reason: reason && String(reason?.message ?? reason),
+    at: performance.timeOrigin + performance.now() });
+}
+async function startDisplay(canvas) {
+  try {
+    if (!VideoDisplay) throw new Error("This build has no GPU display");
+    const adapter = await navigator.gpu?.requestAdapter();
+    if (!adapter) throw new Error("No graphics adapter");
+    if (adapter.info?.isFallbackAdapter ?? adapter.isFallbackAdapter) {
+      throw new Error("Only a software graphics adapter is available");
+    }
+    await loaded;
+    verified = await VideoDisplay.create(canvas);
+  } catch (error) { displayStatus("unavailable", error); }
+}
+// The software renderer composes again from its next line. The field in
+// flight has no picture.
+function loseDisplay(error) {
+  if (!display) return;
+  const reason = display.error() ?? error;
+  renderer.capture_fields(false);
+  try { display.free(); } catch { /* The device is gone. */ }
+  display = null;
+  developedSlot = shownSlot = -1;
+  displayStatus("lost", reason);
+}
+// The display's frame becomes the renderer's own: a saved state and a
+// renderer set aside hold the picture on the screen.
+async function adoptFrame() {
+  if (!display) return;
+  try { renderer.adopt_frame(await display.read()); }
+  catch (error) { loseDisplay(error); }
+}
+function fromPage({ data }) {
+  if (data.type === "filter") {
+    filter = { name: String(data.name), width: data.width >>> 0, height: data.height >>> 0 };
+    if (!display) return;
+    display.set_filter(filter.name, filter.width, filter.height);
+    if (shownSlot >= 0) display.show(shownSlot);
+  } else if (data.type === "show" && display && Number.isInteger(data.slot) && data.slot >= 0) {
+    if (display.show(data.slot)) shownSlot = data.slot;
+    if (display.failed()) loseDisplay();
+    else if (data.confirm) displayStatus("shown");
+  } else if (data.type === "fault" && display) {
+    // A diagnostic: destroy the device as a lost adapter would.
+    display.fault();
+  }
+}
+
 self.onmessage = ({ data }) => {
-  chain = chain.then(() => {
+  chain = chain.then(async () => {
     if (data.type === "presentation-port") {
       if (presentationPort || nextFrame !== 0 || !data.port) throw new Error("Unexpected presentation port");
       presentationPort = data.port;
+      presentationPort.onmessage = fromPage;
+      if (data.canvas) void startDisplay(data.canvas);
       return;
     }
     // The same FIFO orders all preceding video writes before the snapshot.
@@ -46,6 +112,7 @@ self.onmessage = ({ data }) => {
         let bytes, pixels, width, height;
         if (data.action === "capture") {
           checkBoundary(renderer);
+          await adoptFrame();
           bytes = renderer.save_state();
           if (data.preview) {
             pixels = renderer.framebuffer();
@@ -61,8 +128,16 @@ self.onmessage = ({ data }) => {
           height = staged.height();
         } else if (data.action === "swap") {
           if (!staged) throw new Error("No prepared renderer");
+          await adoptFrame();
+          if (display) renderer.capture_fields(false);
           // Keep the old owner until the console transaction commits.
           [renderer, staged] = [staged, renderer];
+          if (display) {
+            // The display starts over from the new owner's memory and frame.
+            renderer.capture_fields(true);
+            display.forget();
+            developedSlot = -1;
+          }
         } else {
           throw new Error("Unknown renderer state command");
         }
@@ -96,16 +171,50 @@ self.onmessage = ({ data }) => {
     const frames = Number(renderer.frames());
     if (frames !== data.fields) throw new Error("Video field boundary changed");
     const width = renderer.width(), height = renderer.height();
-    // A playback field goes to the screen; an explicit capture reads the
-    // renderer's own pixels.
-    const pixels = !data.capture ? undefined : data.presentation ? renderer.presentation() : renderer.framebuffer();
     const direct = Boolean(presentationPort && data.presentation);
-    if (direct && data.capture) {
-      if (!data.presentation || data.presentation.fields !== frames) throw new Error("Missing presentation identity");
-      presentationPort.postMessage({ ...data.presentation, type: "frame", width, height, pixels }, [pixels.buffer]);
+    if (direct && data.capture && (!data.presentation || data.presentation.fields !== frames)) {
+      throw new Error("Missing presentation identity");
     }
-    self.postMessage({ type: "frame", sequence: data.sequence, frames, width, height,
+    let pixels, slot;
+    if (display) {
+      const start = performance.now();
+      const developed = display.field(renderer);
+      replayMs += performance.now() - start;
+      if (developed >= 0) developedSlot = developed;
+      if (display.failed()) loseDisplay();
+    }
+    if (display && data.capture) {
+      // A playback field goes to the canvas from its slot. A stepped field
+      // and a resting player's picture are observed: read back as the
+      // pixels the software path sends. An explicit capture reads the
+      // composed frame.
+      const presented = Boolean(data.presentation) || data.observe;
+      if (direct && !data.observe && developedSlot >= 0) slot = developedSlot;
+      else {
+        try {
+          pixels = await (presented && developedSlot >= 0 ? display.read_developed(developedSlot) : display.read());
+        } catch (error) { loseDisplay(error); }
+      }
+    }
+    if (!display && data.capture && slot === undefined && !pixels) {
+      // A playback field goes to the screen; an explicit capture reads the
+      // renderer's own pixels.
+      pixels = data.presentation ? renderer.presentation() : renderer.framebuffer();
+    }
+    if (direct && data.capture) {
+      presentationPort.postMessage({ ...data.presentation, type: "frame", width, height, pixels, slot },
+        pixels ? [pixels.buffer] : []);
+    }
+    self.postMessage({ type: "frame", sequence: data.sequence, frames, width, height, display: slot !== undefined,
       replayMs, chunks: nextChunk, bytes: receivedBytes, pixels: direct ? undefined : pixels }, pixels && !direct ? [pixels.buffer] : []);
     replayMs = 0;
+    // A verified display takes over at a field boundary.
+    if (verified && !display) {
+      display = verified;
+      verified = null;
+      display.set_filter(filter.name, filter.width, filter.height);
+      renderer.capture_fields(true);
+      displayStatus("ready");
+    }
   }).catch(reportError);
 };

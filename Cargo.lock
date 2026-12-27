@@ -758,6 +758,7 @@ dependencies = [
  "chd",
  "claxon",
  "crc",
+ "js-sys",
  "pollster",
  "serde",
  "serde-big-array",
@@ -765,6 +766,8 @@ dependencies = [
  "sha1",
  "sha2",
  "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
  "wgpu",
 ]
 

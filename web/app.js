@@ -2,6 +2,7 @@ import { AudioOutput } from "./audio.js";
 import { BIOS_SIZE, clearSelectedBios, identifyBios, listBios, readBios, rememberBios, removeBios, selectedBios, validBios } from "./bios-library.js";
 import { BATTERY_RECOVERY_SIZE } from "./console-saves.js";
 import { CrtDisplay } from "./crt-display.js";
+import { GpuDisplay } from "./gpu-display.js";
 import { listDiscs, readDiscCopy, rememberDisc, removeDiscCopy, selectDiscCopy, selectedDisc } from "./disc-library.js";
 import { stickMask } from "./joystick.js";
 import { readPreferences, requestPersistence, savePreferences } from "./player-settings.js";
@@ -220,6 +221,7 @@ for (const [source, details] of [
 
 const context = screen.getContext("2d");
 const crtDisplay = new CrtDisplay(screen, $("crt-screen"), $("display-filter"), $("display-filter-status"));
+export const gpuDisplay = new GpuDisplay(screen, $("gpu-screen"), $("display-filter"));
 let biosBytes = null;
 let biosId = null;
 let biosNotice = "";
@@ -992,7 +994,7 @@ function setDisplayRatio() {
   $("player-shell").style.setProperty("--display-ratio", "4 / 3");
 }
 
-function presentFrame({ pixels, width, height }) {
+function presentFrame({ pixels, width, height, slot }) {
   if (resetting) return;
   $("empty-state").hidden = true;
   if (screen.width !== width || screen.height !== height) {
@@ -1000,11 +1002,18 @@ function presentFrame({ pixels, width, height }) {
     screen.height = height;
     setDisplayRatio();
   }
-  // The transferred frame remains owned by this page. ImageData can use the
-  // same storage for the raw display and the optional shader upload.
-  const rgba = new Uint8ClampedArray(pixels.buffer, pixels.byteOffset, pixels.byteLength);
-  context.putImageData(new ImageData(rgba, width, height), 0, 0);
-  crtDisplay.present(pixels, width, height);
+  if (slot !== undefined) {
+    // The renderer composed this field on the graphics adapter and its
+    // own canvas shows it. Every other picture arrives as pixels.
+    gpuDisplay.present(slot);
+  } else {
+    gpuDisplay.conceal();
+    // The transferred frame remains owned by this page. ImageData can use
+    // the same storage for the raw display and the optional shader upload.
+    const rgba = new Uint8ClampedArray(pixels.buffer, pixels.byteOffset, pixels.byteLength);
+    context.putImageData(new ImageData(rgba, width, height), 0, 0);
+    crtDisplay.present(pixels, width, height);
+  }
   // Confirm continuous playback with a real field. A restored preview,
   // a debug step and a failed first field cannot start a wake lock.
   if (workerPlayback === "starting") {
@@ -1339,6 +1348,7 @@ async function act(operation, { current = () => true, clearError = true } = {}) 
 }
 
 function clearDisplay() {
+  gpuDisplay.conceal();
   crtDisplay.clear();
   context.clearRect(0, 0, screen.width, screen.height);
   $("empty-state").hidden = false;
@@ -2045,10 +2055,12 @@ function showSaveStorage(status) {
 
 try {
   emulator = new WorkerEmulator({ onFrame: presentFrame, onAudio: deliverAudio, persistSaves: true, onSaveStatus: showSaveStorage,
+    displayCanvas: gpuDisplay.take(), onDisplay: status => gpuDisplay.status(status),
     onError: error => {
       // The ready rejection below owns actionable startup diagnostics.
       if (emulator?.state) void act(async () => { throw error; });
     } });
+  gpuDisplay.send = message => emulator.client.display(message);
   await emulator.ready;
   // Playback uses relaxed timing; `?timing=exact` keeps the cycle scheduler.
   if (new URLSearchParams(location.search).get("timing") === "exact") await emulator.set_fast_mode(false);

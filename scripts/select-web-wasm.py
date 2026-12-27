@@ -1,5 +1,6 @@
 """Install the two verified builds behind one wasm-bindgen initialization API."""
 from pathlib import Path
+import re
 import shutil
 import sys
 from tempfile import TemporaryDirectory
@@ -11,7 +12,14 @@ wasm_name = "saturn_rust_bg.wasm"
 fallback_name = "saturn_rust_compatible_bg.wasm"
 glue_path = compatible / script_name
 glue = glue_path.read_text()
-if glue != (accelerated / script_name).read_text():
+
+
+def bindings(text):
+    """The glue without the table indices its closure comments quote."""
+    return re.sub(r"(?m)^(\s*// Cast intrinsic for .*)shim_idx: \d+", r"\1shim_idx", text)
+
+
+if bindings(glue) != bindings((accelerated / script_name).read_text()):
     raise SystemExit("The Wasm variants generated different wasm-bindgen bindings")
 
 default_url = "        module_or_path = new URL('saturn_rust_bg.wasm', import.meta.url);"

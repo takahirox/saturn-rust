@@ -1,7 +1,7 @@
 // Optional renderer transport. Call waitForCapacity before advancing a field,
 // activate while running that producer, then submit its ordered field marker.
 export class VideoRenderClient {
-  constructor({ maxFrames = 2, maxBytes = 64 * 1024 * 1024, presentationPort = null } = {}) {
+  constructor({ maxFrames = 2, maxBytes = 64 * 1024 * 1024, presentationPort = null, displayCanvas = null } = {}) {
     if (!Number.isInteger(maxFrames) || maxFrames < 1 || maxFrames > 8
         || !Number.isSafeInteger(maxBytes) || maxBytes < 1048576) {
       throw new Error("Invalid video queue capacity");
@@ -26,7 +26,13 @@ export class VideoRenderClient {
     });
     this.ready.catch(() => {});
     this.worker = new Worker(new URL("./video-worker.js", import.meta.url), { type: "module" });
-    if (presentationPort) this.worker.postMessage({ type: "presentation-port", port: presentationPort }, [presentationPort]);
+    if (presentationPort) {
+      // The renderer composes on the canvas's GPU where it can; see
+      // video-worker.js.
+      const canvas = displayCanvas ?? undefined;
+      this.worker.postMessage({ type: "presentation-port", port: presentationPort, canvas },
+        canvas ? [presentationPort, canvas] : [presentationPort]);
+    }
     this.worker.onerror = event => this.fail(new Error(event.message || "Video Worker failed"));
     this.worker.onmessage = ({ data }) => {
       if (this.closed || this.error) return;
@@ -46,6 +52,7 @@ export class VideoRenderClient {
             || data.bytes < this.acknowledgedBytes || data.bytes > this.postedBytes) {
           throw new Error("Video receipt does not match its field");
         }
+        this.shownByDisplay = item.direct ? data.display === true : this.shownByDisplay && !item.capture;
         if (item.capture && !item.direct && (!(data.pixels instanceof Uint8Array)
             || data.pixels.byteLength !== data.width * data.height * 4)) {
           throw new Error("Incomplete video field");
@@ -109,7 +116,9 @@ export class VideoRenderClient {
     if (this.closed || this.error) throw this.error ?? new Error("Video Worker is closed");
   }
 
-  submit(fields, { capture = true, presentation = null } = {}) {
+  // `observe` asks for the presented picture itself: a paused player
+  // draws and reads it on the page.
+  submit(fields, { capture = true, presentation = null, observe = false } = {}) {
     if (this.closed || this.error) throw this.error ?? new Error("Video Worker is closed");
     if (this.pending.size >= this.maxFrames) throw new Error("Wait for video capacity before advancing");
     const sequence = this.frameSequence++;
@@ -119,7 +128,7 @@ export class VideoRenderClient {
     this.pending.set(sequence, { promise, resolve, reject, fields, chunks: this.chunkSequence, capture,
       direct: this.directPresentation && presentation !== null });
     this.peakPendingFrames = Math.max(this.peakPendingFrames, this.pending.size);
-    this.worker.postMessage({ type: "frame", sequence, fields, capture, presentation });
+    this.worker.postMessage({ type: "frame", sequence, fields, capture, presentation, observe });
     return promise;
   }
 
