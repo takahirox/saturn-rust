@@ -69,6 +69,10 @@ pub struct Renderer {
     /// start without one.
     #[serde(skip)]
     presenter: crate::deinterlace::Deinterlacer,
+    /// Completed fields for a GPU program to compose, oldest first; see
+    /// `vdp2::capture`.
+    #[serde(skip)]
+    captured: VecDeque<crate::vdp2::capture::Field>,
 }
 impl Default for Renderer {
     fn default() -> Self {
@@ -79,10 +83,34 @@ impl Default for Renderer {
             video: Vdp2::clocked(),
             sprites: Vdp1::default(),
             presenter: Default::default(),
+            captured: VecDeque::new(),
         }
     }
 }
 impl Renderer {
+    /// Leave the dots of the lines a GPU program can compose to it: each
+    /// completed field then waits in `take_captured_field`, and
+    /// `framebuffer` no longer holds those lines until `adopt_frame`
+    /// brings the program's frame back.
+    pub fn capture_fields(&mut self, enabled: bool) {
+        self.video.enable_capture(enabled);
+        if !enabled {
+            self.captured.clear();
+        }
+    }
+    pub fn capturing_fields(&self) -> bool {
+        self.video.capturing()
+    }
+    /// The oldest completed field not yet taken. The program must
+    /// receive every field, in order.
+    pub fn take_captured_field(&mut self) -> Option<crate::vdp2::capture::Field> {
+        self.captured.pop_front()
+    }
+    /// Take the frame the program composed for the last completed field
+    /// as the renderer's own. False if the frame has another size.
+    pub fn adopt_frame(&mut self, pixels: &[u8]) -> bool {
+        self.video.adopt_frame(pixels)
+    }
     pub(crate) fn state_valid(&self) -> bool {
         self.raster.state_valid()
             && self.video.matches_raster(&self.raster, self.line_rendering)
@@ -199,11 +227,11 @@ impl Renderer {
                         Vec::new()
                     };
                     if self.raster.line < self.raster.display_lines() {
-                        self.video.scanline_retained(
-                            &self.sprites,
-                            usize::from(self.raster.line),
-                            &mut self.rows,
-                        );
+                        let line = usize::from(self.raster.line);
+                        if !self.video.capture_line(&self.sprites, line) {
+                            self.video
+                                .scanline_retained(&self.sprites, line, &mut self.rows);
+                        }
                     }
                     self.video.hblank = true;
                     self.patch(erase);
@@ -211,6 +239,10 @@ impl Renderer {
                 Some(RasterEvent::VBlankIn) => {
                     self.rows.finish_field();
                     self.video.finish_field();
+                    if let Some(mut field) = self.video.take_captured_field() {
+                        field.fields = self.raster.fields;
+                        self.captured.push_back(field);
+                    }
                     self.video.hblank = false;
                     self.video.vblank = true;
                 }
@@ -259,11 +291,13 @@ impl Renderer {
                 // A write must still flush already scanned dots, even if
                 // the bytes match. Only changed data invalidates later rows.
                 self.flush();
+                self.video.capture_write(false, offset, &bytes);
                 self.rows
                     .update(&mut self.video.vram[offset..offset + bytes.len()], &bytes);
             }
             Command::Cram { offset, bytes } => {
                 self.flush();
+                self.video.capture_write(true, offset, &bytes);
                 self.rows
                     .update(&mut self.video.cram[offset..offset + bytes.len()], &bytes);
             }
@@ -290,7 +324,9 @@ impl Renderer {
                 self.raster.select_clock(fast);
                 self.raster.configure(0);
                 self.rows.reset();
+                let capturing = self.video.capturing();
                 self.video = Vdp2::clocked();
+                self.video.enable_capture(capturing);
                 self.video.set_clocked(!self.line_rendering);
                 self.video.pal = self.raster.pal;
                 self.sprites = Vdp1::default();
@@ -302,7 +338,12 @@ impl Renderer {
                 self.video.set_clocked(!enabled);
             }
             Command::Reset { pal } => {
+                // The program still owes the fields before the reset.
+                let capturing = self.video.capturing();
+                let captured = std::mem::take(&mut self.captured);
                 *self = Self::default();
+                self.video.enable_capture(capturing);
+                self.captured = captured;
                 self.raster.pal = pal;
                 self.video.pal = pal;
             }
@@ -363,6 +404,7 @@ impl Domain {
             video: video.renderer_seed()?,
             sprites: Vdp1::default(),
             presenter: Default::default(),
+            captured: VecDeque::new(),
         };
         renderer
             .sprites

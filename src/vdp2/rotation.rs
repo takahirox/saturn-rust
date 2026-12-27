@@ -471,6 +471,55 @@ impl Vdp2 {
             (multiply(ky, multiply(d, sx) + multiply(e, sy) + multiply(f, sz)) + yp) >> 16,
         )
     }
+    #[cfg(any(test, feature = "video-worker"))]
+    pub(super) fn capture_per_dot_coefficients(&self) -> bool {
+        self.per_dot_coefficients()
+    }
+    /// The line's rotation operands as `capture::record` lays them out:
+    /// each parameter's line-start coefficient, coefficient address and
+    /// per-dot step, and its decoded transform as 64-bit pairs.
+    #[cfg(any(test, feature = "video-worker"))]
+    pub(super) fn capture_rotation(&self, y: usize, flags: &mut u32, record: &mut [u32]) {
+        use super::capture::word;
+        for parameter in 0..2 {
+            if let Some(c) = self.rotation_read.coefficients[parameter] {
+                *flags |= 1 << (12 + parameter);
+                *flags |= u32::from(c.transparent) << (14 + parameter);
+                record[word::COEFFICIENT + parameter * 2] = c.value as u32;
+                let mut second = u32::from(c.mode);
+                if let Some(color) = c.line_color {
+                    *flags |= 1 << (16 + parameter);
+                    second |= u32::from(color) << 8;
+                }
+                record[word::COEFFICIENT + parameter * 2 + 1] = second;
+            }
+            record[word::COEFFICIENT_START + parameter] =
+                self.rotation_start(parameter, 2, y) as u32;
+            record[word::COEFFICIENT_DELTA + parameter] = self.rotation_long(parameter, 0x5C);
+            let t = self.decode_transform(parameter, y);
+            let values = [
+                t.origin[0],
+                t.origin[1],
+                t.delta[0],
+                t.delta[1],
+                t.matrix[0],
+                t.matrix[1],
+                t.matrix[2],
+                t.matrix[3],
+                t.z[0],
+                t.z[1],
+                t.offset[0],
+                t.offset[1],
+                t.scale[0],
+                t.scale[1],
+            ];
+            let at = word::TRANSFORM + parameter * word::TRANSFORM_WORDS;
+            for (i, value) in values.into_iter().enumerate() {
+                record[at + i * 2] = value as u32;
+                record[at + i * 2 + 1] = (value >> 32) as u32;
+            }
+        }
+    }
     pub(super) fn rotation(&self, x: usize, y: usize, sprite_window: bool) -> Option<Layer> {
         self.display_fetch.rotation.set(true);
         let result = self.rotation_screen(false, x, y, sprite_window);

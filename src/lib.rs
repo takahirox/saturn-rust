@@ -11,6 +11,8 @@ pub mod deinterlace;
 pub mod devices;
 pub mod disc;
 mod fast;
+#[cfg(feature = "gpu")]
+pub mod gpu;
 pub use fast::FieldProgress;
 mod hle;
 #[cfg(test)]

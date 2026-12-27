@@ -72,6 +72,26 @@ impl Vdp2 {
         tables.color = self.vword(self.line_address(0xA8, y));
         self.line_tables = tables;
     }
+    #[cfg(any(test, feature = "video-worker"))]
+    pub(super) fn capture_line_tables(&self, flags: &mut u32, record: &mut [u32]) {
+        use super::capture::word;
+        let tables = &self.line_tables;
+        for layer in 0..2 {
+            for field in 0..3 {
+                if let Some(value) = tables.scroll[layer][field] {
+                    *flags |= 1 << (4 + layer * 3 + field);
+                    record[word::SCROLL + layer * 3 + field] = value;
+                }
+            }
+        }
+        for (window, value) in tables.window.iter().enumerate() {
+            if let Some((left, right)) = *value {
+                *flags |= 1 << (10 + window);
+                record[word::WINDOW + window] = u32::from(left) << 16 | u32::from(right);
+            }
+        }
+        record[word::BACK_AND_LINE] = u32::from(tables.back) << 16 | u32::from(tables.color);
+    }
     pub(super) fn line_address(&self, reg: usize, y: usize) -> usize {
         ((self.long(reg) & 0x7FFFF) as usize + if self.word(reg) & 0x8000 != 0 { y } else { 0 }) * 2
     }
