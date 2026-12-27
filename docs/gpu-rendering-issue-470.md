@@ -105,7 +105,27 @@ time, 4 × 10 s after a fixed warm-up of the same input route. "Slowdown"
 multiplies the time of every Wasm call in every Worker by busy-waiting.
 Latency is from the end of a field's emulation to its presentation.
 
-@@TABLE@@
+| Scene | Slowdown | Fields/s | Video Worker busy | Latency p50 / p99 | Interval p95 / p99 |
+| --- | --- | --- | --- | --- | --- |
+| Fighting Vipers fight, 704×448 | none | 59.9 → 59.9 | 50.7 % → 3.3 % | 7.9 / 9.6 → 0.1 / 0.7 ms | 18.1 / 19.0 → 19.1 / 20.5 ms |
+| | 7× | 15.6 → 15.9 | 92.8 % → 6.3 % | 5.3 / 73.6 → 1.9 / 3.7 ms | 69.2 / 72.2 → 69.3 / 71.3 ms |
+| Virtua Fighter 2, 704×448 | none | 59.9 → 59.9 | 56.7 % → 3.8 % | 8.8 / 11.5 → 0.2 / 1.0 ms | 18.4 / 20.4 → 19.3 / 20.9 ms |
+| | 5.5× | 20.0 → 20.3 | 98.3 % → 7.3 % | 47.5 / 56.5 → 1.0 / 3.7 ms | 53.4 / 55.6 → 58.6 / 62.4 ms |
+| Panzer Dragoon flight, 352×224 | none | 59.8 → 59.7 | 30.2 % → 2.3 % | 4.8 / 5.9 → 0.4 / 0.6 ms | 20.8 / 22.5 → 21.3 / 23.7 ms |
+| | 5.5× | 33.9 → 42.6 | 92.7 % → 8.4 % | 39.5 / 45.1 → 2.5 / 24.8 ms | 38.8 / 48.6 → 44.4 / 54.4 ms |
+| BIOS screen without a disc, 320×224 | none | 59.8 → 59.8 | 0.5 % → 2.1 % | 0.1 / 0.3 → 0.2 / 0.5 ms | 19.6 / 21.1 → 19.9 / 21.4 ms |
+| | 5.5× | 59.7 → 59.7 | 2.3 % → 10.3 % | 0.5 / 2.0 → 0.9 / 3.0 ms | 19.0 / 20.3 → 19.5 / 21.0 ms |
+
+Each cell is software → adapter. The display filter is the player's default
+television filter; a Fighting Vipers pair with the clean filter gave the
+same picture (35 % → 3 % busy, latency 7.9 → 0.3 ms). No run had an audio
+underrun. The Fighting Vipers pair at 5.5× is left out: the software run's
+input route diverged from the adapter run's, so the two did not play the
+same scene.
+
+Where the software renderer's Worker is the limit (Panzer Dragoon at
+5.5×) the field rate rises by a quarter. Where the emulation thread is the
+limit the rate is unchanged and the picture arrives 5 to 45 ms earlier.
 
 Native, per field, replaying recorded video streams:
 
@@ -123,14 +143,19 @@ Native, per field, replaying recorded video streams:
 
 ### Costs and regressions
 
+- **Field intervals are slightly less even.** With the display on, the
+  95th percentile of the interval between fields is 0.3 to 1.0 ms longer
+  at full speed in every scene above (99th percentile 0.3 to 1.5 ms) and
+  up to 6 ms longer under slowdown, with the same mean. No scene gained
+  intervals above 33 ms at full speed.
 - **A light scene costs more.** With nothing to compose the software
   renderer retains its rows and spends 0.08 ms a field; capture and
   submission spend about 0.35 ms. Presentation latency in that scene rises
   from 0.1 to 0.2 ms (0.5 to 0.9 ms at 5.5× slowdown). No field interval
   changed beyond noise.
-- **Download.** The Wasm module grows from 3.43 to @@MAIN@@ MB
-  (@@MAINGZ@@ MB compressed, from 1.00) and the compatible variant from 2.83
-  to @@COMPAT@@ MB (@@COMPATGZ@@ MB compressed, from 0.85): the WebGPU backend
+- **Download.** The Wasm module grows from 3.43 to 5.64 MB
+  (1.44 MB compressed, from 1.00) and the compatible variant from 2.83
+  to 4.11 MB (1.22 MB compressed, from 0.85): the WebGPU backend
   of `wgpu`. The shader compiler is not part of the Wasm build.
 - **Dependencies.** `wgpu` 31 with `wasm-bindgen-futures`, `js-sys` and
   `web-sys` in the browser build, behind the `gpu` feature;
@@ -138,8 +163,7 @@ Native, per field, replaying recorded video streams:
   packages. A build without the feature is unchanged.
 - **Two implementations of composition.** A change to the software
   compositor must be repeated in the WGSL program. The generated-scene test
-  fails when they differ on a machine with an adapter; see the limits for
-  CI.
+  fails when they differ, locally and in CI.
 - **A lost device** shows up to two stale pictures before software
   continues. The display does not come back in that session.
 - **Paused pictures under a television filter** are drawn by the existing
@@ -158,10 +182,12 @@ Native, per field, replaying recorded video streams:
   the canvas to a Worker; the player now continues in software there, and
   that path was run. WebKit was not run. Neither is verified with the
   display on.
-- **CI has no adapter.** The hosted runners skip the native generated-scene
-  test and run the browser checks in software, which shows that the
-  fallback path is intact and nothing more. The comparison runs on any
-  developer machine with `cargo test --features gpu gpu::probe`.
+- **CI compares on a software adapter.** The native job installs Mesa's
+  software Vulkan driver and requires the generated-scene comparison to
+  run (120 scenes). The browser checks on the hosted runners have no
+  adapter the player accepts and run in software, which shows that the
+  fallback path is intact and nothing more; with an adapter the same
+  checks compare the display, as they do locally.
 - **Mutations not detected by 400 scenes** are in the rotation multiply,
   horizontal mosaic, special priority, line colour coefficient, vertical
   cell scroll and per-dot coefficient paths. The retail routes exercise
