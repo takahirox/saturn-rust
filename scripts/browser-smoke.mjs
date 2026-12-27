@@ -75,7 +75,7 @@ const assert = timings.instrumentAssertions(nodeAssert);
 setup("assets");
 // Fail before upload if web/ includes anything beyond the public runtime assets.
 const assets = ["app.webmanifest", "icon-192.png", "icon-512.png", "icon-maskable-512.png", "apple-touch-icon.png",
-  "service-worker.js", "bios-library.js", "disc-library.js", "joystick.js", "player-settings.js", "screen-wake-lock.js", "console-saves.js", "worker-emulator.js", "playback-client.js", "playback-worker.js", "sound-client.js", "sound-worker.js", "audio.js", "audio-worklet.js", "video-render-client.js", "video-worker.js", "app.js", "crt-display.js", "index.html", "pkg/saturn_rust.js", "pkg/saturn_rust_bg.wasm", "pkg/saturn_rust_compatible_bg.wasm", "style.css", "star-collector.iso", "star-collector-LICENSE.txt", "prism-courier.iso", "prism-courier-LICENSE.txt", "hardware-lab.iso", "hardware-lab-audio.bin", "hardware-lab.cue", "hardware-lab-LICENSE.txt"];
+  "service-worker.js", "bios-library.js", "disc-library.js", "joystick.js", "player-settings.js", "screen-wake-lock.js", "console-saves.js", "worker-emulator.js", "playback-client.js", "playback-worker.js", "sound-client.js", "sound-worker.js", "audio.js", "audio-worklet.js", "video-render-client.js", "video-worker.js", "app.js", "crt-display.js", "gpu-display.js", "index.html", "pkg/saturn_rust.js", "pkg/saturn_rust_bg.wasm", "pkg/saturn_rust_compatible_bg.wasm", "style.css", "star-collector.iso", "star-collector-LICENSE.txt", "prism-courier.iso", "prism-courier-LICENSE.txt", "hardware-lab.iso", "hardware-lab-audio.bin", "hardware-lab.cue", "hardware-lab-LICENSE.txt"];
 assert.deepEqual((await readdir("web", { recursive: true })).sort(), [...assets, "pkg"].sort());
 assert((await lstat("web/pkg")).isDirectory());
 for (const asset of assets) {
@@ -149,7 +149,7 @@ with BrowserServer(("127.0.0.1", 0), BrowserHandler) as server:
   assert.equal(await page.evaluate(async () => (await import("./app.js")).emulator.lean_cpu()), true);
   await timings.instrument(page);
   for (const [asset, mime] of [
-    ["", "text/html"], ["style.css", "text/css"], ["app.js", "javascript"], ["crt-display.js", "javascript"],
+    ["", "text/html"], ["style.css", "text/css"], ["app.js", "javascript"], ["crt-display.js", "javascript"], ["gpu-display.js", "javascript"],
     ["pkg/saturn_rust.js", "javascript"], ["pkg/saturn_rust_bg.wasm", "application/wasm"],
   ]) {
     const response = responses.get(prefix + asset);

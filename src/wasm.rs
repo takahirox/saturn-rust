@@ -506,7 +506,7 @@ impl Emulator {
 #[cfg(feature = "video-worker")]
 #[wasm_bindgen]
 pub struct VideoRenderer {
-    inner: crate::bus::video_queue::Renderer,
+    pub(crate) inner: crate::bus::video_queue::Renderer,
 }
 #[cfg(feature = "video-worker")]
 #[wasm_bindgen]
@@ -545,6 +545,19 @@ impl VideoRenderer {
     }
     pub fn framebuffer(&self) -> Result<Vec<u8>, JsValue> {
         self.inner.framebuffer().map_err(|e| JsValue::from_str(&e))
+    }
+    /// Leave the lines a GPU display can compose to it, or compose them
+    /// here again. See `Renderer::capture_fields`.
+    pub fn capture_fields(&mut self, enabled: bool) {
+        self.inner.capture_fields(enabled);
+    }
+    /// The error `framebuffer` would return for the completed field.
+    pub fn frame_error(&self) -> Option<String> {
+        self.inner.frame_error().map(str::to_owned)
+    }
+    /// Take the display's frame of the last field as the renderer's own.
+    pub fn adopt_frame(&mut self, pixels: &[u8]) -> bool {
+        self.inner.adopt_frame(pixels)
     }
     /// The frame for the screen in playback; `framebuffer` stays the
     /// renderer's own pixels. See `Renderer::presentation`.

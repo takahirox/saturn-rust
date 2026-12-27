@@ -4,6 +4,8 @@ use crate::{bus::BusError, devices::VDP2, vdp1::Vdp1};
 use std::cell::{Cell, RefCell};
 
 mod access;
+#[cfg(any(test, feature = "video-worker"))]
+pub mod capture;
 #[cfg(test)]
 mod composition_tests;
 mod fetch;
@@ -71,6 +73,10 @@ pub struct Vdp2 {
     clocked: bool,
     line_tables: tables::LineTables,
     pub(crate) display_fetch: fetch::DisplayFetch,
+    /// See `capture`. A restored renderer starts without one.
+    #[cfg(any(test, feature = "video-worker"))]
+    #[serde(skip)]
+    capture: Option<Box<capture::Capture>>,
 }
 /// A normal screen's character lookup for eight source dots: the source
 /// group (`sx / 8`), `sy`, control and format, and the resolved character
@@ -115,6 +121,8 @@ impl Default for Vdp2 {
             clocked: false,
             line_tables: tables::LineTables::default(),
             display_fetch: fetch::DisplayFetch::default(),
+            #[cfg(any(test, feature = "video-worker"))]
+            capture: None,
         }
     }
 }
@@ -440,6 +448,8 @@ impl Vdp2 {
         taps: Option<&mut Vec<Tap>>,
     ) {
         let size = self.dimensions();
+        #[cfg(any(test, feature = "video-worker"))]
+        let restarted = size != self.scan_size;
         if size != self.scan_size {
             self.scan_size = size;
             self.scan_x = 0;
@@ -493,6 +503,8 @@ impl Vdp2 {
         if let Err(error) = result {
             self.scan_error = Some(error);
         }
+        #[cfg(any(test, feature = "video-worker"))]
+        self.capture_software_row(y, restarted);
     }
     pub(crate) fn finish_field(&mut self) {
         self.completed_size = self.scan_size;

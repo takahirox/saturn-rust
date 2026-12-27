@@ -52,9 +52,9 @@ function playbackError(error) {
 const ready = init().then(async () => {
   machine = new Emulator();
   if (!machine.enable_video_transport) throw new Error("Use the renderer-enabled Wasm build");
-  const { port, persistSaves } = await presentation;
+  const { port, canvas, persistSaves } = await presentation;
   directPresentation = Boolean(port);
-  video = new VideoRenderClient({ presentationPort: port });
+  video = new VideoRenderClient({ presentationPort: port, displayCanvas: canvas });
   sound = new SoundClient(machine);
   await Promise.all([video.ready, sound.ready]);
   video.activate();
@@ -157,7 +157,8 @@ async function produce(automatic = false, deadline = Infinity) {
   let acknowledge;
   const presented = new Promise(resolve => { acknowledge = resolve; });
   const identity = { sequence: id, epoch: fieldEpoch, fields, clocks, view: liveView() };
-  const done = video.submit(fields, { presentation: identity }).then(receipt => {
+  // A stepped field is observed: its picture goes to the page as pixels.
+  const done = video.submit(fields, { presentation: identity, observe: !automatic }).then(receipt => {
     lastSize = [receipt.width, receipt.height];
     if (!directPresentation) self.postMessage({ type: "frame", sequence: id, epoch: fieldEpoch, fields, clocks,
       width: receipt.width, height: receipt.height, pixels: receipt.pixels, view: identity.view }, [receipt.pixels.buffer]);
@@ -189,6 +190,20 @@ function view() {
     registers: [...machine.registers()], special: [...machine.special_registers()],
     instructions: machine.instruction_count(), exceptions: machine.exception_count(),
     lastException: machine.last_exception(), delayTarget: machine.delay_target() };
+}
+// A display that drew the last field itself leaves the page's own canvas
+// behind. Once playback rests, bring the presented picture there, ahead of
+// the command's result: paused, the page holds what the screen shows.
+async function still() {
+  if (playing || failed || !video?.shownByDisplay) return;
+  try {
+    machine.flush_video_output();
+    const receipt = await video.submit(Number(machine.frames()), { observe: true });
+    if (receipt.pixels) self.postMessage({ type: "still", epoch, width: receipt.width, height: receipt.height,
+      pixels: receipt.pixels }, [receipt.pixels.buffer]);
+  } catch (error) {
+    if (error !== video.error) throw error;
+  }
 }
 async function capture(capturePixels) {
   video.activate();
@@ -518,7 +533,7 @@ async function dispatch(data) {
 }
 self.onmessage = ({ data }) => {
   if (data.type === "presentation") {
-    resolvePresentation({ port: data.port, persistSaves: data.persistSaves });
+    resolvePresentation({ port: data.port, canvas: data.canvas, persistSaves: data.persistSaves });
     return;
   }
   if (data.type === "presented") {
@@ -550,7 +565,11 @@ self.onmessage = ({ data }) => {
     if (data.command !== "invoke" || data.operations?.some(op => mediaChange(op.method) || saveReplacement(op.method))) playWanted = false;
   }
   control = control.then(async () => {
-    try { self.postMessage({ type: "result", id: data.id, result: await dispatch(data) }); }
+    try {
+      const result = await dispatch(data);
+      await still();
+      self.postMessage({ type: "result", id: data.id, result });
+    }
     catch (error) { self.postMessage({ type: "error", id: data.id, message: String(error?.message ?? error) }); }
   }).catch(fatal);
 };

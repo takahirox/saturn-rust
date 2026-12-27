@@ -1,7 +1,8 @@
 // Asynchronous owner of an original-Rust playback Worker. Presentation is
 // synchronous: the receipt is returned only after the caller draws the field.
 export class PlaybackClient {
-  constructor({ onFrame = () => {}, onAudio = () => {}, onError = () => {}, directPresentation = false, persistSaves = false, onSaveStatus = () => {} } = {}) {
+  constructor({ onFrame = () => {}, onAudio = () => {}, onError = () => {}, directPresentation = false, persistSaves = false, onSaveStatus = () => {},
+    displayCanvas = null, onDisplay = () => {} } = {}) {
     this.onFrame = onFrame; this.onAudio = onAudio; this.onError = onError;
     this.persistSaves = persistSaves;
     this.epoch = 0; this.command = 0; this.nextFrame = 0; this.nextAudio = 0;
@@ -66,9 +67,18 @@ export class PlaybackClient {
           acceptAudio();
           return;
         }
+        // The renderer's display reports what it drew and why it stopped.
+        if (data.type === "display") { onDisplay(data); return; }
+        if (data.type === "still") {
+          if (data.epoch === this.epoch) this.onFrame(data);
+          return;
+        }
         if (data.type === "frame") {
-          if (data.sequence !== this.nextFrame++ || !(data.pixels instanceof Uint8Array)
-              || data.pixels.length !== data.width * data.height * 4) throw new Error("Presentation order changed");
+          // A field the display composed carries its slot there, not pixels.
+          if (data.sequence !== this.nextFrame++ || (Number.isInteger(data.slot) ? data.pixels !== undefined
+              : !(data.pixels instanceof Uint8Array) || data.pixels.length !== data.width * data.height * 4)) {
+            throw new Error("Presentation order changed");
+          }
           // Separate ports can deliver a completed image before its PCM. Join
           // the two ordered streams before presentation and release its credit.
           frames.push(data);
@@ -87,7 +97,16 @@ export class PlaybackClient {
       const channel = new MessageChannel();
       this.presentationPort = channel.port1;
       channel.port1.onmessage = receive;
-      this.worker.postMessage({ type: "presentation", port: channel.port2, persistSaves }, [channel.port2]);
+      // A browser that cannot hand the display's canvas to a Worker plays
+      // without it.
+      try {
+        if (!displayCanvas) throw null;
+        this.worker.postMessage({ type: "presentation", port: channel.port2, canvas: displayCanvas, persistSaves },
+          [channel.port2, displayCanvas]);
+      } catch (error) {
+        if (error) onDisplay({ state: "unavailable", reason: String(error?.message ?? error) });
+        this.worker.postMessage({ type: "presentation", port: channel.port2, persistSaves }, [channel.port2]);
+      }
     } else this.worker.postMessage({ type: "presentation", persistSaves });
   }
   fail(error, notify = true) {
@@ -104,6 +123,10 @@ export class PlaybackClient {
     try { this.worker.postMessage({ ...args, type: "command", id, command }); }
     catch (error) { this.pending.get(id).reject(error); this.pending.delete(id); }
     return result;
+  }
+  // To the renderer's display: which slot to show, the filter and its size.
+  display(message) {
+    if (!this.error && !this.closed) this.presentationPort?.postMessage(message);
   }
   reset(args) { this.epoch++; return this.call("reset", { ...args, epoch: this.epoch }); }
   play({ paced = true } = {}) { return this.call("play", { paced }); }

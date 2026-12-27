@@ -4,13 +4,16 @@ import { PlaybackClient } from "./playback-client.js";
 // Native method results are asynchronous; independent reads in one JS task
 // share bounded batches without changing native ordering or error results.
 export class WorkerEmulator {
-  constructor({ onFrame = () => {}, onAudio = () => {}, onError = () => {}, directPresentation = true, persistSaves = false, onSaveStatus } = {}) {
+  constructor({ onFrame = () => {}, onAudio = () => {}, onError = () => {}, directPresentation = true, persistSaves = false, onSaveStatus,
+    displayCanvas = null, onDisplay } = {}) {
     this.input = { buttons: 0, port2Buttons: 0, ports: [] };
     this.queued = [];
     this.commands = Promise.resolve();
     this.inputQueued = false;
-    this.client = new PlaybackClient({ directPresentation, onAudio, onError, persistSaves, onSaveStatus,
+    this.client = new PlaybackClient({ directPresentation, onAudio, onError, persistSaves, onSaveStatus, displayCanvas, onDisplay,
       onFrame: packet => {
+        // A still picture of a resting player carries no machine view.
+        if (packet.type === "still") return onFrame(packet);
         this.acceptView({ ...packet.view, clocks: packet.clocks, frames: packet.fields, width: packet.width, height: packet.height }, packet.epoch);
         return onFrame(packet);
       },

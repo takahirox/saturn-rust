@@ -28,7 +28,14 @@ jobs:
           rustup default stable
       - name: Verify all registered fixtures
         run: python3 scripts/ci-time.py fixtures sh scripts/check-fixtures.sh
+      # The GPU compositor's tests compare it with the software renderer on
+      # an adapter. Mesa's software Vulkan driver gives the runner one.
+      - name: Install a software Vulkan adapter
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers
       - name: Check Rust
+        env:
+          GPU_ADAPTER_REQUIRED: "1"
+          PROBE_SCENES: "0..120"
         run: |
           python3 scripts/ci-time.py fmt cargo fmt --check
           python3 scripts/ci-time.py native-build cargo build --locked

@@ -623,6 +623,12 @@ impl Vdp1 {
         Some(&self.buffers[self.draw ^ 1][offset..offset + 1024])
     }
 
+    /// The 1,024 bytes of row `y` of the displayed framebuffer in its 256
+    /// row layouts: 512 16-bit dots or 1,024 8-bit ones.
+    #[cfg(any(test, feature = "video-worker"))]
+    pub(crate) fn display_row(&self, y: usize) -> Option<&[u8]> {
+        (y < 256).then(|| &self.buffers[self.draw ^ 1][y * 1024..(y + 1) * 1024])
+    }
     pub fn display_pixel(&self, x: usize, y: usize) -> u16 {
         let (width, height, bytes) = self.geometry();
         if x >= width || y >= height {

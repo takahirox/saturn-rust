@@ -29,10 +29,17 @@ video-worker = []
 sound-worker = ["video-worker"]
 # Independent execution-kernel experiment; not a production engine switch.
 kernel-experiment = ["sound-worker"]
+# VDP2 composition on a GPU through wgpu: Metal, Vulkan and Direct3D 12
+# natively, WebGPU in a browser.
+gpu = ["video-worker", "dep:wgpu", "dep:wasm-bindgen-futures", "dep:js-sys", "dep:web-sys"]
 
 [[example]]
 name = "kernel_benchmark"
 required-features = ["kernel-experiment"]
+
+[[example]]
+name = "gpu_compare"
+required-features = ["gpu"]
 
 # The browser interpreter crosses many small CPU/device boundaries. Optimize
 # them together rather than preserving independent code-generation units.
@@ -42,6 +49,17 @@ codegen-units = 1
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 wasm-bindgen = "=0.2.129"
+wgpu = { version = "31.0.1", optional = true, default-features = false, features = ["std", "wgsl", "webgpu"] }
+wasm-bindgen-futures = { version = "0.4.79", optional = true }
+js-sys = { version = "0.3.106", optional = true }
+web-sys = { version = "0.3.106", optional = true, features = ["OffscreenCanvas"] }
+
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+wgpu = { version = "31.0.1", optional = true, default-features = false, features = ["std", "wgsl", "metal", "vulkan", "dx12"] }
+
+# Drives the device futures of the native GPU tests and examples.
+[target.'cfg(not(target_arch = "wasm32"))'.dev-dependencies]
+pollster = "0.4"
 
 # Hardware guests advance millions of emulated clocks. Optimize their execution
 # while retaining the development-time checks throughout the test profile.
