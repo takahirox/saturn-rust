@@ -141,6 +141,12 @@ most. **CRT RGB** preserves the sharpest edges with a subtle phosphor mask.
 **Clean** shows the original pixels. Switch during playback or pause. If WebGL 2
 or the shader is unavailable, the player shows Clean.
 
+Where the browser offers WebGPU and a graphics adapter that reproduces the
+software renderer's pictures exactly in a check at start, the player composes
+the picture on that adapter, which frees most of the renderer's processor time.
+Otherwise it composes in software as before; add `?video=software` to the
+address to choose that yourself.
+
 **Debug** reveals CPU registers, Step, bounded Run, Reset machine and frame
 advance. **Advanced** contains Save management and audio diagnostics.
 Help, Advanced and Debug pause playback and release held input. Select

@@ -456,9 +456,13 @@ pub async fn verify(
     Ok(coverage)
 }
 
-/// Milliseconds the device takes to compose a field of the scenes of
-/// `seeds`, each composed `repeats` times, on the clock `now` (in
-/// milliseconds). A device slower than the software renderer is no use.
+/// Dots of the largest picture: 704 by 480.
+const FULL_FIELD: f64 = 704.0 * 480.0;
+
+/// Milliseconds the device takes to compose a picture of the largest size
+/// at the rate it composes the scenes of `seeds`, each `repeats` times, on
+/// the clock `now` (in milliseconds). A device that takes longer than the
+/// fields arrive is no use.
 pub async fn pace(
     compositor: &mut Compositor,
     seeds: std::ops::Range<u64>,
@@ -478,8 +482,15 @@ pub async fn pace(
             }
         }
     }
-    if fields.is_empty() {
-        return Err("No field to compose".into());
+    let dots: usize = fields
+        .iter()
+        .map(|field| {
+            let composed = |row: &&u32| *row & 3 == crate::vdp2::capture::ROW_COMPOSED;
+            field.rows.iter().filter(composed).count() * field.size.0
+        })
+        .sum();
+    if dots == 0 {
+        return Err("No line to compose".into());
     }
     // Whatever the device still owes is not this measurement's.
     compositor.read().await?;
@@ -490,7 +501,7 @@ pub async fn pace(
         }
     }
     compositor.read().await?;
-    Ok((now() - start) / (fields.len() * repeats) as f64)
+    Ok((now() - start) / (dots * repeats) as f64 * FULL_FIELD)
 }
 
 fn compare(
@@ -568,8 +579,9 @@ mod tests {
         let start = std::time::Instant::now();
         let clock = || start.elapsed().as_secs_f64() * 1e3;
         let pace = pollster::block_on(pace(&mut compositor, 0..8, 4, clock)).unwrap();
-        eprintln!("{coverage:?}, {pace:.3} ms a field");
+        eprintln!("{coverage:?}, {pace:.3} ms for a full picture");
         assert!(pace > 0.0);
+        assert_eq!(compositor.backlog(), 0);
         // The scenes must reach the program, both field parities and the
         // software rows between its lines.
         assert!(coverage.composed > coverage.fields * 100);

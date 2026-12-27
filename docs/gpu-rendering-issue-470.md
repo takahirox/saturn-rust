@@ -59,9 +59,10 @@ also owns a canvas (`OffscreenCanvas`) and a `VideoDisplay`
 1. While the game already plays in software, the Worker requests an
    adapter, compiles the program, composes eight generated scenes both
    ways and compares them byte for byte, then times the adapter on those
-   scenes. A fallback (CPU) adapter, a difference, or more than 8 ms a
-   field rejects the adapter for the session, with the reason in
-   `gpuDisplay.reason`.
+   scenes. A fallback (CPU) adapter, a difference, or a rate at which a
+   704×480 picture would take more than 12 ms rejects the adapter for the
+   session, with the reason in `gpuDisplay.reason`. The M4 Max takes
+   0.57 ms in Chromium.
 2. At the next field boundary the renderer switches capture on. From then
    on a playing field reaches the page as a frame identity with a slot
    number and no pixels; the page, at the moment it would have drawn the
@@ -69,9 +70,11 @@ also owns a canvas (`OffscreenCanvas`) and a `VideoDisplay`
 3. A stepped field, a paused player, a capture and a saved state read the
    adapter's frame back, so the page's own canvas, screenshots and saved
    states hold exactly the dots that were shown.
-4. A lost device or a validation error ends the display for the session:
-   capture goes off and the software renderer composes from its next
-   line. At most two pictures are stale.
+4. A lost device, a validation error, or an adapter that stays more than
+   four fields behind for sixty fields in a row ends the display for the
+   session: capture goes off and the software renderer composes from its
+   next line. At most two pictures are stale. This is a failure, taken
+   once, not a choice of renderer by load.
 
 `?video=software` keeps the software renderer. So does a browser without
 WebGPU, without an adapter, or one that cannot transfer the canvas to a
@@ -91,7 +94,8 @@ every compared frame.
 | Generated scenes, seeds 0 to 6,000 once, 0 to 400 on every `cargo test` | identical; 400 scenes cover 282,344 composed lines, 17,625 software rows, 263 interlaced presentations, 100 hand-overs in mid-session and 100 returns to software |
 | One-line mutations of the program (28) | 22 detected by 400 scenes; the rest need more scenes, see limits |
 | Blend ratio off by one; deinterlacer threshold off by one | both detected |
-| Browser, Chromium with an adapter: stepped fields, a saved and reloaded state, three TV modes including 704×480 interlaced, playing, resting, after a lost device | identical to a `?video=software` session (`scripts/gpu-display.mjs`, in the `crtDisplay` group) |
+| Browser, Chromium with an adapter: stepped fields, a saved and reloaded state, three TV modes including 704×480 interlaced, playing, resting, after a lost device, after an adapter that fell behind | identical to a `?video=software` session (`scripts/gpu-display.mjs`, in the `crtDisplay` group) |
+| CI, Mesa's software Vulkan adapter, 120 generated scenes | identical |
 | Browser, clean filter: the Worker's canvas sampled at the centre of every dot | identical to the picture |
 
 The retail routes cannot be redistributed; `examples/gpu_compare.rs`
@@ -182,8 +186,11 @@ Native, per field, replaying recorded video streams:
 - **No phone.** No Android device was available. Nothing here shows the
   field rate, heat or battery of a Pixel 7-class phone, or that its
   adapter passes the start-up checks. What protects such a device is the
-  start-up comparison, the 8 ms pace limit and the fallback; what it stands
-  to gain is the video Worker's share above. #288 stays open.
+  start-up comparison, the pace limit, the fell-behind rule and the
+  fallback; what it stands to gain is the video Worker's share above. A
+  phone's adapter may be twenty or more times slower than the one measured
+  here, which would put it near the pace limit in 704×448 scenes. #288
+  stays open.
 - **The slowdown is not a phone.** It scales Wasm time on each thread and
   leaves the adapter at desktop speed.
 - **Other browsers.** Firefox 146 (Playwright build) refused to transfer
@@ -216,4 +223,4 @@ npm run test:browser -- --group=crtDisplay                 # includes the GPU di
 
 In the player, `(await import("./app.js")).gpuDisplay` holds `state`
 (`ready`, `unavailable` or `lost`), `reason` and `pace` (milliseconds the
-adapter took for a probe field).
+adapter would take for a 704×480 picture of the probe scenes).

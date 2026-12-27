@@ -5,12 +5,12 @@ use wasm_bindgen::prelude::*;
 
 /// Scenes composed on both sides before the device is trusted.
 const PROBE_SCENES: u64 = 8;
-/// The longest the device may take to compose a field of those scenes, in
-/// milliseconds: half a field's time. The scenes show more screens at once
-/// than a game does. A slower device would hold fields back that the
-/// software renderer delivers, and the player never changes renderer for
-/// the load it meets later.
-const SLOWEST_FIELD: f64 = 8.0;
+/// The longest the device may take to compose a picture of the largest
+/// size at the rate it composes those scenes, in milliseconds: fields
+/// arrive every 16.7. The scenes show more screens at once than a game
+/// does. A slower device would fall behind, and the player never changes
+/// renderer for the load it meets later.
+const SLOWEST_FIELD: f64 = 12.0;
 
 fn error(message: impl ToString) -> JsValue {
     JsValue::from_str(&message.to_string())
@@ -31,6 +31,8 @@ pub struct VideoDisplay {
     /// is composed, while the frame is still a probe scene's or belongs
     /// to a renderer that was set aside.
     composed: bool,
+    /// A diagnostic: report a device that never finishes.
+    stalled: bool,
 }
 
 #[wasm_bindgen]
@@ -59,12 +61,13 @@ impl VideoDisplay {
             .map_err(error)?;
         if pace > SLOWEST_FIELD {
             return Err(error(format!(
-                "The graphics adapter takes {pace:.1} ms to compose a field"
+                "The graphics adapter takes {pace:.1} ms to compose a full picture"
             )));
         }
         Ok(Self {
             pace,
             composed: false,
+            stalled: false,
             screen: Screen::new(&compositor),
             limit: compositor.device().limits().max_texture_dimension_2d,
             compositor,
@@ -81,7 +84,16 @@ impl VideoDisplay {
         self.composed
     }
 
-    /// Milliseconds the device took to compose a probe field.
+    /// Fields the device has yet to finish. More than a few, field after
+    /// field, is a device that cannot keep up.
+    pub fn backlog(&self) -> u32 {
+        if self.stalled {
+            return u32::MAX;
+        }
+        self.compositor.backlog().min(u64::from(u32::MAX)) as u32
+    }
+
+    /// Milliseconds the device took for a full picture of the probe scenes.
     pub fn pace(&self) -> f64 {
         self.pace
     }
@@ -180,6 +192,12 @@ impl VideoDisplay {
     /// path back to the software renderer.
     pub fn fault(&self) {
         self.compositor.device().destroy();
+    }
+
+    /// Report a backlog from now on, as a device that cannot keep up
+    /// would: a diagnostic for the same path.
+    pub fn stall(&mut self) {
+        self.stalled = true;
     }
 
     /// Present the next field without the one before as its reference:

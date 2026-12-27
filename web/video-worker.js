@@ -19,6 +19,11 @@ let receivedBytes = 0;
 // `display` composes for `renderer`; `verified` waits for a field boundary.
 let display = null, verified = null;
 let developedSlot = -1, shownSlot = -1;
+// Fields in a row that found the adapter more than a few fields behind.
+// A second of them is an adapter that cannot keep up: a failure like a
+// lost device, not a load to adapt to.
+let behind = 0;
+const BEHIND_FIELDS = 4, BEHIND_LIMIT = 60;
 let filter = { name: "clean", width: 0, height: 0 };
 function discardStaged() {
   const unused = staged;
@@ -37,9 +42,9 @@ let chain = loaded.then(() => {
   self.postMessage({ type: "ready" });
 }).catch(reportError);
 
-function displayStatus(state, reason) {
+function displayStatus(state, reason, request) {
   presentationPort?.postMessage({ type: "display", state, reason: reason && String(reason?.message ?? reason),
-    at: performance.timeOrigin + performance.now(), pace: display?.pace() });
+    request, pace: display?.pace() });
 }
 async function startDisplay(canvas) {
   try {
@@ -62,6 +67,7 @@ function loseDisplay(error) {
   try { display.free(); } catch { /* The device is gone. */ }
   display = null;
   developedSlot = shownSlot = -1;
+  behind = 0;
   displayStatus("lost", reason);
 }
 // The display's frame becomes the renderer's own: a saved state and a
@@ -87,10 +93,12 @@ function fromPage({ data }) {
   } else if (data.type === "show" && display && Number.isInteger(data.slot) && data.slot >= 0) {
     if (display.show(data.slot)) shownSlot = data.slot;
     if (display.failed()) loseDisplay();
-    else if (data.confirm) displayStatus("shown");
+    else if (data.confirm !== undefined) displayStatus("shown", undefined, data.confirm);
   } else if (data.type === "fault" && display) {
-    // A diagnostic: destroy the device as a lost adapter would.
-    display.fault();
+    // A diagnostic: destroy the device as a lost adapter would, or report
+    // one that never finishes a field.
+    if (data.how === "behind") display.stall();
+    else display.fault();
   }
 }
 
@@ -189,7 +197,9 @@ self.onmessage = ({ data }) => {
       const developed = display.field(renderer);
       replayMs += performance.now() - start;
       if (developed >= 0) developedSlot = developed;
+      behind = display.backlog() > BEHIND_FIELDS ? behind + 1 : 0;
       if (display.failed()) loseDisplay();
+      else if (behind >= BEHIND_LIMIT) loseDisplay("The graphics adapter fell behind the fields");
     }
     if (display?.composed() && data.capture) {
       // A playback field goes to the canvas from its slot. A stepped field

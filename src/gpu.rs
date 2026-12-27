@@ -23,7 +23,7 @@ use crate::vdp2::capture::{
 };
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, Ordering},
+    atomic::{AtomicBool, AtomicU64, Ordering},
 };
 
 const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
@@ -48,6 +48,9 @@ pub struct Compositor {
     queue: wgpu::Queue,
     failed: Arc<AtomicBool>,
     error: Arc<std::sync::Mutex<Option<String>>>,
+    /// Fields submitted, and fields the device has finished.
+    submitted: u64,
+    finished: Arc<AtomicU64>,
     pipeline: wgpu::RenderPipeline,
     layout: wgpu::BindGroupLayout,
     passes: wgpu::Buffer,
@@ -245,6 +248,8 @@ impl Compositor {
             current: 0,
             adapter: None,
             failed,
+            submitted: 0,
+            finished: Arc::new(AtomicU64::new(0)),
             error,
             pipeline,
             layout,
@@ -572,6 +577,18 @@ impl Compositor {
         }
         self.queue.submit([encoder.finish()]);
         self.current = to;
+        self.submitted += 1;
+        let finished = self.finished.clone();
+        self.queue.on_submitted_work_done(move || {
+            finished.fetch_add(1, Ordering::Relaxed);
+        });
+    }
+
+    /// Fields submitted that the device has not finished. A device that
+    /// keeps up has none or one; one that composes more slowly than the
+    /// fields arrive falls further behind with every field.
+    pub fn backlog(&self) -> u64 {
+        self.submitted - self.finished.load(Ordering::Relaxed)
     }
 
     /// Keep memory current for a field that has no frame to draw into.
