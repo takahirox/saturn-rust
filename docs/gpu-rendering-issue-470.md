@@ -1,0 +1,185 @@
+# GPU composition through wgpu
+
+Closes #470. Related to #138 and #288.
+
+**Adopt.** The browser player composes VDP2 fields on the graphics adapter
+when there is one that passes the start-up checks, and in software
+otherwise. A native host uses the same compositor through the same crate.
+The software renderer is unchanged and remains the reference, the owner of
+all video state and the fallback.
+
+Twelve earlier evaluations (#280 to [#468](gpu-rendering-issue-468.md))
+kept software playback. This one starts from a different division of work,
+chosen to remove the reasons they recorded rather than to tune them:
+
+| Recorded obstacle | Here |
+| --- | --- |
+| Recovery after a lost device replays or re-reads a stream | Nothing to recover: the software renderer owns every byte of state at all times and composes again from its next line |
+| Delivery and presentation tied to audio delivery, markers, credits | Presentation is unchanged: the page decides when a field is shown exactly as before; only the pixels stay on the adapter |
+| Staging copies and compact streams | One record of 640 bytes a line, the VDP1 front row, and the 512-byte memory pages that changed |
+| GPU picture compared with software in a few probes | Byte-identical in every field of nine retail routes natively, in generated scenes on every test run, and in eight scenes on the user's own device before it is used |
+| WebGPU-specific JavaScript | Rust on `wgpu`: Metal, Vulkan and DX12 natively, WebGPU in the browser, one WGSL program |
+| Renderer chosen by workload | Never. The adapter is accepted or rejected once, at start |
+
+## Division of work
+
+`src/vdp2/capture.rs` adds a capture mode to the software renderer. At each
+HBlank a line that the program can compose is *captured* instead of
+composed: the registers and line-start latches as 160 words, the VDP1 front
+row, and a note of which 512-byte pages of VRAM and color RAM changed since
+the last line. Everything else the software renderer does stays: bus
+timing, access-cycle validation, line and coefficient table reads, rotation
+parameter reads, state for saving.
+
+A line stays in software, and reaches the adapter as a row of pixels, when
+it was split by a write in the middle of the line, when the renderer runs
+dot-clocked, when gradation or a rotated VDP1 scanout is on, or when the
+register state is one the renderer reports as invalid. In the nine retail
+routes below between 0 % and 28 % of lines are such rows.
+
+`src/gpu/vdp2.wgsl` repeats the software composition for one dot in
+integer arithmetic: palette modes, windows with line windows and the sprite
+window, sixteen sprite types, cell and bitmap screens with zoom, line and
+vertical cell scroll and mosaic, access masks, both rotation screens with
+per-line and per-dot coefficients (64-bit products are carried in two
+words), priorities, line colour insertion, extended colour calculation,
+ratios, colour offsets and shadow. `src/gpu.rs` uploads a field and draws
+it: memory that changes in the middle of a field splits it into bands,
+each drawn after its pages are copied.
+
+`Screen` in the same file ports the deinterlacer and the three television
+filters of `web/crt-display.js` to WGSL and draws to a surface.
+
+## In the browser
+
+The video Worker already replays the video stream into a renderer. It now
+also owns a canvas (`OffscreenCanvas`) and a `VideoDisplay`
+(`src/gpu/web.rs`). The emulation thread is untouched.
+
+1. While the game already plays in software, the Worker requests an
+   adapter, compiles the program, composes eight generated scenes both
+   ways and compares them byte for byte, then times the adapter on those
+   scenes. A fallback (CPU) adapter, a difference, or more than 8 ms a
+   field rejects the adapter for the session, with the reason in
+   `gpuDisplay.reason`.
+2. At the next field boundary the renderer switches capture on. From then
+   on a playing field reaches the page as a frame identity with a slot
+   number and no pixels; the page, at the moment it would have drawn the
+   pixels, tells the Worker which slot to show.
+3. A stepped field, a paused player, a capture and a saved state read the
+   adapter's frame back, so the page's own canvas, screenshots and saved
+   states hold exactly the dots that were shown.
+4. A lost device or a validation error ends the display for the session:
+   capture goes off and the software renderer composes from its next
+   line. At most two pictures are stale.
+
+`?video=software` keeps the software renderer. So does a browser without
+WebGPU, without an adapter, or one that cannot transfer the canvas to a
+Worker.
+
+## Evidence
+
+### The same pictures
+
+All on an Apple M4 Max (Metal). "Identical" is equality of every byte of
+every compared frame.
+
+| Check | Result |
+| --- | --- |
+| Nine retail routes, local media, every field (63,300 fields; Fighting Vipers, Virtua Fighter 2 menu and fight, Panzer Dragoon movie and flight, Shining Force III, Code R, Chaos Seed, Machi) | identical |
+| Deinterlaced presentation on the interlaced routes (13,000 fields) | identical |
+| Generated scenes, seeds 0 to 6,000 once, 0 to 400 on every `cargo test` | identical; 400 scenes cover 282,344 composed lines, 17,625 software rows, 263 interlaced presentations, 100 hand-overs in mid-session and 100 returns to software |
+| One-line mutations of the program (28) | 22 detected by 400 scenes; the rest need more scenes, see limits |
+| Blend ratio off by one; deinterlacer threshold off by one | both detected |
+| Browser, Chromium with an adapter: stepped fields, a saved and reloaded state, three TV modes including 704×480 interlaced, playing, resting, after a lost device | identical to a `?video=software` session (`scripts/gpu-display.mjs`, in the `crtDisplay` group) |
+| Browser, clean filter: the Worker's canvas sampled at the centre of every dot | identical to the picture |
+
+The retail routes cannot be redistributed; `examples/gpu_compare.rs`
+repeats the comparison for any local disc.
+
+### Time
+
+Browser player, production build, headless Chrome 159 with the adapter,
+the same build with and without `?video=software`, both running at the same
+time, 4 × 10 s after a fixed warm-up of the same input route. "Slowdown"
+multiplies the time of every Wasm call in every Worker by busy-waiting.
+Latency is from the end of a field's emulation to its presentation.
+
+@@TABLE@@
+
+Native, per field, replaying recorded video streams:
+
+| Route | Software renderer | Capture | Submission | Adapter (throughput) |
+| --- | --- | --- | --- | --- |
+| Fighting Vipers fight | 4.32 ms | 0.27 ms | 0.14 ms | 0.13 ms |
+| Virtua Fighter 2 fight (704×448) | 5.21 ms | 0.28 ms | 0.14 ms | 0.41 ms |
+| Virtua Fighter 2 menu | 4.07 ms | 0.22 ms | 0.12 ms | |
+| Shining Force III | 4.42 ms | 0.71 ms | 0.13 ms | 0.15 ms |
+| Code R | 3.54 ms | 0.27 ms | 0.12 ms | 0.25 ms |
+| Panzer Dragoon flight | 3.30 ms | 0.16 ms | 0.11 ms | 0.13 ms |
+| Panzer Dragoon movie | 1.86 ms | 0.84 ms | 0.23 ms | 0.30 ms |
+| Chaos Seed | 2.49 ms | 1.17 ms | 0.12 ms | 0.11 ms |
+| Machi | 0.66 ms | 0.15 ms | 0.07 ms | 0.11 ms |
+
+### Costs and regressions
+
+- **A light scene costs more.** With nothing to compose the software
+  renderer retains its rows and spends 0.08 ms a field; capture and
+  submission spend about 0.35 ms. Presentation latency in that scene rises
+  from 0.1 to 0.2 ms (0.5 to 0.9 ms at 5.5× slowdown). No field interval
+  changed beyond noise.
+- **Download.** The Wasm module grows from 3.43 to @@MAIN@@ MB
+  (@@MAINGZ@@ MB compressed, from 1.00) and the compatible variant from 2.83
+  to @@COMPAT@@ MB (@@COMPATGZ@@ MB compressed, from 0.85): the WebGPU backend
+  of `wgpu`. The shader compiler is not part of the Wasm build.
+- **Dependencies.** `wgpu` 31 with `wasm-bindgen-futures`, `js-sys` and
+  `web-sys` in the browser build, behind the `gpu` feature;
+  `pollster` for the native test and example. `Cargo.lock` gains 94
+  packages. A build without the feature is unchanged.
+- **Two implementations of composition.** A change to the software
+  compositor must be repeated in the WGSL program. The generated-scene test
+  fails when they differ on a machine with an adapter; see the limits for
+  CI.
+- **A lost device** shows up to two stale pictures before software
+  continues. The display does not come back in that session.
+- **Paused pictures under a television filter** are drawn by the existing
+  WebGL filter from the read-back frame, playing ones by its WGSL port.
+
+## Limits of this evidence
+
+- **No phone.** No Android device was available. Nothing here shows the
+  field rate, heat or battery of a Pixel 7-class phone, or that its
+  adapter passes the start-up checks. What protects such a device is the
+  start-up comparison, the 8 ms pace limit and the fallback; what it stands
+  to gain is the video Worker's share above. #288 stays open.
+- **The slowdown is not a phone.** It scales Wasm time on each thread and
+  leaves the adapter at desktop speed.
+- **Other browsers.** Firefox 146 (Playwright build) refused to transfer
+  the canvas to a Worker; the player now continues in software there, and
+  that path was run. WebKit was not run. Neither is verified with the
+  display on.
+- **CI has no adapter.** The hosted runners skip the native generated-scene
+  test and run the browser checks in software, which shows that the
+  fallback path is intact and nothing more. The comparison runs on any
+  developer machine with `cargo test --features gpu gpu::probe`.
+- **Mutations not detected by 400 scenes** are in the rotation multiply,
+  horizontal mosaic, special priority, line colour coefficient, vertical
+  cell scroll and per-dot coefficient paths. The retail routes exercise
+  those paths and are identical, but that evidence is local.
+- **Recorded field rates under slowdown** are bounded by the emulation
+  thread in most scenes, so they understate what the video Worker's share
+  is worth on a device that is limited by total processor work.
+
+## Reproduction
+
+```sh
+cargo test --features gpu gpu::probe -- --nocapture       # generated scenes
+PROBE_SCENES=0..6000 cargo test --release --features gpu gpu::probe
+cargo run --release --features gpu --example gpu_compare -- BIOS DISC FIELDS
+sh scripts/build-web.sh
+npm run test:browser -- --group=crtDisplay                 # includes the GPU display
+```
+
+In the player, `(await import("./app.js")).gpuDisplay` holds `state`
+(`ready`, `unavailable` or `lost`), `reason` and `pace` (milliseconds the
+adapter took for a probe field).

@@ -5,6 +5,12 @@ use wasm_bindgen::prelude::*;
 
 /// Scenes composed on both sides before the device is trusted.
 const PROBE_SCENES: u64 = 8;
+/// The longest the device may take to compose a field of those scenes, in
+/// milliseconds: half a field's time. The scenes show more screens at once
+/// than a game does. A slower device would hold fields back that the
+/// software renderer delivers, and the player never changes renderer for
+/// the load it meets later.
+const SLOWEST_FIELD: f64 = 8.0;
 
 fn error(message: impl ToString) -> JsValue {
     JsValue::from_str(&message.to_string())
@@ -20,6 +26,7 @@ pub struct VideoDisplay {
     filter: Filter,
     output: (u32, u32),
     limit: u32,
+    pace: f64,
 }
 
 #[wasm_bindgen]
@@ -43,7 +50,16 @@ impl VideoDisplay {
         probe::verify(&mut compositor, 0..PROBE_SCENES)
             .await
             .map_err(error)?;
+        let pace = probe::pace(&mut compositor, 0..PROBE_SCENES, 4, js_sys::Date::now)
+            .await
+            .map_err(error)?;
+        if pace > SLOWEST_FIELD {
+            return Err(error(format!(
+                "The graphics adapter takes {pace:.1} ms to compose a field"
+            )));
+        }
         Ok(Self {
+            pace,
             screen: Screen::new(&compositor),
             limit: compositor.device().limits().max_texture_dimension_2d,
             compositor,
@@ -53,6 +69,11 @@ impl VideoDisplay {
             filter: Filter::Clean,
             output: (0, 0),
         })
+    }
+
+    /// Milliseconds the device took to compose a probe field.
+    pub fn pace(&self) -> f64 {
+        self.pace
     }
 
     /// Whether the device reported an error or was lost. Nothing drawn

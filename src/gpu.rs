@@ -280,6 +280,16 @@ impl Compositor {
         })
     }
 
+    /// The adapter's name, backend and kind, for a person.
+    pub fn description(&self) -> String {
+        self.adapter.as_ref().map_or_else(
+            || "a device of the host's".to_string(),
+            |adapter| {
+                let info = adapter.get_info();
+                format!("{} ({:?}, {:?})", info.name, info.backend, info.device_type)
+            },
+        )
+    }
     /// Whether the adapter is a software one, which composes more slowly
     /// than the software renderer.
     pub fn software_adapter(&self) -> bool {

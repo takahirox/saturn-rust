@@ -29,9 +29,14 @@ export class VideoRenderClient {
     if (presentationPort) {
       // The renderer composes on the canvas's GPU where it can; see
       // video-worker.js.
-      const canvas = displayCanvas ?? undefined;
-      this.worker.postMessage({ type: "presentation-port", port: presentationPort, canvas },
-        canvas ? [presentationPort, canvas] : [presentationPort]);
+      try {
+        if (!displayCanvas) throw null;
+        this.worker.postMessage({ type: "presentation-port", port: presentationPort, canvas: displayCanvas },
+          [presentationPort, displayCanvas]);
+      } catch (error) {
+        this.worker.postMessage({ type: "presentation-port", port: presentationPort,
+          canvasError: error ? String(error?.message ?? error) : undefined }, [presentationPort]);
+      }
     }
     this.worker.onerror = event => this.fail(new Error(event.message || "Video Worker failed"));
     this.worker.onmessage = ({ data }) => {

@@ -39,7 +39,7 @@ let chain = loaded.then(() => {
 
 function displayStatus(state, reason) {
   presentationPort?.postMessage({ type: "display", state, reason: reason && String(reason?.message ?? reason),
-    at: performance.timeOrigin + performance.now() });
+    at: performance.timeOrigin + performance.now(), pace: display?.pace() });
 }
 async function startDisplay(canvas) {
   try {
@@ -68,7 +68,12 @@ function loseDisplay(error) {
 // renderer set aside hold the picture on the screen.
 async function adoptFrame() {
   if (!display) return;
-  try { renderer.adopt_frame(await display.read()); }
+  try {
+    // A field completed since the last frame is still the display's to compose.
+    const developed = display.field(renderer);
+    if (developed >= 0) developedSlot = developed;
+    renderer.adopt_frame(await display.read());
+  }
   catch (error) { loseDisplay(error); }
 }
 function fromPage({ data }) {
@@ -94,6 +99,7 @@ self.onmessage = ({ data }) => {
       presentationPort = data.port;
       presentationPort.onmessage = fromPage;
       if (data.canvas) void startDisplay(data.canvas);
+      else if (data.canvasError) displayStatus("unavailable", data.canvasError);
       return;
     }
     // The same FIFO orders all preceding video writes before the snapshot.

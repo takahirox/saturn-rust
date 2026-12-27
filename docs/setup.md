@@ -150,6 +150,16 @@ Sound state before input effects and completed fields. Transport failure recover
 the verified prefix locally and continues synchronously. Serve all Worker modules
 alongside the other `web/` assets. Shared memory and cross-origin isolation headers
 are not required.
+
+`build-web.sh` also enables `gpu`. Where the browser offers a graphics adapter
+that composes generated probe scenes exactly as the software renderer does, the
+video Worker composes fields on it through `wgpu` and draws them on a canvas of
+its own; the software renderer remains the owner of video state and the fallback
+([design and evidence](gpu-rendering-issue-470.md)). Open the player with
+`?video=software` to keep the software renderer. A native host uses the same
+compositor: `cargo run --release --features gpu --example gpu_compare` compares
+it with the software renderer on the local graphics adapter.
+
 The debugger's `emulator` export from `app.js` returns promises for native
 operations; await their results. Independent reads can use `Promise.all` to share
 an ordered batch. Input setters remain synchronous host updates. Pause waits for

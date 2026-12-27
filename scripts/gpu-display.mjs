@@ -38,16 +38,14 @@ async function session(page, guests, { lose = false } = {}) {
     const select = value => { selector.value = value; selector.dispatchEvent(new Event("change")); };
     const take = async () => { const taken = await Promise.all(frames); frames = []; return taken; };
     const settled = () => !gpuDisplay.taken || ["ready", "unavailable", "lost"].includes(gpuDisplay.state);
-    const result = { errors: [], ms: [] };
-    let mark = performance.now();
-    const lap = name => { result.ms.push([name, Math.round(performance.now() - mark)]); mark = performance.now(); };
+    const result = { errors: [] };
     try {
       // The renderer verifies its adapter while the guest already runs.
       await machine.reset_disc(Uint8Array.from(iso));
       for (let i = 0; i < 1200 && !settled(); i++) await client.advance(1);
       if (!settled()) throw new Error("The display neither started nor gave up");
-      lap("settle");
       result.display = { taken: Boolean(gpuDisplay.taken), state: gpuDisplay.state, reason: gpuDisplay.reason };
+      result.pace = gpuDisplay.pace;
       const active = () => gpuDisplay.active;
 
       // Stepped fields of the lab disc, through a saved state and back.
@@ -65,7 +63,6 @@ async function session(page, guests, { lose = false } = {}) {
       result.lab = after;
       result.reloaded = again;
 
-      lap("state");
       // The three TV modes, the last one interlaced at double density.
       result.modes = [];
       for (const tvmd of [0x8000, 0x8081, 0x80d3]) {
@@ -81,7 +78,6 @@ async function session(page, guests, { lose = false } = {}) {
       }
       result.activeWhileStepping = active();
 
-      lap("modes");
       // Continuous playback, then rest: the picture of the last field
       // must be on the page's own canvas, whoever composed it.
       const bytes = new Uint8Array(524288);
@@ -129,14 +125,12 @@ async function session(page, guests, { lose = false } = {}) {
         result.filtered = compare();
         select("clean");
       }
-      lap("play");
       if (lose && active()) {
         // The device goes away. The software renderer must take over.
         client.display({ type: "fault" });
         for (let i = 0; i < 200 && gpuDisplay.state !== "lost"; i++) await client.advance(1);
         result.lost = { state: gpuDisplay.state, reason: gpuDisplay.reason, hidden: canvas.hidden };
       }
-      lap("loss");
       // The same session again, past any loss.
       await machine.reset_disc(Uint8Array.from(iso));
       await step(24);
@@ -170,7 +164,6 @@ export async function gpuDisplay(browser, url, rom) {
   };
   const software = await run("?video=software");
   const display = await run("", { lose: true });
-  if (process.env.GPU_DISPLAY_TIMES) console.log(JSON.stringify([software.ms, display.ms]));
   assert.deepEqual(software.display, { taken: false, state: undefined, reason: undefined });
   assert.equal(software.played.display + software.playedAtEnd.display, 0);
   assert(software.played.pixels >= 20 && !software.visibleWhilePlaying && software.hiddenAtRest);
@@ -199,7 +192,7 @@ export async function gpuDisplay(browser, url, rom) {
     assert(display.filtered.different > display.filtered.dots / 10, `A television filter changes the canvas: ${JSON.stringify(display.filtered)}`);
     assert.deepEqual([display.lost.state, display.lost.hidden], ["lost", true], JSON.stringify(display.lost));
     assert(display.playedAtEnd.display === 0 && display.playedAtEnd.pixels >= 10, "The software renderer plays after the loss");
-    console.log(`GPU display passed: stepped, saved, restored, interlaced, played and resting pictures equal the software renderer's; after a lost device the software renderer continued (${display.lost.reason}).`);
+    console.log(`GPU display passed: stepped, saved, restored, interlaced, played and resting pictures equal the software renderer's; after a lost device the software renderer continued (${display.lost.reason}). The adapter took ${display.pace.toFixed(2)} ms for a probe field.`);
   } else {
     assert.equal(display.display.state, "unavailable");
     assert(display.display.reason, "A display that did not start says why");

@@ -97,9 +97,16 @@ export class PlaybackClient {
       const channel = new MessageChannel();
       this.presentationPort = channel.port1;
       channel.port1.onmessage = receive;
-      const canvas = displayCanvas ?? undefined;
-      this.worker.postMessage({ type: "presentation", port: channel.port2, canvas, persistSaves },
-        canvas ? [channel.port2, canvas] : [channel.port2]);
+      // A browser that cannot hand the display's canvas to a Worker plays
+      // without it.
+      try {
+        if (!displayCanvas) throw null;
+        this.worker.postMessage({ type: "presentation", port: channel.port2, canvas: displayCanvas, persistSaves },
+          [channel.port2, displayCanvas]);
+      } catch (error) {
+        if (error) onDisplay({ state: "unavailable", reason: String(error?.message ?? error) });
+        this.worker.postMessage({ type: "presentation", port: channel.port2, persistSaves }, [channel.port2]);
+      }
     } else this.worker.postMessage({ type: "presentation", persistSaves });
   }
   fail(error, notify = true) {

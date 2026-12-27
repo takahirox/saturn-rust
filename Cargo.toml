@@ -37,6 +37,10 @@ gpu = ["video-worker", "dep:wgpu", "dep:wasm-bindgen-futures", "dep:js-sys", "de
 name = "kernel_benchmark"
 required-features = ["kernel-experiment"]
 
+[[example]]
+name = "gpu_compare"
+required-features = ["gpu"]
+
 # The browser interpreter crosses many small CPU/device boundaries. Optimize
 # them together rather than preserving independent code-generation units.
 [profile.release]

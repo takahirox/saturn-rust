@@ -456,6 +456,43 @@ pub async fn verify(
     Ok(coverage)
 }
 
+/// Milliseconds the device takes to compose a field of the scenes of
+/// `seeds`, each composed `repeats` times, on the clock `now` (in
+/// milliseconds). A device slower than the software renderer is no use.
+pub async fn pace(
+    compositor: &mut Compositor,
+    seeds: std::ops::Range<u64>,
+    repeats: usize,
+    now: impl Fn() -> f64,
+) -> Result<f64, String> {
+    let mut fields = Vec::new();
+    for seed in seeds {
+        let mut captured = Renderer::default();
+        captured.capture_fields(true);
+        for command in scene(seed) {
+            captured
+                .apply(command)
+                .map_err(|error| format!("{error:?}"))?;
+            while let Some(field) = captured.take_captured_field() {
+                fields.push(field);
+            }
+        }
+    }
+    if fields.is_empty() {
+        return Err("No field to compose".into());
+    }
+    // Whatever the device still owes is not this measurement's.
+    compositor.read().await?;
+    let start = now();
+    for _ in 0..repeats {
+        for field in &fields {
+            compositor.compose(field);
+        }
+    }
+    compositor.read().await?;
+    Ok((now() - start) / (fields.len() * repeats) as f64)
+}
+
 fn compare(
     got: &[u8],
     expected: &[u8],
@@ -494,11 +531,20 @@ mod tests {
     use super::*;
 
     /// A compositor, or `None` on a machine without a graphics adapter.
+    /// Where `GPU_ADAPTER_REQUIRED` is set, as on the CI runner, there
+    /// must be one: the comparison is not skipped silently.
     fn compositor() -> Option<Compositor> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         match pollster::block_on(Compositor::new(&instance, None)) {
-            Ok(compositor) => Some(compositor),
+            Ok(compositor) => {
+                eprintln!("adapter: {}", compositor.description());
+                Some(compositor)
+            }
             Err(error) => {
+                assert!(
+                    std::env::var_os("GPU_ADAPTER_REQUIRED").is_none(),
+                    "no graphics adapter: {error}"
+                );
                 eprintln!("skipped, no graphics adapter: {error}");
                 None
             }
@@ -519,7 +565,11 @@ mod tests {
             })
             .unwrap_or(0..400);
         let coverage = pollster::block_on(verify(&mut compositor, seeds)).unwrap();
-        eprintln!("{coverage:?}");
+        let start = std::time::Instant::now();
+        let clock = || start.elapsed().as_secs_f64() * 1e3;
+        let pace = pollster::block_on(pace(&mut compositor, 0..8, 4, clock)).unwrap();
+        eprintln!("{coverage:?}, {pace:.3} ms a field");
+        assert!(pace > 0.0);
         // The scenes must reach the program, both field parities and the
         // software rows between its lines.
         assert!(coverage.composed > coverage.fields * 100);
