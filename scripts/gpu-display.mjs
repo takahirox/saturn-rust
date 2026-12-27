@@ -42,7 +42,8 @@ async function session(page, guests, { lose } = {}) {
     try {
       // The renderer verifies its adapter while the guest already runs.
       await machine.reset_disc(Uint8Array.from(iso));
-      for (let i = 0; i < 1200 && !settled(); i++) await client.advance(1);
+      const began = performance.now();
+      while (!settled() && performance.now() - began < 60000) await client.advance(1);
       if (!settled()) throw new Error("The display neither started nor gave up");
       result.display = { taken: Boolean(gpuDisplay.taken), state: gpuDisplay.state, reason: gpuDisplay.reason };
       result.pace = gpuDisplay.pace;
@@ -60,6 +61,12 @@ async function session(page, guests, { lose } = {}) {
       const after = await take();
       const loaded = await machine.saveState("load", { id: saved.id });
       result.restored = [loaded.width, loaded.height, await digest(loaded.pixels)];
+      // Before a field has run, the restored renderer's frame is the
+      // picture: a capture reads it, and a state saved now holds it.
+      const resaved = await machine.saveState("save");
+      const reloaded = await machine.saveState("load", { id: resaved.id });
+      result.resaved = [await digest(await machine.framebuffer()), reloaded.width, reloaded.height, await digest(reloaded.pixels)];
+      await machine.saveState("delete", { id: resaved.id });
       await step(6);
       const again = await take();
       await machine.saveState("delete", { id: saved.id });
@@ -73,8 +80,11 @@ async function session(page, guests, { lose } = {}) {
         bytes.set(modes);
         bytes[0x100] = tvmd >> 8; bytes[0x101] = tvmd & 255;
         await machine.reset_bios(bytes);
+        // After a reset too, and after fields that nobody saw.
+        (result.afterReset ??= []).push(await digest(await machine.framebuffer()));
         for (let i = 0; i < 60 && await machine.read_long(0x0600e088) !== 0x600d; i++) await machine.run_steps(10000);
         if (await machine.read_long(0x0600e088) !== 0x600d) throw new Error(`TV mode guest did not finish for ${tvmd.toString(16)}`);
+        result.afterReset.push(await digest(await machine.framebuffer()));
         await take();
         await step(6);
         result.modes.push(await take());
@@ -191,11 +201,13 @@ export async function gpuDisplay(browser, url, rom) {
 
   // What the software renderer shows, field for field.
   const pictures = result => ({ lab: result.lab, reloaded: result.reloaded, restored: result.restored,
-    modes: result.modes, rest: result.rest, end: result.end });
+    modes: result.modes, rest: result.rest, end: result.end, resaved: result.resaved, afterReset: result.afterReset });
   for (const result of [software, display]) {
     assert.equal(result.firstCapture[0], result.firstCapture[1], "A capture before the display's first field");
     assert.equal(result.lab.length, 6);
     assert.deepEqual(result.reloaded, result.lab, "A loaded state continues as the session it was saved from");
+    assert.deepEqual(result.resaved.slice(1), result.restored, "A state saved right after a load holds the restored picture");
+    assert.equal(result.resaved[0], result.restored[2], "A capture right after a load is the restored picture");
     assert.deepEqual(result.modes.map(mode => [mode.length, mode[0][0], mode[0][1]]), [[6, 320, 224], [6, 352, 224], [6, 704, 480]]);
     assert.deepEqual(result.end, result.lab, "A reset session repeats");
     for (const [, , pixels, canvas] of [...result.lab, ...result.modes.flat(), ...result.end]) {

@@ -31,6 +31,8 @@ pub struct VideoDisplay {
     /// is composed, while the frame is still a probe scene's or belongs
     /// to a renderer that was set aside.
     composed: bool,
+    /// The row parity of a composed field that was not presented yet.
+    undeveloped: Option<Option<usize>>,
     /// A diagnostic: report a device that never finishes.
     stalled: bool,
 }
@@ -67,6 +69,7 @@ impl VideoDisplay {
         Ok(Self {
             pace,
             composed: false,
+            undeveloped: None,
             stalled: false,
             screen: Screen::new(&compositor),
             limit: compositor.device().limits().max_texture_dimension_2d,
@@ -79,9 +82,11 @@ impl VideoDisplay {
         })
     }
 
-    /// Whether `read` gives a frame of the renderer `field` composed for.
-    pub fn composed(&self) -> bool {
-        self.composed
+    /// Whether `read` gives a frame of `renderer`: the display composed a
+    /// field of it since it took over, since another renderer had it, and
+    /// since the renderer was reset or restored.
+    pub fn composed(&self, renderer: &VideoRenderer) -> bool {
+        self.composed && renderer.inner.capture_started()
     }
 
     /// Fields the device has yet to finish. More than a few, field after
@@ -108,19 +113,22 @@ impl VideoDisplay {
         self.compositor.error()
     }
 
-    /// Compose the fields `renderer` completed since the last call and
-    /// develop the last one for presentation. The slot to `show`, or -1
-    /// if there is no frame.
-    pub fn field(&mut self, renderer: &mut VideoRenderer) -> i32 {
-        let mut last = None;
+    /// Compose the fields `renderer` completed since the last call. If
+    /// the last one is `presented`, develop it as `Renderer::presentation`
+    /// does, which sees presented fields only: the slot to `show`, or -1
+    /// if no field was left to develop.
+    pub fn field(&mut self, renderer: &mut VideoRenderer, presented: bool) -> i32 {
         while let Some(field) = renderer.inner.take_captured_field() {
             self.compositor.compose(&field);
-            last = Some(field.fresh);
+            self.undeveloped = Some(field.fresh);
+            self.composed = true;
         }
-        let Some(fresh) = last else {
+        if !presented {
+            return -1;
+        }
+        let Some(fresh) = self.undeveloped.take() else {
             return -1;
         };
-        self.composed = true;
         self.screen
             .develop(&self.compositor, fresh, renderer.inner.frames())
             .map_or(-1, |slot| slot as i32)
@@ -140,6 +148,10 @@ impl VideoDisplay {
 
     /// Put the developed frame in `slot` on the canvas.
     pub fn show(&mut self, slot: u32) -> bool {
+        // A slot developed before the picture changed size holds nothing.
+        if !self.screen.holds(slot as usize) {
+            return false;
+        }
         let Some(frame) = self.screen.size() else {
             return false;
         };
@@ -205,6 +217,7 @@ impl VideoDisplay {
     pub fn forget(&mut self) {
         self.screen.forget();
         self.composed = false;
+        self.undeveloped = None;
     }
 
     /// A promise of the developed frame in `slot` as RGBA dots: the

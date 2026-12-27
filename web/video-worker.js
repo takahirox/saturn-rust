@@ -84,12 +84,13 @@ function loseDisplay(error, again = true) {
 async function adoptFrame() {
   if (!display) return;
   try {
-    // A field completed since the last frame is still the display's to compose.
-    const developed = display.field(renderer);
-    if (developed >= 0) developedSlot = developed;
+    // A field completed since the last frame is still the display's to
+    // compose. Nobody sees it, so it is not developed.
+    display.field(renderer, false);
     // Until its first field the display holds no frame of this renderer,
-    // which still has the last one it composed itself.
-    if (display.composed()) renderer.adopt_frame(await display.read());
+    // which still has the last one it composed itself: after the display
+    // took over, after a reset and in a restored state.
+    if (display.composed(renderer)) renderer.adopt_frame(await display.read());
   }
   catch (error) { loseDisplay(error); }
 }
@@ -100,9 +101,12 @@ function fromPage({ data }) {
     display.set_filter(filter.name, filter.width, filter.height);
     if (shownSlot >= 0) display.show(shownSlot);
   } else if (data.type === "show" && display && Number.isInteger(data.slot) && data.slot >= 0) {
-    if (display.show(data.slot)) shownSlot = data.slot;
+    // A slot developed before the picture changed size holds nothing:
+    // the picture on the canvas stays until the next one.
+    const shown = display.show(data.slot);
+    if (shown) shownSlot = data.slot;
     if (display.failed()) loseDisplay();
-    else if (data.confirm !== undefined) displayStatus("shown", undefined, data.confirm);
+    else if (shown && data.confirm !== undefined) displayStatus("shown", undefined, data.confirm);
   } else if (data.type === "fault" && display) {
     // A diagnostic: destroy the device as a lost adapter would, or report
     // one that never finishes a field.
@@ -201,21 +205,27 @@ self.onmessage = ({ data }) => {
       throw new Error("Missing presentation identity");
     }
     let pixels, slot;
+    // A playback field, a stepped one and a resting player's picture are
+    // presented; an explicit capture and a field nobody sees are not.
+    const presented = Boolean(data.capture && (data.presentation || data.observe));
     if (display) {
       const start = performance.now();
-      const developed = display.field(renderer);
+      const developed = display.field(renderer, presented);
       replayMs += performance.now() - start;
       if (developed >= 0) developedSlot = developed;
       behind = display.backlog() > BEHIND_FIELDS ? behind + 1 : 0;
       if (display.failed()) loseDisplay();
       else if (behind >= BEHIND_LIMIT) loseDisplay("The graphics adapter fell behind the fields", false);
     }
-    if (display?.composed() && data.capture) {
+    if (display?.composed(renderer) && data.capture) {
+      // The software path reports a field it could not compose where it
+      // reads the frame.
+      const invalid = renderer.frame_error();
+      if (invalid) throw new Error(invalid);
       // A playback field goes to the canvas from its slot. A stepped field
       // and a resting player's picture are observed: read back as the
       // pixels the software path sends. An explicit capture reads the
       // composed frame.
-      const presented = Boolean(data.presentation) || data.observe;
       if (direct && !data.observe && developedSlot >= 0) slot = developedSlot;
       else {
         try {

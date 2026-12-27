@@ -610,14 +610,6 @@ impl Compositor {
         self.frame.as_ref().map(|frame| frame.size)
     }
 
-    /// The view of the last field's frame, or with `previous` of the
-    /// frame before it.
-    pub fn view(&self, previous: bool) -> Option<&wgpu::TextureView> {
-        self.frame
-            .as_ref()
-            .map(|frame| &frame.views[self.current ^ usize::from(previous)])
-    }
-
     /// The RGBA dots of the frame the last field completed, as the
     /// software renderer's `framebuffer` gives them.
     pub fn read(&self) -> impl Future<Output = Result<Vec<u8>, String>> + use<> {
@@ -745,6 +737,8 @@ pub struct Screen {
     settings: wgpu::Buffer,
     sampler: wgpu::Sampler,
     developed: Option<Developed>,
+    /// Slots that hold a frame of the present size.
+    valid: [bool; SHOWN],
     next: usize,
     /// The size and field number of the frame developed last.
     last: Option<((usize, usize), u64)>,
@@ -831,6 +825,7 @@ impl Screen {
             }),
             shader,
             developed: None,
+            valid: [false; SHOWN],
             next: 0,
             last: None,
         }
@@ -964,6 +959,7 @@ impl Screen {
             shows,
         });
         self.last = None;
+        self.valid = [false; SHOWN];
         true
     }
 
@@ -993,6 +989,7 @@ impl Screen {
         self.last = fresh.is_some().then_some((size, field));
         let slot = self.next;
         self.next = (self.next + 1) % SHOWN;
+        self.valid[slot] = true;
         let mut encoder =
             compositor
                 .device
@@ -1038,8 +1035,17 @@ impl Screen {
         self.developed.as_ref().map(|developed| developed.size)
     }
 
-    /// The developed frame in `slot`, to read back.
+    /// Whether `slot` holds a developed frame of the present size.
+    pub fn holds(&self, slot: usize) -> bool {
+        self.developed.is_some() && self.valid.get(slot) == Some(&true)
+    }
+
+    /// The developed frame in `slot`, to read back. A slot developed
+    /// before the frame changed size holds nothing.
     pub fn developed(&self, slot: usize) -> Option<&wgpu::Texture> {
+        if !self.holds(slot) {
+            return None;
+        }
         self.developed.as_ref()?.textures.get(slot)
     }
 
@@ -1060,6 +1066,9 @@ impl Screen {
         let Some(bindings) = developed.shows.get(slot) else {
             return false;
         };
+        if !self.valid[slot] {
+            return false;
+        }
         let device = &compositor.device;
         if self.shows.as_ref().is_none_or(|(made, _)| *made != format) {
             self.shows = Some((

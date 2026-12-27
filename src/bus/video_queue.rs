@@ -101,6 +101,17 @@ impl Renderer {
     pub fn capturing_fields(&self) -> bool {
         self.video.capturing()
     }
+    /// Whether a field completed since the capture began: at its start,
+    /// after a reset and in a restored state the program holds no frame
+    /// of this renderer, and `framebuffer` is the picture.
+    pub fn capture_started(&self) -> bool {
+        self.video.capture_started()
+    }
+    /// The error `framebuffer` returns for the completed field, without
+    /// its dots: a captured field is as invalid as a composed one.
+    pub fn frame_error(&self) -> Option<&str> {
+        self.video.completed_error()
+    }
     /// The oldest completed field not yet taken. The program must
     /// receive every field, in order.
     pub fn take_captured_field(&mut self) -> Option<crate::vdp2::capture::Field> {

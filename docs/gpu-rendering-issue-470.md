@@ -4,7 +4,9 @@ Closes #470. Related to #138 and #288.
 
 **Adopt.** The browser player composes VDP2 fields on the graphics adapter
 when there is one that passes the start-up checks, and in software
-otherwise. A native host uses the same compositor through the same crate.
+otherwise. The compositor and the interlace step are one crate for Metal,
+Vulkan, DirectX 12 and WebGPU, and are compared natively; no native host
+presents with them yet, and the television filter runs in the browser only.
 The software renderer is unchanged and remains the reference, the owner of
 all video state and the fallback.
 
@@ -177,12 +179,20 @@ Native, per field, replaying recorded video streams:
   packages. A build without the feature is unchanged.
 - **Two implementations of composition.** A change to the software
   compositor must be repeated in the WGSL program. The generated-scene test
-  fails when they differ, locally and in CI.
+  fails for most differences, locally and in CI, not for all: see the
+  mutation counts below.
+- **The start-up check** takes about 0.2 s of the video Worker while the
+  guest already plays in software, with one stretch of some 40 ms.
 - **A lost device** shows up to two stale pictures before software
   continues, and software plays for at least a second before a new device
   takes over.
 - **Paused pictures under a television filter** are drawn by the existing
   WebGL filter from the read-back frame, playing ones by its WGSL port.
+  The two were not compared dot for dot; only the clean picture was.
+- **A change of picture size during playback** can keep the picture before
+  it for one field more: a frame developed at the old size is not drawn.
+- **A long debugger run** without a presented field keeps its captured
+  fields (some 230 KB each) until the next one.
 
 ## Limits of this evidence
 

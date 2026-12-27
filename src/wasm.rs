@@ -551,6 +551,10 @@ impl VideoRenderer {
     pub fn capture_fields(&mut self, enabled: bool) {
         self.inner.capture_fields(enabled);
     }
+    /// The error `framebuffer` would return for the completed field.
+    pub fn frame_error(&self) -> Option<String> {
+        self.inner.frame_error().map(str::to_owned)
+    }
     /// Take the display's frame of the last field as the renderer's own.
     pub fn adopt_frame(&mut self, pixels: &[u8]) -> bool {
         self.inner.adopt_frame(pixels)

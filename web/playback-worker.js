@@ -197,6 +197,7 @@ function view() {
 async function still() {
   if (playing || failed || !video?.shownByDisplay) return;
   try {
+    machine.flush_video_output();
     const receipt = await video.submit(Number(machine.frames()), { observe: true });
     if (receipt.pixels) self.postMessage({ type: "still", epoch, width: receipt.width, height: receipt.height,
       pixels: receipt.pixels }, [receipt.pixels.buffer]);

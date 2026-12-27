@@ -87,6 +87,8 @@ pub struct Field {
 pub(crate) struct Capture {
     size: (usize, usize),
     need_base: bool,
+    /// Whether a field completed since the capture began.
+    started: bool,
     rows: Vec<u32>,
     records: Vec<u32>,
     front_bytes: Vec<u8>,
@@ -102,6 +104,7 @@ impl Capture {
         Self {
             size: (0, 0),
             need_base: true,
+            started: false,
             rows: Vec::new(),
             records: Vec::new(),
             front_bytes: Vec::new(),
@@ -172,6 +175,19 @@ impl Vdp2 {
     }
     pub(crate) fn capturing(&self) -> bool {
         self.capture.is_some()
+    }
+    /// Whether the capture has completed a field: until then the program
+    /// holds no frame of this renderer, which began, was reset or was
+    /// restored since.
+    pub(crate) fn capture_started(&self) -> bool {
+        self.capture.as_ref().is_some_and(|capture| capture.started)
+    }
+    /// The error of the completed field, which `framebuffer` returns.
+    pub(crate) fn completed_error(&self) -> Option<&str> {
+        match &self.completed {
+            Some(Err(error)) => Some(error),
+            _ => None,
+        }
     }
     /// Note a write of `bytes` at `offset` of VRAM, or of color RAM past
     /// it, before the bytes are stored.
@@ -298,6 +314,12 @@ impl Vdp2 {
         if self.word(0x20) & 0x20 == 0 {
             for layer in 0..4 {
                 let format = self.character_control(layer).1;
+                // A screen that is off draws nothing, whatever its
+                // registers hold; a reserved colour count has no access
+                // rule, and a dark line records without validation.
+                if self.word(0x20) & (1 << layer) == 0 || format > 4 {
+                    continue;
+                }
                 for bank in 0..4 {
                     let address = bank << 17;
                     if self.name_access(layer, address, false) {
@@ -350,6 +372,7 @@ impl Vdp2 {
         if capture.size != size {
             capture.restart(size);
         }
+        capture.started = true;
         let stride = size.0 * 4;
         let mut field = Field {
             size,

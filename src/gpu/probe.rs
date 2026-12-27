@@ -269,7 +269,113 @@ pub fn scene(seed: u64) -> Vec<Command> {
         registers.set(offset, r.bits(0x1FF));
     }
 
+    // Every second eight of scenes widens the draw above with its own
+    // numbers, so that the first eight, which a player composes at its
+    // start, and the scenes between stay as they were: a dark display,
+    // an exclusive framebuffer, the other line counts, larger zooms, a
+    // rotation screen with tables that keep it in sight, crowded normal
+    // screens, register writes during a field, and a screen that is off
+    // with a reserved colour count.
+    let mut extra = Random(seed ^ 0xDEAD_BEEF_1234_5678);
+    let v = &mut extra;
+    let variant = if seed / 8 % 2 == 1 { v.bits(0xFF) } else { 0 };
+    let mut front_override = None;
+    if variant & 2 != 0 {
+        let f = v.pick(&[4, 4, 12, 8, 9, 0, 1]);
+        front_override = Some(f);
+        if f & 7 == 4 && v.one_in(2) {
+            registers.set(0, 0x8004 | v.bits(3));
+        }
+    }
+    if variant & 4 != 0 && registers.get(0) & 4 == 0 {
+        registers.set(0, registers.get(0) & !0x30 | v.pick(&[0, 0x10, 0x20]));
+    }
+    if variant & 1 != 0 && v.one_in(3) {
+        registers.set(0, registers.get(0) & !0x8000 | v.pick(&[0, 0x100]));
+    }
+    if variant & 8 != 0 {
+        for layer in 0..2 {
+            if v.one_in(2) {
+                for axis in 0..2 {
+                    registers.set(0x78 + layer * 0x10 + axis * 4, v.bits(7));
+                    registers.set(0x7A + layer * 0x10 + axis * 4, v.bits(0xFF00));
+                }
+            }
+        }
+    }
+    if variant & 0x20 != 0 && registers.get(0) & 4 == 0 && v.one_in(2) {
+        // RBG0 on with usable banks and a priority.
+        registers.set(0x20, registers.get(0x20) | 0x10);
+        if registers.get(0x20) & 0x20 == 0 {
+            let roles = v.pick(&[0xE4, 0xB4, 0x6C, 0x1B, 0x39, 0xF4, 0xD8]);
+            registers.set(0xE, (registers.get(0xE) & !0xFF) | roles);
+        }
+        registers.set(0xFC, 1 + v.bits(7) % 7);
+        if v.one_in(2) {
+            registers.set(0xD4, registers.get(0xD4) & 0xFF00);
+        }
+    }
+    if variant & 0x40 != 0 {
+        // Dense: two normal screens with names and characters in every
+        // bank, few windows, priorities everywhere.
+        let (a, b) = (v.below(4) as u16, v.below(4) as u16);
+        for bank in 0..4 {
+            let slots: [u16; 8] = match v.below(3) {
+                0 => [a, b, 4 + a, 4 + b, 4 + a, 4 + b, 4 + a, 4 + b],
+                1 => [a, 4 + a, 4 + a, 4 + a, 4 + a, 12, 13, 4 + a],
+                _ => [12, 13, a, b, 4 + a, 4 + b, 4 + a, 4 + b],
+            };
+            for half in 0..2 {
+                let value = slots[half * 4..][..4]
+                    .iter()
+                    .fold(0, |word, c| word << 4 | c);
+                registers.set(0x10 + bank * 4 + half * 2, value);
+            }
+        }
+        if registers.get(0x20) & 0x20 == 0 {
+            registers.set(0x20, registers.get(0x20) | 1 << a | 1 << b);
+        }
+        if v.one_in(2) {
+            registers.set(0x20, registers.get(0x20) | 0x1F00);
+        }
+        for offset in (0xD0..0xD8).step_by(2) {
+            if !v.one_in(4) {
+                registers.set(offset, 0);
+            }
+        }
+        for offset in [0xF0, 0xF2, 0xF4, 0xF6, 0xF8, 0xFA] {
+            registers.set(offset, (1 + v.bits(7) % 7) | (1 + v.bits(7) % 7) << 8);
+        }
+        registers.set(0xFC, 1 + v.bits(7) % 7);
+        if v.one_in(2) {
+            registers.set(
+                0xEC,
+                registers.get(0xEC) & 0x7700 | 0x7F | v.pick(&[0, 0x400]),
+            );
+            registers.set(0xE8, v.pick(&[0x3F, 0x3F, 0x10, 0x2F, 0]));
+        }
+    }
+    if variant & 0x80 != 0 && registers.get(0x20) & 0x21 == 0 {
+        // NBG0 is off: its colour count means nothing, reserved or not.
+        registers.set(
+            0x28,
+            registers.get(0x28) & !0x70 | v.pick(&[0x50, 0x60, 0x70]),
+        );
+    }
+    if registers.get(0) & 6 != 0 {
+        // Formats valid in this mode.
+        if registers.get(0x28) >> 4 & 7 == 4 {
+            registers.set(0x28, registers.get(0x28) & !0x70 | 0x30);
+        }
+        if registers.get(0x2A) >> 12 & 7 == 4 {
+            registers.set(0x2A, registers.get(0x2A) & !0x7000 | 0x3000);
+        }
+    }
+
     let mut commands = vec![Command::LineRendering(true)];
+    if variant & 4 != 0 {
+        commands.push(Command::Pal(true));
+    }
     commands.push(Command::Vram {
         offset: 0,
         bytes: r.bytes(0x80000, true),
@@ -278,6 +384,114 @@ pub fn scene(seed: u64) -> Vec<Command> {
         offset: 0,
         bytes: r.bytes(0x1000, false),
     });
+    if variant & 0x20 != 0 {
+        let long = |v: i64| (v as u32).to_be_bytes();
+        let pointer =
+            (u32::from(registers.get(0xBC)) << 16 | u32::from(registers.get(0xBE))) & 0x7FFFE;
+        let table = ((pointer << 1) & 0x7FFFF) as usize & !0x80;
+        for parameter in 0..2usize {
+            let at = table | (parameter * 0x80);
+            if at + 0x60 > 0x80000 {
+                continue;
+            }
+            let mut bytes = vec![0u8; 0x60];
+            let small = |v: &mut Random, range: i64| v.below(range as u64 * 2) as i64 - range;
+            let mut put = |offset: usize, value: i64, mask: u32| {
+                bytes[offset..offset + 4].copy_from_slice(&long(i64::from(value as u32 & mask)));
+            };
+            put(
+                0,
+                (v.below(512) as i64) << 16 | v.below(0x10000) as i64,
+                0x1FFFFFC0,
+            );
+            put(
+                4,
+                (v.below(512) as i64) << 16 | v.below(0x10000) as i64,
+                0x1FFFFFC0,
+            );
+            put(8, small(v, 64) << 16, 0x1FFFFFC0);
+            put(0xC, small(v, 0x4000), 0x7FFC0);
+            put(0x10, 0x10000 + small(v, 0x4000), 0x7FFC0);
+            put(0x14, 0x10000 + small(v, 0x4000), 0x7FFC0);
+            put(0x18, small(v, 0x4000), 0x7FFC0);
+            put(0x1C, 0x10000 + small(v, 0x4000), 0xFFFC0);
+            put(0x20, small(v, 0x8000), 0xFFFC0);
+            put(0x24, small(v, 0x2000), 0xFFFC0);
+            put(0x28, small(v, 0x8000), 0xFFFC0);
+            put(0x2C, 0x10000 + small(v, 0x4000), 0xFFFC0);
+            put(0x30, small(v, 0x2000), 0xFFFC0);
+            for offset in [0x34usize, 0x36, 0x38, 0x3C, 0x3E, 0x40] {
+                let value = (small(v, 200) as u16) & 0x3FFF;
+                bytes[offset..offset + 2].copy_from_slice(&value.to_be_bytes());
+            }
+            let mut put = |offset: usize, value: i64, mask: u32| {
+                bytes[offset..offset + 4].copy_from_slice(&long(i64::from(value as u32 & mask)));
+            };
+            put(0x44, small(v, 64) << 16, 0x3FFFFFC0);
+            put(0x48, small(v, 64) << 16, 0x3FFFFFC0);
+            let scale = |v: &mut Random| match v.below(4) {
+                0 => 0x10000,
+                1 => 0x8000,
+                2 => 0x20000,
+                _ => 0x4000 + v.below(0x2C000) as i64,
+            };
+            put(0x4C, scale(v), 0xFFFFFF);
+            put(0x50, scale(v), 0xFFFFFF);
+            put(0x54, 0x100 << 16, 0xFFFFFFC0);
+            put(0x58, v.pick(&[0, 1]) as i64 * 0x10000, 0x03FFFFC0);
+            put(
+                0x5C,
+                [0, 0, 0x10000, 0x8000][v.below(4) as usize],
+                0x03FFFFC0,
+            );
+            commands.push(Command::Vram { offset: at, bytes });
+            // Coefficients near one, or small translations.
+            let control = registers.get(0xB4) >> (parameter * 8);
+            let short = control & 2 != 0;
+            let mode = control >> 2 & 3;
+            let bank = usize::from(registers.get(0xB6) >> (parameter * 8) & 7);
+            let size = if short { 2 } else { 4 };
+            let mut coefficients = Vec::new();
+            for _ in 0..0x600 {
+                let transparent = v.one_in(8);
+                if short {
+                    let value = if mode == 3 {
+                        v.bits(0x7FF)
+                    } else {
+                        0x200 + v.bits(0x3FF)
+                    };
+                    coefficients
+                        .extend_from_slice(&(value | u16::from(transparent) << 15).to_be_bytes());
+                } else {
+                    let value = if mode == 3 {
+                        u32::from(v.bits(0x1FF)) << 8
+                    } else {
+                        0x8000 + u32::from(v.bits(0xFFFF))
+                    };
+                    let word = value | u32::from(v.bits(0x7F)) << 24 | u32::from(transparent) << 31;
+                    coefficients.extend_from_slice(&word.to_be_bytes());
+                }
+            }
+            let start = ((bank * 0x10000 + 0x100) * size) & 0x7FFFF;
+            if start + coefficients.len() <= 0x80000
+                && (start + coefficients.len() <= table || start >= table + 0xE0)
+            {
+                commands.push(Command::Vram {
+                    offset: start,
+                    bytes: coefficients.clone(),
+                });
+            }
+            if registers.get(0xE) & 0x8000 != 0 && parameter == 0 {
+                let from = (0x100 * size) & 0x7FE;
+                let mut cram = coefficients.clone();
+                cram.truncate(0x800 - from);
+                commands.push(Command::Cram {
+                    offset: 0x800 + from,
+                    bytes: cram,
+                });
+            }
+        }
+    }
     // A 16-bit or an 8-bit framebuffer; few scenes rotate it, which the
     // capture leaves to the software renderer.
     let front = if r.one_in(16) {
@@ -285,6 +499,7 @@ pub fn scene(seed: u64) -> Vec<Command> {
     } else {
         r.pick(&[0, 0, 0, 1])
     };
+    let front = front_override.unwrap_or(front);
     commands.push(Command::FrontSurface(DisplaySurface {
         mode: front,
         bytes: r.bytes(crate::vdp1::BUFFER_SIZE, true),
@@ -302,7 +517,80 @@ pub fn scene(seed: u64) -> Vec<Command> {
     // any time: between lines they split the field into bands, inside a
     // line they leave it to the software renderer.
     advance(&mut commands, CLOCKS_PER_FIELD);
-    for _ in 0..FIELDS {
+    for _ in 0..if variant & 0x10 != 0 { FIELDS } else { 0 } {
+        // Memory writes as before, and register writes, some of them in
+        // the first clocks of a line: after its tables were read.
+        let mut events: Vec<(u64, Command)> = Vec::new();
+        let mut left = CLOCKS_PER_FIELD;
+        let mut now = 0;
+        for _ in 0..r.below(4) {
+            let step = 1 + r.below(left - 1);
+            left -= step;
+            now += step;
+            let length = 2 << r.below(9);
+            if r.one_in(3) {
+                let offset = r.below(0x1000 - length) as usize & !1;
+                events.push((
+                    now,
+                    Command::Cram {
+                        offset,
+                        bytes: r.bytes(length as usize, false),
+                    },
+                ));
+            } else {
+                let offset = r.below(0x80000 - length) as usize & !1;
+                events.push((
+                    now,
+                    Command::Vram {
+                        offset,
+                        bytes: r.bytes(length as usize, true),
+                    },
+                ));
+            }
+        }
+        for _ in 0..v.below(8) {
+            let time = if v.one_in(3) {
+                1 + v.below(CLOCKS_PER_FIELD - 2)
+            } else {
+                (1 + v.below(238)) * u64::from(crate::timing::CLOCKS_PER_LINE) + v.below(2)
+            };
+            let mode2 = registers.get(0xB0) & 3 == 2;
+            let (offset, value) = match v.below(16) {
+                0 | 1 => (0x9A, v.bits(0x3F3F)),
+                2 => (0xD8, v.bits(0x8007)),
+                3 => (0xDC, v.bits(0x8007)),
+                4 => (0xA0 + 4 * v.below(2) as usize, v.bits(7)),
+                5 => (0xA8 + 4 * v.below(2) as usize, v.bits(0x8007)),
+                6 | 7 => (0xB4, v.bits(0x1F1F) | u16::from(mode2)),
+                8 => (0xB2, v.bits(0x0707)),
+                9 => (0x22, v.bits(0xFF1F)),
+                10 => ([0x70, 0x74, 0x80, 0x84][v.below(4) as usize], v.bits(0x7FF)),
+                11 => (0xD0 + 2 * v.below(4) as usize, v.bits(0xBFBF)),
+                12 => (0xE8, v.bits(0x3F)),
+                13 => (0xEC, v.bits(0x777F)),
+                14 => (0xBC, v.bits(7)),
+                _ => (0x20, registers.get(0x20) & 0x30 | v.bits(0x1F0F)),
+            };
+            events.push((
+                time,
+                Command::Register {
+                    address: VDP2 + offset as u32,
+                    value,
+                },
+            ));
+        }
+        events.sort_by_key(|e| e.0);
+        let mut at = 0;
+        for (time, command) in events {
+            if time > at {
+                advance(&mut commands, time - at);
+                at = time;
+            }
+            commands.push(command);
+        }
+        advance(&mut commands, CLOCKS_PER_FIELD - at);
+    }
+    for _ in 0..if variant & 0x10 != 0 { 0 } else { FIELDS } {
         let mut left = CLOCKS_PER_FIELD;
         for _ in 0..r.below(4) {
             let step = 1 + r.below(left - 1);
@@ -324,6 +612,10 @@ pub fn scene(seed: u64) -> Vec<Command> {
             }
         }
         advance(&mut commands, left);
+    }
+    if variant & 4 != 0 {
+        // Fields of 313 lines are longer: complete as many of them.
+        advance(&mut commands, CLOCKS_PER_FIELD);
     }
     commands
 }
@@ -359,6 +651,8 @@ pub struct Coverage {
     /// Scenes whose lines went back to the software renderer, as after a
     /// lost device, and gave its frame two fields later.
     pub returned: usize,
+    /// Fields left unpresented, with the ones after them compared.
+    pub unpresented: usize,
 }
 
 /// Compose the scenes of `seeds` on `compositor` and in software and
@@ -381,6 +675,9 @@ pub async fn verify(
         captured.capture_fields(!late);
         let commands = scene(seed).into_iter().zip(scene(seed));
         let (mut presented, mut pending) = (0, None);
+        // One scene in eight leaves its second field unpresented, as a
+        // debugger that runs past a field does.
+        let mut shown = 0;
         for (index, (first, second)) in commands.enumerate() {
             software
                 .apply(first)
@@ -429,10 +726,25 @@ pub async fn verify(
             let Some((size, fresh)) = pending.take() else {
                 continue;
             };
+            shown += 1;
+            if seed % 8 == 6 && shown == 2 {
+                coverage.unpresented += 1;
+                continue;
+            }
             let expected = software.presentation()?;
+            let before = screen.size();
             let slot = screen
                 .develop(compositor, fresh, presented)
                 .ok_or("No frame to present")?;
+            // A slot developed at another size holds nothing to show.
+            if before.is_some_and(|before| before != size) {
+                let stale = (0..3).filter(|&other| screen.holds(other)).count();
+                if stale != 1 {
+                    return Err(format!(
+                        "Scene {seed}: {stale} slots hold a frame after a change of size"
+                    ));
+                }
+            }
             let texture = screen.developed(slot).ok_or("No developed frame")?.clone();
             let shown = compositor.read_texture(&texture, size).await?;
             compare(&shown, &expected, size, seed, index, "presentation")?;
@@ -562,6 +874,50 @@ mod tests {
         }
     }
 
+    /// Without a device: the capture must take what the software renderer
+    /// takes, and report the field it could not compose as it does.
+    #[test]
+    fn capture_accepts_and_refuses_the_registers_the_software_renderer_does() {
+        let scenes: [&[(u32, u16)]; 3] = [
+            // NBG0 is off with a reserved colour count.
+            &[(0, 0x8000), (0x20, 0x0002), (0x28, 0x0050), (0xF8, 0x0100)],
+            // The display is dark with one.
+            &[(0, 0x0000), (0x28, 0x0070)],
+            // NBG0 is on with a reserved plane size: no frame.
+            &[(0, 0x8000), (0x20, 0x0001), (0x3A, 0x0002)],
+        ];
+        for (scene, registers) in scenes.into_iter().enumerate() {
+            let [software, captured] = [false, true].map(|capture| {
+                let mut renderer = Renderer::default();
+                renderer.capture_fields(capture);
+                let mut commands = vec![Command::LineRendering(true)];
+                for &(offset, value) in registers {
+                    commands.push(Command::Register {
+                        address: VDP2 + offset,
+                        value,
+                    });
+                }
+                advance(&mut commands, CLOCKS_PER_FIELD * 2);
+                for command in commands {
+                    renderer
+                        .apply(command)
+                        .map_err(|e| format!("{e:?}"))
+                        .unwrap();
+                }
+                renderer
+            });
+            let expected = software.framebuffer();
+            assert_eq!(expected.is_err(), scene == 2, "scene {scene}");
+            assert_eq!(
+                captured.frame_error().map(str::to_owned),
+                expected.as_ref().err().cloned(),
+                "scene {scene}"
+            );
+            assert_eq!(software.frame_error().map(str::to_owned), expected.err());
+            assert!(captured.capture_started() && !software.capture_started());
+        }
+    }
+
     #[test]
     fn the_program_composes_generated_scenes_as_the_software_renderer_does() {
         let Some(mut compositor) = compositor() else {
@@ -586,5 +942,6 @@ mod tests {
         // software rows between its lines.
         assert!(coverage.composed > coverage.fields * 100);
         assert!(coverage.software > 0 && coverage.woven > 0 && coverage.returned > 0);
+        assert!(coverage.unpresented > 0);
     }
 }
