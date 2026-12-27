@@ -27,6 +27,10 @@ pub struct VideoDisplay {
     output: (u32, u32),
     limit: u32,
     pace: f64,
+    /// Whether the frame is the renderer's: false until its first field
+    /// is composed, while the frame is still a probe scene's or belongs
+    /// to a renderer that was set aside.
+    composed: bool,
 }
 
 #[wasm_bindgen]
@@ -60,6 +64,7 @@ impl VideoDisplay {
         }
         Ok(Self {
             pace,
+            composed: false,
             screen: Screen::new(&compositor),
             limit: compositor.device().limits().max_texture_dimension_2d,
             compositor,
@@ -69,6 +74,11 @@ impl VideoDisplay {
             filter: Filter::Clean,
             output: (0, 0),
         })
+    }
+
+    /// Whether `read` gives a frame of the renderer `field` composed for.
+    pub fn composed(&self) -> bool {
+        self.composed
     }
 
     /// Milliseconds the device took to compose a probe field.
@@ -98,6 +108,7 @@ impl VideoDisplay {
         let Some(fresh) = last else {
             return -1;
         };
+        self.composed = true;
         self.screen
             .develop(&self.compositor, fresh, renderer.inner.frames())
             .map_or(-1, |slot| slot as i32)
@@ -175,6 +186,7 @@ impl VideoDisplay {
     /// after another renderer took this display.
     pub fn forget(&mut self) {
         self.screen.forget();
+        self.composed = false;
     }
 
     /// A promise of the developed frame in `slot` as RGBA dots: the

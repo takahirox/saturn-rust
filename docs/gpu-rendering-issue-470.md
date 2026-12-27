@@ -147,7 +147,15 @@ Native, per field, replaying recorded video streams:
   95th percentile of the interval between fields is 0.3 to 1.0 ms longer
   at full speed in every scene above (99th percentile 0.3 to 1.5 ms) and
   up to 6 ms longer under slowdown, with the same mean. No scene gained
-  intervals above 33 ms at full speed.
+  intervals above 33 ms at full speed. The adapter is not what widens
+  them: holding the renderer's receipt of each field back by 8 ms, which
+  is when the software renderer's arrives, removed about half of the
+  difference (95th percentile 19.4 → 19.0 ms, intervals over 20 ms 62 →
+  35 in 2,400 fields). The emulation thread's pacing timer wakes more
+  evenly when a message reaches it shortly before its deadline, and the
+  software renderer shows the same intervals where its own receipt is
+  early (the light scene: 19.6 / 21.1 ms). The pacing wait is unchanged
+  here.
 - **A light scene costs more.** With nothing to compose the software
   renderer retains its rows and spends 0.08 ms a field; capture and
   submission spend about 0.35 ms. Presentation latency in that scene rises

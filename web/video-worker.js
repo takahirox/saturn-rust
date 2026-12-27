@@ -72,7 +72,9 @@ async function adoptFrame() {
     // A field completed since the last frame is still the display's to compose.
     const developed = display.field(renderer);
     if (developed >= 0) developedSlot = developed;
-    renderer.adopt_frame(await display.read());
+    // Until its first field the display holds no frame of this renderer,
+    // which still has the last one it composed itself.
+    if (display.composed()) renderer.adopt_frame(await display.read());
   }
   catch (error) { loseDisplay(error); }
 }
@@ -189,7 +191,7 @@ self.onmessage = ({ data }) => {
       if (developed >= 0) developedSlot = developed;
       if (display.failed()) loseDisplay();
     }
-    if (display && data.capture) {
+    if (display?.composed() && data.capture) {
       // A playback field goes to the canvas from its slot. A stepped field
       // and a resting player's picture are observed: read back as the
       // pixels the software path sends. An explicit capture reads the
@@ -202,9 +204,10 @@ self.onmessage = ({ data }) => {
         } catch (error) { loseDisplay(error); }
       }
     }
-    if (!display && data.capture && slot === undefined && !pixels) {
+    if (data.capture && slot === undefined && !pixels) {
       // A playback field goes to the screen; an explicit capture reads the
-      // renderer's own pixels.
+      // renderer's own pixels. So does a display that has yet to compose a
+      // field of this renderer, or that was just lost.
       pixels = data.presentation ? renderer.presentation() : renderer.framebuffer();
     }
     if (direct && data.capture) {

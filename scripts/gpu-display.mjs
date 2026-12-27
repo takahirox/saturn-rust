@@ -46,6 +46,9 @@ async function session(page, guests, { lose = false } = {}) {
       if (!settled()) throw new Error("The display neither started nor gave up");
       result.display = { taken: Boolean(gpuDisplay.taken), state: gpuDisplay.state, reason: gpuDisplay.reason };
       result.pace = gpuDisplay.pace;
+      // The display has composed nothing of this session yet: a capture
+      // is still the software renderer's frame.
+      result.firstCapture = [(await machine.framebuffer()).length, screen.width * screen.height * 4];
       const active = () => gpuDisplay.active;
 
       // Stepped fields of the lab disc, through a saved state and back.
@@ -172,6 +175,7 @@ export async function gpuDisplay(browser, url, rom) {
   const pictures = result => ({ lab: result.lab, reloaded: result.reloaded, restored: result.restored,
     modes: result.modes, rest: result.rest, end: result.end });
   for (const result of [software, display]) {
+    assert.equal(result.firstCapture[0], result.firstCapture[1], "A capture before the display's first field");
     assert.equal(result.lab.length, 6);
     assert.deepEqual(result.reloaded, result.lab, "A loaded state continues as the session it was saved from");
     assert.deepEqual(result.modes.map(mode => [mode.length, mode[0][0], mode[0][1]]), [[6, 320, 224], [6, 352, 224], [6, 704, 480]]);
