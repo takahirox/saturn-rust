@@ -772,19 +772,24 @@ pub async fn verify(
 const FULL_FIELD: f64 = 704.0 * 480.0;
 
 /// Milliseconds the device takes to compose a picture of the largest size
-/// at the rate it composes the scenes of `seeds`, each `repeats` times, on
-/// the clock `now` (in milliseconds). A device that takes longer than the
-/// fields arrive is no use.
+/// at the rate it composes the fields of the scenes of `seeds` after their
+/// first, each `repeats` times, on the clock `now` (in milliseconds). A
+/// device that takes longer than the fields arrive is no use.
 pub async fn pace(
     compositor: &mut Compositor,
     seeds: std::ops::Range<u64>,
     repeats: usize,
     now: impl Fn() -> f64,
 ) -> Result<f64, String> {
-    let mut fields = Vec::new();
+    let composed = |field: &crate::vdp2::capture::Field| {
+        let composed = |row: &&u32| *row & 3 == crate::vdp2::capture::ROW_COMPOSED;
+        field.rows.iter().filter(composed).count() * field.size.0
+    };
+    let mut scenes = Vec::new();
     for seed in seeds {
         let mut captured = Renderer::default();
         captured.capture_fields(true);
+        let mut fields = Vec::new();
         for command in scene(seed) {
             captured
                 .apply(command)
@@ -793,27 +798,43 @@ pub async fn pace(
                 fields.push(field);
             }
         }
-    }
-    let dots: usize = fields
-        .iter()
-        .map(|field| {
-            let composed = |row: &&u32| *row & 3 == crate::vdp2::capture::ROW_COMPOSED;
-            field.rows.iter().filter(composed).count() * field.size.0
-        })
-        .sum();
-    if dots == 0 {
-        return Err("No line to compose".into());
+        scenes.push(fields);
     }
     // Whatever the device still owes is not this measurement's.
     compositor.read().await?;
-    let start = now();
-    for _ in 0..repeats {
-        for field in &fields {
-            compositor.compose(field);
+    // A scene's first field brings all of memory and a whole frame: a
+    // start, not the pace of play. Time the first fields alone, then the
+    // scenes whole; the difference is the fields after the first, without
+    // the wait for the device that ends both.
+    let mut times = [0.0; 2];
+    for (whole, time) in times.iter_mut().enumerate() {
+        let start = now();
+        for _ in 0..repeats {
+            for fields in &scenes {
+                let count = if whole == 1 { fields.len() } else { 1 };
+                for field in fields.iter().take(count) {
+                    compositor.compose(field);
+                }
+            }
         }
+        compositor.read().await?;
+        *time = now() - start;
     }
-    compositor.read().await?;
-    Ok((now() - start) / (dots * repeats) as f64 * FULL_FIELD)
+    let dots = |first: usize| -> usize {
+        let fields = scenes.iter().flat_map(|fields| fields.iter().skip(first));
+        fields.map(composed).sum::<usize>() * repeats
+    };
+    let (after, all) = (dots(1), dots(0));
+    if all == 0 {
+        return Err("No line to compose".into());
+    }
+    // A difference that the clock cannot tell leaves the whole scenes.
+    let (time, dots) = if after > 0 && times[1] > times[0] {
+        (times[1] - times[0], after)
+    } else {
+        (times[1], all)
+    };
+    Ok(time / dots as f64 * FULL_FIELD)
 }
 
 fn compare(

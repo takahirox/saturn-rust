@@ -434,12 +434,14 @@ impl Compositor {
 
     /// Compose `field` over the frame of the field before it. Every
     /// captured field must come here, in order.
-    pub fn compose(&mut self, field: &Field) {
+    /// False for a field that has no frame: `read` still gives the one
+    /// before it.
+    pub fn compose(&mut self, field: &Field) -> bool {
         let size = field.size;
         if size.0 == 0 || size.1 == 0 || size.1 > MAX_ROWS || field.rows.len() != size.1 {
             // A renderer that has scanned nothing yet has no frame.
             self.apply_updates_only(field);
-            return;
+            return false;
         }
         let known = self.frame.as_ref().is_some_and(|frame| frame.size == size);
         self.frame(size);
@@ -582,6 +584,7 @@ impl Compositor {
         self.queue.on_submitted_work_done(move || {
             finished.fetch_add(1, Ordering::Relaxed);
         });
+        true
     }
 
     /// Fields submitted that the device has not finished. A device that

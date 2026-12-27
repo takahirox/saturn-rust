@@ -44,7 +44,7 @@ let chain = loaded.then(() => {
 
 function displayStatus(state, reason, request) {
   presentationPort?.postMessage({ type: "display", state, reason: reason && String(reason?.message ?? reason),
-    request, pace: display?.pace() });
+    request, pace: display?.pace(), backlog: display?.backlog() });
 }
 // A lost device can come back: a driver reset, a restarted graphics
 // process. A new one is verified like the first, twice at most.
@@ -210,10 +210,12 @@ self.onmessage = ({ data }) => {
     const presented = Boolean(data.capture && (data.presentation || data.observe));
     if (display) {
       const start = performance.now();
+      // What the adapter owed before this frame's fields.
+      const owed = display.backlog();
       const developed = display.field(renderer, presented);
       replayMs += performance.now() - start;
       if (developed >= 0) developedSlot = developed;
-      behind = display.backlog() > BEHIND_FIELDS ? behind + 1 : 0;
+      behind = owed > BEHIND_FIELDS ? behind + 1 : 0;
       if (display.failed()) loseDisplay();
       else if (behind >= BEHIND_LIMIT) loseDisplay("The graphics adapter fell behind the fields", false);
     }

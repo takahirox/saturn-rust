@@ -10,6 +10,9 @@ export class GpuDisplay {
     this.selector = selector;
     this.send = () => {};
     this.active = false;
+    // Frames asked for while the canvas was hidden, and their number
+    // when it was hidden last.
+    this.request = this.concealedAt = 0;
     selector.addEventListener("change", () => this.configure());
   }
 
@@ -25,9 +28,10 @@ export class GpuDisplay {
 
   // From the renderer: "ready" once its adapter is verified, "shown" when
   // a requested frame is on the canvas, "lost" or "unavailable" otherwise.
-  status({ state, reason, pace, request }) {
+  status({ state, reason, pace, backlog, request }) {
     this.state = state;
     if (pace !== undefined) this.pace = pace;
+    if (backlog !== undefined) this.backlog = backlog;
     if (state === "ready") {
       this.active = true;
       if (!this.observer) {
@@ -37,9 +41,10 @@ export class GpuDisplay {
       }
       this.configure();
     } else if (state === "shown") {
-      // Only the frame asked for last: an older answer may arrive after
-      // the page showed a picture of its own in between.
-      if (this.wanted && request === this.request) this.canvas.hidden = false;
+      // Any frame asked for since the canvas was hidden last: an older
+      // answer may arrive after the page showed a picture of its own in
+      // between, and a newer request may be on its way when this arrives.
+      if (this.wanted && request > this.concealedAt) this.canvas.hidden = false;
     } else {
       this.active = false;
       this.reason = reason;
@@ -69,7 +74,7 @@ export class GpuDisplay {
   present(slot) {
     this.wanted = true;
     if (slot < 0) return;
-    if (this.canvas.hidden) this.request = (this.request ?? 0) + 1;
+    if (this.canvas.hidden) this.request++;
     this.send({ type: "show", slot, confirm: this.canvas.hidden ? this.request : undefined });
   }
 
@@ -77,5 +82,6 @@ export class GpuDisplay {
   conceal() {
     this.wanted = false;
     this.canvas.hidden = true;
+    this.concealedAt = this.request;
   }
 }

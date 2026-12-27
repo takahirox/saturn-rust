@@ -119,9 +119,12 @@ impl VideoDisplay {
     /// if no field was left to develop.
     pub fn field(&mut self, renderer: &mut VideoRenderer, presented: bool) -> i32 {
         while let Some(field) = renderer.inner.take_captured_field() {
-            self.compositor.compose(&field);
-            self.undeveloped = Some(field.fresh);
-            self.composed = true;
+            // A field without a frame leaves the one before it, which may
+            // be another renderer's.
+            if self.compositor.compose(&field) {
+                self.undeveloped = Some(field.fresh);
+                self.composed = true;
+            }
         }
         if !presented {
             return -1;

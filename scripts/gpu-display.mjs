@@ -122,6 +122,7 @@ async function session(page, guests, { lose } = {}) {
         return visible;
       };
       result.visibleWhilePlaying = await playing(20);
+      result.backlog = gpuDisplay.backlog;
       result.played = { ...played };
       await take();
       result.hiddenAtRest = canvas.hidden;
@@ -156,9 +157,12 @@ async function session(page, guests, { lose } = {}) {
         result.lost = { state: gpuDisplay.state, reason: gpuDisplay.reason, hidden: canvas.hidden };
         // A lost device is replaced by a new one, verified like the first.
         // An adapter that fell behind is not tried again.
+        const from = performance.now();
         if (lose === "device") {
-          const from = performance.now();
           while (gpuDisplay.state !== "ready" && performance.now() - from < 20000) await client.advance(1);
+        } else {
+          // Well past the time a lost device takes to come back.
+          while (performance.now() - from < 4000) await client.advance(1);
         }
         result.afterLoss = gpuDisplay.state;
       }
@@ -223,6 +227,7 @@ export async function gpuDisplay(browser, url, rom) {
     assert(display.visibleWhilePlaying && display.played.display >= 20 && display.played.pixels === 0,
       `Playback is drawn by the renderer: ${JSON.stringify(display.played)}`);
     assert.deepEqual(display.uncovered, undefined, "The renderer's canvas covers the picture");
+    assert(display.backlog <= 4, `The adapter keeps up: ${display.backlog} fields owed`);
     assert.equal(display.canvas.different, 0, `The renderer's canvas shows the picture: ${JSON.stringify(display.canvas)}`);
     assert(display.filtered.different > display.filtered.dots / 10, `A television filter changes the canvas: ${JSON.stringify(display.filtered)}`);
     assert.deepEqual([display.lost.state, display.lost.hidden], ["lost", true], JSON.stringify(display.lost));

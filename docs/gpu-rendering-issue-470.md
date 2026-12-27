@@ -61,10 +61,11 @@ also owns a canvas (`OffscreenCanvas`) and a `VideoDisplay`
 1. While the game already plays in software, the Worker requests an
    adapter, compiles the program, composes eight generated scenes both
    ways and compares them byte for byte, then times the adapter on those
-   scenes. A fallback (CPU) adapter, a difference, or a rate at which a
+   scenes: the fields after each scene's first, which brings all of
+   memory. A fallback (CPU) adapter, a difference, or a rate at which a
    704×480 picture would take more than 12 ms rejects the adapter for the
    session, with the reason in `gpuDisplay.reason`. The M4 Max takes
-   0.57 ms in Chromium.
+   0.18 ms in Chromium.
 2. At the next field boundary the renderer switches capture on. From then
    on a playing field reaches the page as a frame identity with a slot
    number and no pixels; the page, at the moment it would have drawn the
@@ -93,10 +94,11 @@ every compared frame.
 
 | Check | Result |
 | --- | --- |
-| Nine retail routes, local media, every field (63,300 fields; Fighting Vipers, Virtua Fighter 2 menu and fight, Panzer Dragoon movie and flight, Shining Force III, Code R, Chaos Seed, Machi) | identical |
-| Deinterlaced presentation on the interlaced routes (13,000 fields) | identical |
-| Generated scenes, seeds 0 to 6,000 once, 0 to 400 on every `cargo test` | identical; 400 scenes cover 282,344 composed lines, 17,625 software rows, 263 interlaced presentations, 100 hand-overs in mid-session and 100 returns to software |
-| One-line mutations of the program (28) | 22 detected by 400 scenes; the rest need more scenes, see limits |
+| Nine retail routes, local media, every field (62,300 fields; Fighting Vipers, Virtua Fighter 2 menu and fight, Panzer Dragoon movie and flight, Shining Force III, Code R, Chaos Seed, Machi) | identical |
+| Presentation of every field of those routes, deinterlaced where the picture is interlaced | identical |
+| Generated scenes, seeds 0 to 6,000 once, 0 to 400 on every `cargo test` | identical; 400 scenes cover 304,084 composed lines, 14,007 software rows, 243 interlaced presentations, 100 hand-overs in mid-session, 100 returns to software and 49 fields left unpresented |
+| One-line mutations of the program (28) | 22 detected by 400 scenes, 26 by 1,600; see limits |
+| Registers the software renderer tolerates or refuses (a reserved colour count on a screen that is off or under a dark display; a reserved plane size) | the capture tolerates and reports the same, without a device |
 | Blend ratio off by one; deinterlacer threshold off by one | both detected |
 | Browser, Chromium with an adapter: stepped fields, a saved and reloaded state, three TV modes including 704×480 interlaced, playing, resting, after a lost device and its replacement, after an adapter that fell behind | identical to a `?video=software` session (`scripts/gpu-display.mjs`, in the `crtDisplay` group) |
 | CI, Mesa's software Vulkan adapter, 120 generated scenes | identical |
@@ -182,7 +184,7 @@ Native, per field, replaying recorded video streams:
   fails for most differences, locally and in CI, not for all: see the
   mutation counts below.
 - **The start-up check** takes about 0.2 s of the video Worker while the
-  guest already plays in software, with one stretch of some 40 ms.
+  guest already plays in software, with stretches of some 20 to 40 ms.
 - **A lost device** shows up to two stale pictures before software
   continues, and software plays for at least a second before a new device
   takes over.
@@ -202,8 +204,8 @@ Native, per field, replaying recorded video streams:
   start-up comparison, the pace limit, the fell-behind rule and the
   fallback; what it stands to gain is the video Worker's share above. A
   phone's adapter may be twenty or more times slower than the one measured
-  here, which would put it near the pace limit in 704×448 scenes. #288
-  stays open.
+  here, which would leave it under the pace limit by a factor of two or
+  three: a guess, not a measurement. #288 stays open.
 - **The slowdown is not a phone.** It scales Wasm time on each thread and
   leaves the adapter at desktop speed.
 - **Other browsers.** Firefox 146 (Playwright build) refused to transfer
@@ -217,9 +219,20 @@ Native, per field, replaying recorded video streams:
   fallback path is intact and nothing more; with an adapter the same
   checks compare the display, as they do locally.
 - **Mutations not detected by 400 scenes** are in the rotation multiply,
-  horizontal mosaic, special priority, line colour coefficient, vertical
-  cell scroll and per-dot coefficient paths. The retail routes exercise
-  those paths and are identical, but that evidence is local.
+  line colour coefficient, vertical cell scroll, per-dot coefficient,
+  exclusive-framebuffer alternation and line zoom paths; 1,600 scenes
+  detect all but the first and the third. The start-up check's eight
+  scenes look for an adapter that computes wrongly, not for a program
+  that was written wrongly, and detect few such mutations. The retail
+  routes are identical too, but that evidence is local.
+- **An independent review** found a capture panic on a reserved colour
+  count, frames of another renderer read after a load, reset or take-over,
+  a scan error that went unreported, a stale slot after a change of size
+  and an interlace reference after an unpresented field. Each is corrected
+  and has a check here; the generated scenes were widened where the review
+  showed them blind (dark display, exclusive framebuffer, 313-line and
+  256-line modes, zooms of four and more, rotation tables in sight,
+  crowded screens, register writes during a field).
 - **Recorded field rates under slowdown** are bounded by the emulation
   thread in most scenes, so they understate what the video Worker's share
   is worth on a device that is limited by total processor work.
@@ -228,7 +241,7 @@ Native, per field, replaying recorded video streams:
 
 ```sh
 cargo test --features gpu gpu::probe -- --nocapture       # generated scenes
-PROBE_SCENES=0..6000 cargo test --release --features gpu gpu::probe
+PROBE_SCENES=0..6000 cargo test --features gpu gpu::probe
 cargo run --release --features gpu --example gpu_compare -- BIOS DISC FIELDS
 sh scripts/build-web.sh
 npm run test:browser -- --group=crtDisplay                 # includes the GPU display
