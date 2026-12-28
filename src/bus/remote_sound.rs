@@ -18,20 +18,33 @@
 //! an access that reads or clears that latch, unmasks it or makes a
 //! channel wait for it, Main takes Sound back, with whether any slice of
 //! the interval ended with the request raised, and signals it. Main's own
-//! write to MCIEB is a record while the SCU hides the request and needs
-//! canonical Sound otherwise. Only a 68000 that enables a source itself
-//! while Sound is remote can raise a request Main does not expect: Main
-//! signals that one when Sound returns.
+//! write to MCIEB, or the one that starts an SCSP DMA, which can write
+//! MCIEB, is a record while the SCU hides the request and needs canonical
+//! Sound otherwise. Only a 68000 that enables a source itself while Sound
+//! is remote can raise a request Main does not expect: Main signals that
+//! one when Sound returns.
+//!
+//! An interval ends when Main reads Sound. A guest that never does would
+//! keep one for good, with every record in the log a local recomputation
+//! needs, so Main takes Sound back once the log passes `LOG_LIMIT`.
 use super::*;
 use crate::sound::{delta::Delta, remote};
 use std::cell::RefCell;
 
 /// SCSP MCIEB: the sources of Sound's interrupt request to Main.
 const MAIN_INTERRUPT_ENABLE: u32 = SCSP + 0x42A;
-/// Whether an access of `width` bytes at `physical` reaches MCIEB.
+/// The byte of the SCSP's DMA control that holds DEXE. A DMA from memory
+/// to the registers can write MCIEB.
+const DMA_EXECUTE: u32 = SCSP + 0x416;
+/// Whether a write of `width` bytes at `physical` reaches MCIEB, or can
+/// start a DMA that does.
 fn reaches_enable(physical: u32, width: u32) -> bool {
-    physical < MAIN_INTERRUPT_ENABLE + 2 && physical + width > MAIN_INTERRUPT_ENABLE
+    let reaches = |first: u32, last: u32| physical <= last && physical + width > first;
+    reaches(MAIN_INTERRUPT_ENABLE, MAIN_INTERRUPT_ENABLE + 1) || reaches(DMA_EXECUTE, DMA_EXECUTE)
 }
+/// The log of an interval that Main ends itself: about seven fields of CD
+/// audio, which bounds the log and what a local recomputation replays.
+const LOG_LIMIT: usize = 1 << 16;
 
 /// A local recomputation of a remote interval.
 struct Replayed {
@@ -240,9 +253,10 @@ impl Bus {
         let captures = remote::captures(self.remote_sound.time, target);
         if captures != 0 {
             if self.remote_sound.recorded_enable.is_some() && !self.cd.audio_quiet() {
-                // The slices that capture CD audio are counted for a Sound
-                // whose enable no record of this interval changed: a 68000
-                // reset takes Sound off the relaxed path for a while.
+                // A precaution: the 68000's reset takes Sound off the
+                // relaxed path for a while. That path captures in the
+                // same slices, but SNDON and SNDOFF are rare enough to
+                // keep CD audio out of their intervals.
                 self.settle_remote_sound();
                 return false;
             }
@@ -257,6 +271,17 @@ impl Bus {
         }
         self.remote_sound.time = target;
         true
+    }
+
+    /// At a slice boundary: the interval's log is long enough for Main to
+    /// take Sound back, as for a read.
+    pub(crate) fn remote_sound_full(&self) -> bool {
+        let link = &self.remote_sound;
+        link.remote && link.log.len() >= LOG_LIMIT && self.remote_sound_owned()
+    }
+    #[cfg(test)]
+    pub(crate) fn remote_sound_log(&self) -> usize {
+        self.remote_sound.log.len()
     }
 
     /// The owner should follow up to here; true when a frontier was added.

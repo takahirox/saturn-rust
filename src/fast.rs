@@ -442,6 +442,9 @@ impl Machine {
             if self.fast.yields {
                 // Only a host that forwards records hands Sound off.
                 self.bus.admit_remote_sound();
+                if self.bus.remote_sound_full() {
+                    return Ok(FieldProgress::Hold);
+                }
                 if self.bus.remote_sound_frontier(false) {
                     return Ok(FieldProgress::Yield);
                 }

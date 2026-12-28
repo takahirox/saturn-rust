@@ -505,6 +505,8 @@ enum Meets {
     /// Leaves the mask open and enables the request's source in MCIEB for
     /// a tenth of each pass; the handler counts and resets the request.
     Enable,
+    /// As `Enable`, with the request masked throughout.
+    EnableMasked,
 }
 
 /// Who enables the 68000's request in MCIEB.
@@ -603,7 +605,7 @@ fn requesting(enabled: bool, meets: Meets, wait: u32, high: u16, enables: Enable
         Meets::Status => &status,
         Meets::Mask => &mask,
         Meets::Never => &asleep,
-        Meets::Enable => &enable,
+        Meets::Enable | Meets::EnableMasked => &enable,
     };
     for (i, word) in code.iter().enumerate() {
         m.bus.write16(start + 2 * i as u32, *word).unwrap();
@@ -613,7 +615,11 @@ fn requesting(enabled: bool, meets: Meets, wait: u32, high: u16, enables: Enable
         !0x40,
         wait,
         SCU + 0xA0,
-        0xBFBF,
+        if meets == Meets::EnableMasked {
+            0xBFFF
+        } else {
+            0xBFBF
+        },
         0xFFFF_FEE0,
         0x2000_0000 | (SCSP + 0x42A),
         wait / 10,
@@ -793,6 +799,28 @@ fn a_source_main_enables_while_the_scu_shows_the_request_returns_sound() {
 }
 
 #[test]
+fn a_source_main_enables_under_the_mask_is_a_record() {
+    let [remote, alone, local] = requested(
+        |enabled| requesting(enabled, Meets::EnableMasked, 3000, 0x800, Enables::Nobody),
+        120,
+    );
+    // The master enabled and disabled the source many times a field, and
+    // requests met it enabled: the SCU latched them and took none.
+    assert!(local.cpu.state().r[2] > 300);
+    assert_eq!(local.cpu.state().r[5], 0);
+    assert_ne!(
+        local.bus().read32(crate::scu::SCU + 0xA4).unwrap() & 0x40,
+        0
+    );
+    // Sound never came back for a write; the one local recomputation is
+    // the helper's, after the fields.
+    for m in [&remote, &alone] {
+        let stats = m.remote_sound_stats();
+        assert_eq!((stats.handoffs, stats.returns, stats.replays), (1, 0, 1));
+    }
+}
+
+#[test]
 fn the_host_enabling_a_source_while_the_scu_shows_the_request_takes_sound_back() {
     use crate::{scu::SCU, sound::SCSP};
     let (mut remote, mut local) = (
@@ -967,4 +995,129 @@ fn a_transfer_that_waits_for_the_sound_request_keeps_sound_local() {
         }
     }
     assert_eq!(copies, 4);
+}
+
+#[test]
+fn an_interval_no_read_ends_is_ended_by_the_length_of_its_log() {
+    // The mixed guest plays its track and never reads Sound: every sample
+    // is a record of one interval, on the owner and in Main's log.
+    let (mut remote, mut local) = (lab(true), lab(false));
+    let mut owner = RemoteOwner::default();
+    let mut longest = 0;
+    for field in 0..200 {
+        remote.advance_field_with_owner(&mut owner).unwrap();
+        local.advance_frame().unwrap();
+        compare(&mut remote, &mut local, field);
+        longest = longest.max(remote.bus.remote_sound_log());
+    }
+    // A slice adds one sample of thirteen bytes at most.
+    assert!((60_000..(1 << 16) + 13).contains(&longest), "{longest}");
+    let stats = remote.remote_sound_stats();
+    assert!(stats.returns >= 20 && stats.replays == 0, "{stats:?}");
+    // A machine without the owner recomputes those intervals from the
+    // samples it logged.
+    let [_, alone, _] = requested(lab, 120);
+    assert!(alone.remote_sound_stats().replays >= 12);
+}
+
+#[test]
+fn a_source_the_host_enables_under_the_mask_arms_the_interval() {
+    use crate::{scu::SCU, sound::SCSP};
+    // By its word, a longword that straddles it, and its low byte.
+    for write in 0..3 {
+        let (mut remote, mut local) = (
+            requesting(true, Meets::Never, 0, 0x800, Enables::Nobody),
+            requesting(false, Meets::Never, 0, 0x800, Enables::Nobody),
+        );
+        let mut owner = RemoteOwner::default();
+        let mut seen = 0;
+        for field in 0..80 {
+            remote.advance_field_with_owner(&mut owner).unwrap();
+            local.advance_frame().unwrap();
+            compare(&mut remote, &mut local, field);
+            if field == 3 {
+                assert!(remote.remote_sound_time().is_some());
+                for m in [&mut remote, &mut local] {
+                    match write {
+                        0 => m.bus.write16(SCSP + 0x42A, 0x20).unwrap(),
+                        1 => m.bus.write32(SCSP + 0x428, 0x20).unwrap(),
+                        _ => m.bus.write8(SCSP + 0x42B, 0x20).unwrap(),
+                    }
+                }
+                // The SCU hides the request: the write is a record.
+                assert!(remote.remote_sound_time().is_some(), "write {write}");
+            }
+            if field > 3 && field % 4 == 0 {
+                let status = remote.bus().read32(SCU + 0xA4).unwrap();
+                assert_eq!(status, local.bus().read32(SCU + 0xA4).unwrap(), "{field}");
+                seen += status >> 6 & 1;
+                for m in [&mut remote, &mut local] {
+                    m.bus.write32(SCU + 0xA4, !0x40).unwrap();
+                }
+            }
+        }
+        assert!(seen > 3, "{seen} with write {write}");
+    }
+}
+
+#[test]
+fn a_request_a_local_recomputation_showed_stays_latched() {
+    use crate::scu::SCU;
+    let (mut remote, mut local) = (
+        requesting(true, Meets::Never, 0, 0x10, Enables::Sound),
+        requesting(false, Meets::Never, 0, 0x10, Enables::Sound),
+    );
+    let mut owner = RemoteOwner::default();
+    let (mut shown, mut kept) = (0, 0);
+    for field in 0..160 {
+        remote.advance_field_with_owner(&mut owner).unwrap();
+        local.advance_frame().unwrap();
+        compare(&mut remote, &mut local, field);
+        let read = |remote: &Machine, local: &Machine| {
+            let status = remote.bus().read32(SCU + 0xA4).unwrap();
+            assert_eq!(status, local.bus().read32(SCU + 0xA4).unwrap(), "{field}");
+            status >> 6 & 1
+        };
+        match field % 8 {
+            // The host's read recomputes the interval; the fields after
+            // it make that recomputation Main's Sound.
+            1 => shown += read(&remote, &local),
+            2 | 3 => kept += read(&remote, &local),
+            5 => {
+                for m in [&mut remote, &mut local] {
+                    m.bus.write32(SCU + 0xA4, !0x40).unwrap();
+                }
+            }
+            _ => (),
+        }
+    }
+    assert!(shown > 3 && kept > 3, "{shown} {kept}");
+}
+
+#[test]
+fn an_scsp_transfer_main_starts_can_enable_a_source() {
+    use crate::sound::{SCSP, SOUND_RAM};
+    // The master opens the mask in a loop; no source is enabled until the
+    // host has the SCSP copy one from sound RAM into MCIEB.
+    let guest = |enabled| requesting(enabled, Meets::Mask, 3000, 0x800, Enables::Nobody);
+    let (mut remote, mut local) = (guest(true), guest(false));
+    let mut owner = RemoteOwner::default();
+    for field in 0..120 {
+        remote.advance_field_with_owner(&mut owner).unwrap();
+        local.advance_frame().unwrap();
+        compare(&mut remote, &mut local, field);
+        if field == 3 {
+            assert!(remote.remote_sound_time().is_some());
+            for m in [&mut remote, &mut local] {
+                m.bus.write16(SOUND_RAM + 0x7000, 0x20).unwrap();
+                m.bus.write16(SCSP + 0x412, 0x7000).unwrap();
+                m.bus.write16(SCSP + 0x414, 0x042A).unwrap();
+                m.bus.write16(SCSP + 0x416, 0x1002).unwrap();
+            }
+            // The SCU shows the request: the start needs canonical Sound.
+            assert!(remote.remote_sound_time().is_none());
+        }
+    }
+    let taken = local.cpu.state().r[5];
+    assert!(taken > 20, "{taken}");
 }

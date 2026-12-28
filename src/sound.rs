@@ -1346,7 +1346,6 @@ impl Sound {
         Ok(())
     }
     /// The SCSP tick Sound has reached: 128 to a sample period.
-    #[cfg(any(test, feature = "sound-worker"))]
     #[cfg(test)]
     pub(crate) fn scsp_tick(&self) -> u64 {
         self.scsp_tick
