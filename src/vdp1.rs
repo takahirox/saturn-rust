@@ -42,7 +42,11 @@ impl Point {
     }
 }
 fn lerp(a: i32, b: i32, n: i32, d: i32) -> i32 {
-    if d == 0 { a } else { a + (b - a) * n / d }
+    if d == 0 || a == b {
+        a
+    } else {
+        a + (b - a) * n / d
+    }
 }
 
 #[cfg_attr(test, derive(PartialEq, Eq))]
@@ -877,19 +881,17 @@ impl Vdp1 {
             }
         }
     }
-    fn erase_display_run(&mut self, area: EraseArea, line: usize, end: usize) {
-        if area.left >= end {
-            return;
-        }
-        let offset = (line * area.width + area.left) * area.bytes;
-        let length = (end - area.left) * area.bytes;
+    /// `erase_dot` for each of the dots `start..end` of one row, in order.
+    fn erase_span(&mut self, area: EraseArea, line: usize, start: usize, end: usize) {
+        let offset = (line * area.width + start) * area.bytes;
+        let length = (end - start) * area.bytes;
         let color = area.color.to_be_bytes();
         {
             let row = &mut self.buffers[area.buffer][offset..offset + length];
             if color[0] == color[1] {
                 row.fill(color[0]);
             } else {
-                let phase = if area.bytes == 1 { area.left & 1 } else { 0 };
+                let phase = if area.bytes == 1 { start & 1 } else { 0 };
                 row[0] = color[phase];
                 if length > 1 {
                     row[1] = color[phase ^ 1];
@@ -904,11 +906,17 @@ impl Vdp1 {
         }
         #[cfg(any(test, feature = "video-worker"))]
         self.record_display_write(area.buffer, offset, length);
+    }
+    fn erase_display_run(&mut self, area: EraseArea, line: usize, end: usize) {
+        if area.left >= end {
+            return;
+        }
+        self.erase_span(area, line, area.left, end);
         #[cfg(any(test, feature = "kernel-experiment"))]
         {
             self.display_erase_row_counts[0] += 1;
             self.display_erase_row_counts[1] += (end - area.left) as u64;
-            self.display_erase_row_counts[2] += length as u64;
+            self.display_erase_row_counts[2] += ((end - area.left) * area.bytes) as u64;
         }
     }
     #[cfg(any(test, feature = "kernel-experiment"))]
@@ -980,13 +988,35 @@ impl Vdp1 {
             return;
         };
         erase.phase += clocks * erase.capacity;
+        // §4.4: retain a complete word (one RGB or two indexed pixels).
+        let word_dots = 2 / erase.area.bytes;
         while erase.phase >= erase.period {
-            erase.phase -= erase.period;
-            if erase.row_wait != 0 {
-                erase.row_wait -= 1;
+            // The words these clocks have time for, taken a run at a time:
+            // a row's setup, or its dots up to the end of the row.
+            let words = (erase.phase / erase.period).min(erase.words_left);
+            let row_dots = erase.area.right - erase.x;
+            let taken = if erase.row_wait != 0 {
+                let waited = words.min(erase.row_wait);
+                erase.row_wait -= waited;
+                waited
+            } else if words > 1 && row_dots.is_multiple_of(word_dots) {
+                let dots = (words as usize * word_dots).min(row_dots);
+                self.erase_span(erase.area, erase.y, erase.x, erase.x + dots);
+                erase.x += dots;
+                if erase.x == erase.area.right {
+                    erase.x = erase.area.left;
+                    erase.y += 1;
+                    erase.row_wait = ROW_ERASE_SETUP;
+                    if erase.y == erase.area.bottom {
+                        return;
+                    }
+                }
+                (dots / word_dots) as u32
             } else {
-                // §4.4: retain a complete word (one RGB or two indexed pixels).
-                for _ in 0..2 / erase.area.bytes {
+                // One word, as each clock of a drawing command takes it, or
+                // a word across the end of a row, which no erase area set by
+                // the registers has: dot by dot.
+                for _ in 0..word_dots {
                     self.erase_dot(erase.area, erase.x, erase.y);
                     erase.x += 1;
                     if erase.x == erase.area.right {
@@ -998,8 +1028,10 @@ impl Vdp1 {
                         }
                     }
                 }
-            }
-            erase.words_left -= 1;
+                1
+            };
+            erase.phase -= taken * erase.period;
+            erase.words_left -= taken;
             if erase.words_left == 0 {
                 return;
             }
@@ -1148,11 +1180,28 @@ impl Vdp1 {
             return Ok(false);
         }
         let mut remaining = clocks;
+        if !self.running {
+            // Only the blank erase is left, and nothing observes its words
+            // one by one: `advance_phase` would do no more than this at
+            // each word's own deadline.
+            while remaining != 0 {
+                let capacity = self.erasing.as_ref().map_or(1, |erase| erase.capacity);
+                let delta = remaining.min((u32::MAX / capacity.max(1)).max(1));
+                self.advance_erase(delta);
+                remaining -= delta;
+            }
+            return Ok(false);
+        }
         let mut ended = false;
         while remaining != 0 {
             let drawn = self.try_draw_run(remaining, vram_busy, framebuffer_busy);
             if drawn != 0 {
                 remaining -= drawn;
+                continue;
+            }
+            let fetched = self.fetch_command_words(remaining, vram_busy);
+            if fetched != 0 {
+                remaining -= fetched;
                 continue;
             }
             // Every retained draw or erase phase has a positive deadline.
@@ -1170,6 +1219,35 @@ impl Vdp1 {
             remaining -= delta;
         }
         Ok(ended)
+    }
+    /// The command table words whose reads complete within `clocks`, each
+    /// at its own deadline as `advance_phase` reads it, up to the word before
+    /// the last: that one decodes the command and is left to `advance_phase`.
+    /// Returns the clocks used.
+    fn fetch_command_words(&mut self, clocks: u32, vram_busy: bool) -> u32 {
+        if clocks < COMMAND_WORD_CLOCKS
+            || vram_busy
+            || !self.running
+            || self.drawing.is_some()
+            || self.pending_pixel.is_some()
+            || self.stop_remaining.is_some()
+            || self.erasing.is_some()
+            || self.pc + 32 > VRAM_SIZE
+            || self.pc & 31 != 0
+        {
+            return 0;
+        }
+        let mut used = 0;
+        while self.command_read < 15 && clocks - used >= COMMAND_WORD_CLOCKS - self.phase {
+            used += COMMAND_WORD_CLOCKS - self.phase;
+            self.phase = 0;
+            self.command_words[self.command_read] = self.word(self.pc + self.command_read * 2);
+            self.command_read += 1;
+        }
+        if self.vblank {
+            self.blank_remaining = self.blank_remaining.saturating_sub(used);
+        }
+        used
     }
     /// No other master observes an intermediate point inside this call. Keep
     /// every pixel, texture word's two clocks and any unfinished final fetch.
@@ -1189,50 +1267,357 @@ impl Vdp1 {
         let Some(mut draw) = self.drawing.take() else {
             return 0;
         };
-        let mut used = 0;
-        // The next dot's character address, when `overlap_fetch` already
-        // computed it from the same drawing state.
-        let mut next_address = None;
-        while used < clocks && !draw.tables_pending() {
-            let spanned = self.texel_row_span(&mut draw, clocks - used, vram_busy);
-            if spanned != 0 {
-                // The span recomputed each character address itself.
-                next_address = None;
-                used += spanned;
-                continue;
-            }
-            let address = next_address
-                .take()
-                .unwrap_or_else(|| draw.texture_address(self.draw_control));
-            let missing =
-                address.filter(|&address| draw.texture.is_none_or(|(old, _)| old != address));
-            if let Some(address) = missing {
-                if !self.owned_texture_runs || vram_busy {
-                    break;
-                }
-                // No other master observes this interval. Keep every physical
-                // word's two-clock phase, including an unfinished last fetch.
-                let delta = (clocks - used).min(COMMAND_WORD_CLOCKS - self.phase);
-                self.phase += delta;
-                used += delta;
-                if self.phase == COMMAND_WORD_CLOCKS {
-                    self.phase = 0;
-                    draw.texture = Some((address, self.word(address)));
-                }
-                continue;
-            }
-            self.draw_next(&mut draw);
-            next_address = self.overlap_fetch(&mut draw, vram_busy);
-            used += 1;
-            if draw.row > draw.rows || self.pending_pixel.is_some() {
-                break;
-            }
-        }
+        let used = if draw.tables_pending() {
+            0
+        } else {
+            self.draw_rows(&mut draw, clocks, vram_busy)
+        };
         if draw.row <= draw.rows || self.pending_pixel.is_some() {
             self.drawing = Some(draw);
         }
         if self.vblank {
             self.blank_remaining = self.blank_remaining.saturating_sub(used);
+        }
+        used
+    }
+    /// The command's dots, character reads and row changes for at most
+    /// `clocks`, as `draw_next` and `overlap_fetch` take them one clock at a
+    /// time. The row's position, Gouraud correction and character address
+    /// step from dot to dot here instead of being divided out again for each
+    /// one; what is retained when the clocks run out is what the one-clock
+    /// engine retains. Returns the clocks used: fewer than `clocks` when the
+    /// command ends, a dot leaves a six-state write pending, or a character
+    /// read meets a busy VRAM port.
+    fn draw_rows(&mut self, draw: &mut Drawing, clocks: u32, vram_busy: bool) -> u32 {
+        let c = draw.command;
+        let mode = c[2];
+        let textured = c[0] & 15 <= 2;
+        let color_mode = mode >> 3 & 7;
+        let base = usize::from(c[4]) * 8;
+        let gouraud = mode & 4 != 0;
+        let control = self.draw_control;
+        let owned = self.owned_texture_runs;
+        let (width, height, bytes) = self.geometry();
+        // What `texel_row_span` asks of the command, before it looks at a row.
+        let span_command = textured && mode & 0x9587 == 0x80 && color_mode <= 4 && bytes == 2;
+        let address = |pixel: usize| match color_mode {
+            0 | 1 => (base + pixel / 2) & (VRAM_SIZE - 2),
+            2..=4 => (base + pixel) & (VRAM_SIZE - 2),
+            5 => (base + pixel * 2) & (VRAM_SIZE - 2),
+            _ => 0,
+        };
+        // `plot` for the dots that are written as they are computed: no
+        // framebuffer read and no six-state write. The same tests in the
+        // same order, on values that no dot of this command changes.
+        let direct = bytes == 1 || mode & 0x8001 == 0;
+        let interlace = control & 8 != 0;
+        let field = i32::from(control >> 2 & 1);
+        let (system, user) = (self.system, self.user);
+        let target = self.draw;
+        let offset = |p: Point| {
+            if interlace && (p.y & 1) != field {
+                return None;
+            }
+            let buffer_y = if interlace { p.y >> 1 } else { p.y };
+            if p.x < 0
+                || p.y < 0
+                || p.x > system.x
+                || p.y > system.y
+                || p.x as usize >= width
+                || buffer_y as usize >= height
+            {
+                return None;
+            }
+            if mode & 0x400 != 0 {
+                let inside =
+                    p.x >= user[0].x && p.x <= user[1].x && p.y >= user[0].y && p.y <= user[1].y;
+                if inside == (mode & 0x200 != 0) {
+                    return None;
+                }
+            }
+            if mode & 0x100 != 0 && (p.x ^ p.y) & 1 != 0 {
+                return None;
+            }
+            Some((buffer_y as usize * width + p.x as usize) * bytes)
+        };
+        let mut used = 0;
+        while used < clocks {
+            if span_command && draw.line.is_some() {
+                let spanned = self.texel_row_span(draw, clocks - used, vram_busy);
+                if spanned != 0 {
+                    used += spanned;
+                    continue;
+                }
+            }
+            // A row is retained from its first dot clock on, not from the
+            // character read before it.
+            let mut retained = draw.line.is_some();
+            if !retained {
+                draw.line = Some(Self::raster_line(draw));
+            }
+            let Drawing {
+                line: row,
+                texture: loaded,
+                overlap,
+                lookup,
+                ..
+            } = draw;
+            let line = row.as_mut().expect("the row in drawing");
+            if line.dot > line.last {
+                // Pre-clipping rejected the row: it takes its one dot clock.
+                draw.line = None;
+                draw.row += 1;
+                draw.texture = None;
+                draw.overlap = 0;
+                used += 1;
+                if draw.row > draw.rows {
+                    break;
+                }
+                continue;
+            }
+            let span_row = span_command
+                && line.a.y == line.b.y
+                && line
+                    .texture
+                    .as_ref()
+                    .is_some_and(|t| !t.filtered && t.quotient == 1 && t.increment == 0);
+            // `Point::lerp` for dot n is a + sign * floor(|b - a| * n / steps).
+            // The remainders carry it to dot n + 1 without the division, and
+            // say whether dot n moved from dot n - 1.
+            let steps = line.a.distance(line.b);
+            let (dx, dy) = (line.b.x - line.a.x, line.b.y - line.a.y);
+            let (sx, sy) = (dx.signum(), dy.signum());
+            let (ax, ay) = (dx.abs(), dy.abs());
+            let diagonal_row = line.anti_alias && ax != 0 && ay != 0;
+            let n = line.dot;
+            let (mut x, mut y, mut ex, mut ey) = (line.a.x, line.a.y, 0, 0);
+            if n != 0 {
+                let (qx, qy) = (ax * n / steps, ay * n / steps);
+                (x, y) = (x + sx * qx, y + sy * qy);
+                (ex, ey) = (ax * n - qx * steps, ay * n - qy * steps);
+            }
+            let (mut moved_x, mut moved_y) = (n != 0 && ex < ax, n != 0 && ey < ay);
+            let mut shade = [0; 3];
+            let mut shade_step = [(0, 0, 0, 0); 3];
+            if gouraud {
+                for ch in 0..3 {
+                    let d = line.shade1[ch] - line.shade0[ch];
+                    let (sign, d) = (d.signum(), d.abs());
+                    let (quotient, remainder) = if d < steps {
+                        (0, d)
+                    } else if steps == 0 {
+                        (0, 0)
+                    } else {
+                        (d / steps, d % steps)
+                    };
+                    let (whole, error) = if n == 0 {
+                        (0, 0)
+                    } else {
+                        (d * n / steps, d * n % steps)
+                    };
+                    shade[ch] = line.shade0[ch] + sign * whole;
+                    shade_step[ch] = (sign, quotient, remainder, error);
+                }
+            }
+            // The row's cursors, held here while its dots run and put back
+            // below as the one-clock engine leaves them.
+            let last = line.last;
+            let mut dot = line.dot;
+            let mut anti_aliased = line.anti_aliased;
+            let mut end_codes = line.end_codes;
+            let mut end_code_dot = line.end_code_dot;
+            let mut texture = line.texture.as_ref().map(|t| (t.u, t.remainder));
+            let stepping = line.texture.as_ref().map_or((0, 0, 1, 0, 0, false), |t| {
+                (
+                    t.quotient,
+                    t.increment,
+                    t.denominator,
+                    t.source,
+                    t.row,
+                    t.filtered,
+                )
+            });
+            let (quotient, increment, denominator, source, texture_row, filtered) = stepping;
+            let flip = c[0] & 0x10 != 0;
+            let parity = usize::from(control & 0x10 != 0);
+            // `TextureLine::pixel` and `Drawing::texture_address` for the
+            // character dot at `u`.
+            let character = |u: i32| {
+                let mut u = u as usize;
+                if flip {
+                    u = source - 1 - u;
+                }
+                if filtered {
+                    u = 2 * u + parity;
+                }
+                let pixel = texture_row + u;
+                (pixel, address(pixel))
+            };
+            let (mut pixel, mut wanted) = texture.map_or((0, 0), |(u, _)| character(u));
+            let (mut current, mut word) = loaded.unwrap_or((usize::MAX, 0));
+            let mut lapped = *overlap;
+            let mut phase = self.phase;
+            let mut ended = false;
+            let mut blocked = false;
+            while used < clocks {
+                if textured && current != wanted {
+                    if !owned || vram_busy {
+                        blocked = true;
+                        break;
+                    }
+                    // No other master observes this interval. Keep every
+                    // physical word's two-clock phase, including an
+                    // unfinished last fetch.
+                    let delta = (clocks - used).min(COMMAND_WORD_CLOCKS - phase);
+                    phase += delta;
+                    used += delta;
+                    if phase == COMMAND_WORD_CLOCKS {
+                        phase = 0;
+                        (current, word) = (wanted, self.word(wanted));
+                    }
+                    continue;
+                }
+                retained = true;
+                // A dot that moved both ways from the one before it first
+                // takes the extra dot, at the corner between them.
+                let extra = diagonal_row && moved_x && moved_y && !anti_aliased;
+                anti_aliased = extra;
+                let point = if !extra {
+                    Point { x, y }
+                } else if sx == sy {
+                    Point { x, y: y - sy }
+                } else {
+                    Point { x: x - sx, y }
+                };
+                'dot: {
+                    let mut color = c[3];
+                    if textured {
+                        let (raw, end) = Self::character_dot(color_mode, word, pixel);
+                        if end && mode & 0x80 == 0 {
+                            if !(extra || mode & 0x1000 != 0 || end_code_dot == Some(pixel)) {
+                                end_code_dot = Some(pixel);
+                                end_codes += 1;
+                                if end_codes == 2 {
+                                    dot = last;
+                                }
+                            }
+                            break 'dot;
+                        }
+                        let Some(drawn) = Self::character_color(&c, lookup, raw) else {
+                            break 'dot;
+                        };
+                        color = drawn;
+                    }
+                    if !direct {
+                        self.plot(point, color, mode, shade);
+                    } else if let Some(at) = offset(point) {
+                        let buffer = &mut self.buffers[target];
+                        if bytes == 1 {
+                            buffer[at] = color as u8;
+                        } else {
+                            let mut out = color;
+                            if mode & 7 != 0 {
+                                out &= 0x8000;
+                                for (ch, correction) in shade.iter().enumerate() {
+                                    let mut component = i32::from(color >> (ch * 5) & 31);
+                                    if gouraud {
+                                        component = (component + correction).clamp(0, 31);
+                                    }
+                                    if mode & 3 == 2 {
+                                        component >>= 1;
+                                    }
+                                    out |= (component as u16) << (ch * 5);
+                                }
+                            }
+                            buffer[at..at + 2].copy_from_slice(&out.to_be_bytes());
+                        }
+                    }
+                }
+                if !extra {
+                    dot += 1;
+                    if dot > last {
+                        ended = true;
+                        used += 1;
+                        break;
+                    }
+                    if let Some((u, remainder)) = &mut texture {
+                        // `TextureLine::advance`.
+                        *u += quotient;
+                        *remainder += increment;
+                        if *remainder >= denominator {
+                            *remainder -= denominator;
+                            *u += 1;
+                        }
+                        (pixel, wanted) = character(*u);
+                    }
+                    ex += ax;
+                    moved_x = ex >= steps;
+                    if moved_x {
+                        ex -= steps;
+                        x += sx;
+                    }
+                    ey += ay;
+                    moved_y = ey >= steps;
+                    if moved_y {
+                        ey -= steps;
+                        y += sy;
+                    }
+                    if gouraud {
+                        for (value, (sign, quotient, remainder, error)) in
+                            shade.iter_mut().zip(&mut shade_step)
+                        {
+                            *value += *sign * *quotient;
+                            *error += *remainder;
+                            if *error >= steps {
+                                *error -= steps;
+                                *value += *sign;
+                            }
+                        }
+                    }
+                }
+                let pending = !direct && self.pending_pixel.is_some();
+                if textured {
+                    // The next character word's read overlaps the dots
+                    // plotted from this one, as `overlap_fetch` starts it.
+                    let plotted = if pending { 6 } else { 1 };
+                    let overlap = (lapped + plotted).min(COMMAND_WORD_CLOCKS);
+                    lapped = 0;
+                    if !vram_busy && phase == 0 {
+                        if wanted == current {
+                            lapped = overlap;
+                        } else if overlap >= COMMAND_WORD_CLOCKS {
+                            (current, word) = (wanted, self.word(wanted));
+                        } else {
+                            phase = overlap;
+                        }
+                    }
+                }
+                used += 1;
+                if pending || span_row {
+                    break;
+                }
+            }
+            line.dot = dot;
+            line.anti_aliased = anti_aliased;
+            line.end_codes = end_codes;
+            line.end_code_dot = end_code_dot;
+            if let (Some(retained), Some((u, remainder))) = (&mut line.texture, texture) {
+                (retained.u, retained.remainder) = (u, remainder);
+            }
+            *loaded = (current != usize::MAX).then_some((current, word));
+            *overlap = lapped;
+            self.phase = phase;
+            if ended {
+                draw.line = None;
+                draw.row += 1;
+                draw.texture = None;
+                draw.overlap = 0;
+            } else if !retained {
+                draw.line = None;
+            }
+            if blocked || self.pending_pixel.is_some() || draw.row > draw.rows {
+                break;
+            }
         }
         used
     }
@@ -1452,26 +1837,24 @@ impl Vdp1 {
     /// Start the next character word's read during the dots already plotted
     /// from the current word. A completed overlap delivers the word at this
     /// dot boundary; a partial one leaves the remaining read phase.
-    /// Returns the next dot's character address if it computed one.
     #[inline(always)]
-    fn overlap_fetch(&mut self, draw: &mut Drawing, vram_busy: bool) -> Option<Option<usize>> {
+    fn overlap_fetch(&mut self, draw: &mut Drawing, vram_busy: bool) {
         let overlap = std::mem::take(&mut draw.overlap);
         if overlap == 0 || vram_busy || self.phase != 0 || draw.row > draw.rows {
-            return None;
+            return;
         }
         let next = draw.texture_address(self.draw_control);
         let Some(address) =
             next.filter(|&address| draw.texture.is_none_or(|(old, _)| old != address))
         else {
             draw.overlap = overlap;
-            return Some(next);
+            return;
         };
         if overlap >= COMMAND_WORD_CLOCKS {
             draw.texture = Some((address, self.word(address)));
         } else {
             self.phase = overlap;
         }
-        Some(next)
     }
     fn advance_phase(
         &mut self,
@@ -1896,6 +2279,44 @@ impl Vdp1 {
         }
         (v * w + u, high_speed)
     }
+    /// The character dot's bits in `word` and whether they are an end code.
+    /// An RGB dot is decoded by its top two bits, as on the reference VDP1
+    /// (Mednafen/Beetle Saturn `TexFetch`): 01 is an end code and, without
+    /// SPD, 00 is transparent.
+    #[inline(always)]
+    fn character_dot(mode: u16, word: u16, pixel: usize) -> (u16, bool) {
+        match mode {
+            0 | 1 => {
+                let raw = word >> ((3 - pixel % 4) * 4) & 15;
+                (raw, raw == 15)
+            }
+            2..=4 => {
+                let raw = word >> ((1 - pixel % 2) * 8) & 255;
+                (raw, raw == 255)
+            }
+            _ => (word, word & 0xC000 == 0x4000),
+        }
+    }
+    /// The color a character dot draws, or `None` for a transparent one.
+    #[inline(always)]
+    fn character_color(c: &[u16; 16], lookup: &[u16; 16], raw: u16) -> Option<u16> {
+        let mode = c[2] >> 3 & 7;
+        let raw = if (2..=4).contains(&mode) {
+            raw & ((1 << (mode + 4)) - 1)
+        } else {
+            raw
+        };
+        let transparent = if mode >= 5 { raw < 0x4000 } else { raw == 0 };
+        if transparent && c[2] & 0x40 == 0 {
+            return None;
+        }
+        Some(match mode {
+            0 => c[3] & !15 | raw,
+            1 => lookup[usize::from(raw)],
+            2..=4 => c[3] & !((1 << (mode + 4)) - 1) | raw,
+            _ => raw,
+        })
+    }
     #[inline(always)]
     fn draw_dot(
         &mut self,
@@ -1957,20 +2378,7 @@ impl Vdp1 {
                 let mode = c[2] >> 3 & 7;
                 let word =
                     texture.expect("texture data must be fetched before the framebuffer phase");
-                // An RGB character dot is decoded by its top two bits, as on
-                // the reference VDP1 (Mednafen/Beetle Saturn `TexFetch`):
-                // 01 is an end code and, without SPD, 00 is transparent.
-                let (raw, end) = match mode {
-                    0 | 1 => {
-                        let raw = word >> ((3 - pixel % 4) * 4) & 15;
-                        (raw, raw == 15)
-                    }
-                    2..=4 => {
-                        let raw = word >> ((1 - pixel % 2) * 8) & 255;
-                        (raw, raw == 255)
-                    }
-                    _ => (word, word & 0xC000 == 0x4000),
-                };
+                let (raw, end) = Self::character_dot(mode, word, pixel);
                 // An end-code dot is never drawn. HSS ignores end codes for
                 // row termination at every magnification (§6.3) but still
                 // leaves the dot transparent (reference VDP1). The dot
@@ -1991,21 +2399,10 @@ impl Vdp1 {
                     }
                     return;
                 }
-                let raw = if (2..=4).contains(&mode) {
-                    raw & ((1 << (mode + 4)) - 1)
-                } else {
-                    raw
-                };
-                let transparent = if mode >= 5 { raw < 0x4000 } else { raw == 0 };
-                if transparent && c[2] & 0x40 == 0 {
+                let Some(drawn) = Self::character_color(c, lookup, raw) else {
                     return;
-                }
-                color = match mode {
-                    0 => c[3] & !15 | raw,
-                    1 => lookup[usize::from(raw)],
-                    2..=4 => c[3] & !((1 << (mode + 4)) - 1) | raw,
-                    _ => raw,
                 };
+                color = drawn;
             }
             let shade = std::array::from_fn(|ch| lerp(shade0[ch], shade1[ch], n, steps));
             self.plot(point, color, c[2], shade);
