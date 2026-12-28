@@ -72,6 +72,9 @@ impl Sound {
                 reset_output_end: self.reset_output_end,
                 transactions: self.transactions.clone(),
                 stop_at_boundary: false,
+                // Canonical Sound, which checkpoints, has no remote input.
+                #[cfg(any(test, feature = "sound-worker"))]
+                cd_feed: std::collections::VecDeque::new(),
             }),
             undo: RamUndo::default(),
             output_len: self.scsp.output.len(),

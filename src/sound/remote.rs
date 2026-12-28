@@ -6,6 +6,17 @@
 //! handoff with the same slice advances and the same ordered writes, while
 //! Main runs ahead. Main takes the state back before anything reads it.
 //! Every record carries the Sound time at which Main applied it.
+//!
+//! Sound's interrupt request to Main is a level that Main samples after
+//! each slice. While a source of it is enabled, Main hands Sound off only
+//! while its SCU can do no more with that level than latch it, so whoever
+//! computes the interval reports whether any of its slices ended with the
+//! request raised, and Main signals it when it takes Sound back.
+//!
+//! The SCSP captures one external sample from the CD block at the start of
+//! each sample period, which moves the CD block's play position. Main keeps
+//! the CD block: it takes the samples of each slice itself, counted from
+//! Sound's time alone, and records those of a playing track for the slice.
 use super::*;
 use delta::Delta;
 use std::collections::VecDeque;
@@ -20,6 +31,16 @@ pub(crate) const WRITE: u8 = 2;
 pub(crate) const ENABLE: u8 = 3;
 pub(crate) const FRONTIER: u8 = 4;
 pub(crate) const ABANDON: u8 = 5;
+pub(crate) const CD_AUDIO: u8 = 6;
+
+/// The external samples Sound captures while a relaxed slice takes it
+/// from `time` to `target`: one at each SCSP tick that begins a sample
+/// period. Every advance leaves Sound's tick at the one its time gives,
+/// and an interval that changes Sound's enable carries no CD audio.
+pub(crate) fn captures(time: u64, target: u64) -> u64 {
+    let tick = |time: u64| (time * DSP_HZ / REFERENCE_HZ).div_ceil(128);
+    tick(target) - tick(time)
+}
 
 fn u64_at(bytes: &[u8], at: &mut usize) -> Result<u64, String> {
     let word = bytes
@@ -57,6 +78,13 @@ pub(crate) fn put_frontier(out: &mut Vec<u8>, time: u64) {
     out.push(FRONTIER);
     out.extend_from_slice(&time.to_le_bytes());
 }
+/// An external sample Main took from the CD block for the slice at `time`.
+pub(crate) fn put_cd_audio(out: &mut Vec<u8>, time: u64, sample: [i16; 2]) {
+    out.push(CD_AUDIO);
+    out.extend_from_slice(&time.to_le_bytes());
+    out.extend_from_slice(&sample[0].to_le_bytes());
+    out.extend_from_slice(&sample[1].to_le_bytes());
+}
 pub(crate) fn put_handoff(out: &mut Vec<u8>, delta: &[u8]) {
     out.push(HANDOFF);
     out.extend_from_slice(&(delta.len() as u32).to_le_bytes());
@@ -77,6 +105,10 @@ pub(crate) enum Record<'a> {
     },
     Frontier(u64),
     Abandon,
+    CdAudio {
+        time: u64,
+        sample: [i16; 2],
+    },
 }
 pub(crate) fn records(bytes: &[u8]) -> impl Iterator<Item = Result<Record<'_>, String>> {
     let mut at = 0;
@@ -118,6 +150,14 @@ pub(crate) fn records(bytes: &[u8]) -> impl Iterator<Item = Result<Record<'_>, S
                     enabled: byte_at(bytes, &mut at)? != 0,
                 },
                 FRONTIER => Record::Frontier(u64_at(bytes, &mut at)?),
+                CD_AUDIO => {
+                    let time = u64_at(bytes, &mut at)?;
+                    let word = u32_at(bytes, &mut at)?;
+                    Record::CdAudio {
+                        time,
+                        sample: [word as i16, (word >> 16) as i16],
+                    }
+                }
                 ABANDON => Record::Abandon,
                 _ => return Err("unknown remote sound record".into()),
             })
@@ -127,8 +167,15 @@ pub(crate) fn records(bytes: &[u8]) -> impl Iterator<Item = Result<Record<'_>, S
 
 impl Sound {
     /// Follow Main's relaxed slices from `self.time` to `to`, moving each
-    /// slice's output to `pcm` so a long interval keeps all of it.
-    pub(crate) fn advance_slices(&mut self, to: u64, pcm: &mut Vec<i16>) -> Result<(), String> {
+    /// slice's output to `pcm` so a long interval keeps all of it. `request`
+    /// becomes true when a slice ends with Main's interrupt requested, which
+    /// is where local Sound signals the SCU.
+    pub(crate) fn advance_slices(
+        &mut self,
+        to: u64,
+        pcm: &mut Vec<i16>,
+        request: &mut bool,
+    ) -> Result<(), String> {
         if to < self.time || !(to - self.time).is_multiple_of(SLICE) {
             return Err(format!(
                 "remote sound time {} is not a slice after {}",
@@ -138,28 +185,43 @@ impl Sound {
         while self.time < to {
             self.advance_fast(SLICE as u32, None)
                 .map_err(|error| error.to_string())?;
+            *request |= self.scsp.main_interrupt();
             pcm.extend(self.scsp.output.drain(..));
+            if !self.cd_feed.is_empty() {
+                self.cd_feed.clear();
+                return Err("remote sound CD audio is not of its slice".into());
+            }
         }
         Ok(())
     }
 
     /// Apply one record to a Sound that Main handed off, as Main would have.
-    pub(crate) fn replay(&mut self, record: &Record, pcm: &mut Vec<i16>) -> Result<(), String> {
+    pub(crate) fn replay(
+        &mut self,
+        record: &Record,
+        pcm: &mut Vec<i16>,
+        request: &mut bool,
+    ) -> Result<(), String> {
         match *record {
             Record::Write {
                 time,
                 address,
                 bytes,
             } => {
-                self.advance_slices(time, pcm)?;
+                self.advance_slices(time, pcm, request)?;
                 self.main_write(address, bytes)
                     .map_err(|error| error.to_string())
             }
             Record::Enable { time, enabled } => {
-                self.advance_slices(time, pcm)?;
+                self.advance_slices(time, pcm, request)?;
                 self.set_enabled(enabled).map_err(|error| error.to_string())
             }
-            Record::Frontier(time) => self.advance_slices(time, pcm),
+            Record::Frontier(time) => self.advance_slices(time, pcm, request),
+            Record::CdAudio { time, sample } => {
+                self.advance_slices(time, pcm, request)?;
+                self.cd_feed.push_back(sample);
+                Ok(())
+            }
             Record::Handoff(_) | Record::Abandon => Err("unexpected remote sound record".into()),
         }
     }
@@ -345,6 +407,10 @@ pub struct RemoteOwner {
     base: Vec<u8>,
     /// Samples since the handoff at each slice boundary after `confirmed`.
     marks: VecDeque<usize>,
+    /// A slice since the handoff ended with Main's interrupt requested.
+    /// Slices ahead of the records count until a return to the handoff
+    /// drops them, and a return of Sound first reaches its own time.
+    request: bool,
     stats: RemoteOwnerStats,
 }
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
@@ -387,12 +453,15 @@ impl RemoteOwner {
                     }
                     match record {
                         Record::Frontier(time) => self.reach(time, true)?,
-                        Record::Write { time, .. } | Record::Enable { time, .. } => {
+                        Record::Write { time, .. }
+                        | Record::Enable { time, .. }
+                        | Record::CdAudio { time, .. } => {
                             let costly = self.costly(time);
                             self.reach(time, false)?;
                             self.missed |= costly;
                             self.quiet = false;
-                            self.sound.replay(&record, &mut self.pcm)?;
+                            self.sound
+                                .replay(&record, &mut self.pcm, &mut self.request)?;
                         }
                         Record::Handoff(_) | Record::Abandon => unreachable!(),
                     }
@@ -409,6 +478,7 @@ impl RemoteOwner {
         self.origin = self.sound.time;
         self.confirmed = self.origin;
         (self.quiet, self.missed) = (true, false);
+        self.request = false;
         self.base.clear();
         self.cadence.handoff(self.origin);
         self.plan();
@@ -454,7 +524,9 @@ impl RemoteOwner {
         } else {
             self.stats.confirmed += self.marks.len() as u64;
             self.marks.clear();
-            let advanced = self.sound.advance_slices(time, &mut self.pcm);
+            let advanced = self
+                .sound
+                .advance_slices(time, &mut self.pcm, &mut self.request);
             self.ready = self.taken + self.pcm.len();
             if advanced.is_err() {
                 // As an owner that only follows leaves a fault.
@@ -492,7 +564,8 @@ impl RemoteOwner {
         (self.expected, self.limit) = (None, time);
         self.stats.rewinds += 1;
         let mut pcm = Vec::new();
-        let advanced = self.sound.advance_slices(time, &mut pcm);
+        self.request = false;
+        let advanced = self.sound.advance_slices(time, &mut pcm, &mut self.request);
         pcm.drain(..self.taken.min(pcm.len()));
         self.pcm = pcm;
         self.ready = self.taken + self.pcm.len();
@@ -520,6 +593,7 @@ impl RemoteOwner {
                     .expect("the confirmed slices ran before");
                 return false;
             }
+            self.request |= self.sound.scsp.main_interrupt();
             self.pcm.extend(self.sound.scsp.output.drain(..));
             self.marks.push_back(self.taken + self.pcm.len());
             self.stats.ahead += 1;
@@ -545,7 +619,9 @@ impl RemoteOwner {
     pub fn stats(&self) -> RemoteOwnerStats {
         self.stats
     }
-    /// Return canonical Sound at `at`. Its output is left for `take_pcm`.
+    /// Return canonical Sound at `at`, followed by one byte: whether a
+    /// slice of the interval ended with Main's interrupt requested. Its
+    /// output is left for `take_pcm`.
     pub fn finish(&mut self, at: u64) -> Result<Vec<u8>, String> {
         if !self.active {
             return Err("remote sound finish without ownership".into());
@@ -553,7 +629,9 @@ impl RemoteOwner {
         let expected = self.expected;
         let missed = self.missed || self.costly(at);
         self.reach(at, false)?;
-        let packet = self.delta.export(&mut self.sound).map_err(str::to_owned)?;
+        let mut packet = self.delta.export(&mut self.sound).map_err(str::to_owned)?;
+        // `reach` left Sound at `at`: no slice ahead of it remains.
+        packet.push(u8::from(self.request));
         self.active = false;
         let course = match (missed, self.quiet) {
             (true, _) => Course::Missed,

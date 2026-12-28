@@ -190,6 +190,36 @@ impl Scu {
                     .iter()
                     .any(|channel| channel.accepts_trigger(5)))
     }
+    /// The Sound request can neither interrupt the CPU nor start a transfer:
+    /// IMS masks it and no channel waits for it. Its edges then only latch
+    /// IST bit 6, which the accesses `sound_request_observed` names see.
+    #[cfg(any(test, feature = "sound-worker"))]
+    pub(crate) fn sound_request_hidden(&self) -> bool {
+        self.mask & 0x40 != 0
+            && !self
+                .channels
+                .iter()
+                .any(|channel| channel.accepts_trigger(5))
+    }
+    /// A longword access that reads the Sound request's latch, clears it,
+    /// unmasks it, or makes a channel wait for it. `write` is the value.
+    #[cfg(any(test, feature = "sound-worker"))]
+    pub(crate) fn sound_request_observed(&self, address: u32, write: Option<u32>) -> bool {
+        let offset = address.wrapping_sub(SCU);
+        match (offset, write) {
+            (0xA4, None) => true,
+            (0xA0 | 0xA4, Some(value)) => value & 0x40 == 0,
+            (0..=0x5F, Some(value)) => {
+                let channel = &self.channels[offset as usize / 32];
+                match offset & 31 {
+                    16 => value & 0x100 != 0 && channel.starts_on(5),
+                    20 => value & 7 == 5,
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
     /// Device edges latch irrespective of IMS. DMA triggers are independent of IRQ masking.
     pub fn signal(&mut self, bit: u8) {
         if bit >= 32 || matches!(bit, 14 | 15) {
