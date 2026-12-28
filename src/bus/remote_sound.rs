@@ -4,15 +4,43 @@
 //! records every write with its Sound time instead. A CPU read stops the
 //! board before the instruction issues, so the host can return canonical
 //! Sound from the owner. Any other read (DMA, an exception frame, the
-//! ordinary step) or a CD audio source recomputes the interval locally
-//! from the retained copy and records; the owner then discards it.
+//! ordinary step) recomputes the interval locally from the retained copy
+//! and records; the owner then discards it.
+//!
+//! The CD block stays with Main. Each slice, Main takes the external
+//! samples the SCSP captures in it from the CD block, as local Sound
+//! would, and records those of a playing track for the owner.
+//!
+//! Sound's interrupt request to Main is not sampled while Sound is remote.
+//! With no source enabled in MCIEB there is none. With one, Main hands
+//! Sound off only while the SCU masks the request and no DMA channel waits
+//! for it, when a raised request does nothing but latch IST bit 6. Before
+//! an access that reads or clears that latch, unmasks it or makes a
+//! channel wait for it, Main takes Sound back, with whether any slice of
+//! the interval ended with the request raised, and signals it. Main's own
+//! write to MCIEB is a record while the SCU hides the request and needs
+//! canonical Sound otherwise. Only a 68000 that enables a source itself
+//! while Sound is remote can raise a request Main does not expect: Main
+//! signals that one when Sound returns.
 use super::*;
 use crate::sound::{delta::Delta, remote};
 use std::cell::RefCell;
 
-/// SCSP MCIEB: only a Main write can enable a Main interrupt while Sound
-/// is remote, so that write needs canonical Sound.
+/// SCSP MCIEB: the sources of Sound's interrupt request to Main.
 const MAIN_INTERRUPT_ENABLE: u32 = SCSP + 0x42A;
+/// Whether an access of `width` bytes at `physical` reaches MCIEB.
+fn reaches_enable(physical: u32, width: u32) -> bool {
+    physical < MAIN_INTERRUPT_ENABLE + 2 && physical + width > MAIN_INTERRUPT_ENABLE
+}
+
+/// A local recomputation of a remote interval.
+struct Replayed {
+    sound: Sound,
+    /// The interval's output.
+    pcm: Vec<i16>,
+    /// A slice of the interval ended with Main's interrupt requested.
+    request: bool,
+}
 
 #[derive(Default, Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RemoteSoundStats {
@@ -27,6 +55,9 @@ pub(crate) struct RemoteSound {
     pub remote: bool,
     /// Sound time while remote. Main's Sound stays at the handoff time.
     pub time: u64,
+    /// MCIEB may enable a source: it did at the handoff, or Main wrote it
+    /// since. The SCU then hides the request for as long as Sound is remote.
+    armed: bool,
     /// Records the owner has not received.
     outbox: Vec<u8>,
     /// Records since the handoff, to recompute the interval locally.
@@ -41,9 +72,8 @@ pub(crate) struct RemoteSound {
     pub interval: u64,
     frontier: u64,
     delta: Delta,
-    /// Locally recomputed Sound for a read Main could not stop before, and
-    /// the interval's output.
-    replayed: RefCell<Option<(Sound, Vec<i16>)>>,
+    /// Locally recomputed Sound for a read Main could not stop before.
+    replayed: RefCell<Option<Replayed>>,
     /// Sound's enable as last recorded for the owner.
     recorded_enable: Option<bool>,
     /// Output samples the owner already returned for this interval.
@@ -56,6 +86,7 @@ impl Default for RemoteSound {
             enabled: false,
             remote: false,
             time: 0,
+            armed: false,
             outbox: Vec::new(),
             log: Vec::new(),
             hold: Cell::new(false),
@@ -79,16 +110,31 @@ impl Bus {
     }
 
     /// Relaxed direct tier: decline an operand that needs canonical Sound,
-    /// and stop the board before the instruction.
-    pub(crate) fn remote_sound_hold(&self, address: u32, width: u32, write: bool) -> bool {
+    /// and stop the board before the instruction. `value` is a store's.
+    pub(crate) fn remote_sound_hold(
+        &self,
+        address: u32,
+        width: u32,
+        write: bool,
+        value: u32,
+    ) -> bool {
         if !self.remote_sound.remote || address >= 0x4000_0000 || !self.remote_sound_owned() {
             return false;
         }
         let physical = Self::physical(address);
-        let held = (SOUND_RAM..SCSP + 0x1000).contains(&physical)
-            && (!write
-                || (physical < MAIN_INTERRUPT_ENABLE + 2
-                    && physical + width > MAIN_INTERRUPT_ENABLE));
+        let held = if (SOUND_RAM..SCSP + 0x1000).contains(&physical) {
+            // A source enabled while the SCU shows the request can
+            // interrupt at once.
+            !write || (reaches_enable(physical, width) && !self.scu.sound_request_hidden())
+        } else {
+            // The SCU decodes longwords only; another width faults.
+            self.remote_sound.armed
+                && width == 4
+                && (SCU..SCU + 0xD0).contains(&physical)
+                && self
+                    .scu
+                    .sound_request_observed(physical, write.then_some(value))
+        };
         if held {
             self.remote_sound.hold.set(true);
         }
@@ -105,6 +151,9 @@ impl Bus {
     /// interval. Main's copy keeps its undelivered output.
     pub(crate) fn admit_remote_sound(&mut self) {
         let link = &self.remote_sound;
+        let armed = self.sound.scsp.main_interrupt_enables() != 0;
+        // A request raised at the handoff is signalled at each slice: let
+        // that settle first.
         if !link.enabled
             || link.remote
             || !self.sound.enabled
@@ -112,8 +161,7 @@ impl Bus {
             || self.sound.projected()
             || self.sound_ram_request().is_some()
             || self.sound.main_interrupt()
-            || self.sound.scsp.main_interrupt_enables() != 0
-            || !self.cd.audio_quiet()
+            || (armed && !self.scu.sound_request_hidden())
             || self.sound.time < link.last_read.get().saturating_add(link.quiet)
         {
             return;
@@ -129,6 +177,7 @@ impl Bus {
         link.log.clear();
         link.remote = true;
         link.time = self.sound.time;
+        link.armed = armed;
         link.frontier = link.time;
         link.received = 0;
         link.stats.handoffs += 1;
@@ -139,13 +188,14 @@ impl Bus {
         if !self.remote_sound.remote {
             return false;
         }
-        // An ordinary-step, DMA or exception-frame write that can enable a
-        // Main interrupt needs canonical Sound.
-        if address < MAIN_INTERRUPT_ENABLE + 2
-            && address + bytes.len() as u32 > MAIN_INTERRUPT_ENABLE
-        {
-            self.settle_remote_sound();
-            return false;
+        if reaches_enable(address, bytes.len() as u32) {
+            // An ordinary-step, DMA or exception-frame write, or one the
+            // direct tier passed because the SCU hides the request.
+            if !self.scu.sound_request_hidden() {
+                self.settle_remote_sound();
+                return false;
+            }
+            self.remote_sound.armed = true;
         }
         if !self.remote_sound_owned() {
             self.commit_remote_sound();
@@ -179,16 +229,33 @@ impl Bus {
         if !self.remote_sound.remote {
             return false;
         }
-        if !self.cd.audio_quiet() {
-            // CD-DA reaches the SCSP from Main's CD block.
-            self.settle_remote_sound();
-            return false;
-        }
         if !self.remote_sound_owned() {
             self.commit_remote_sound();
             return false;
         }
-        self.remote_sound.time += u64::from(clocks);
+        let target = self.remote_sound.time + u64::from(clocks);
+        // CD-DA reaches the SCSP from Main's CD block, whose play position
+        // each sample moves. Without a source the sample is zero and moves
+        // nothing, which is the owner's input without a record.
+        let captures = remote::captures(self.remote_sound.time, target);
+        if captures != 0 {
+            if self.remote_sound.recorded_enable.is_some() && !self.cd.audio_quiet() {
+                // The slices that capture CD audio are counted for a Sound
+                // whose enable no record of this interval changed: a 68000
+                // reset takes Sound off the relaxed path for a while.
+                self.settle_remote_sound();
+                return false;
+            }
+            let link = &mut self.remote_sound;
+            for _ in 0..captures {
+                // The track can end at any sample.
+                if let Some(sample) = self.cd.audio_capture() {
+                    remote::put_cd_audio(&mut link.outbox, link.time, sample);
+                    remote::put_cd_audio(&mut link.log, link.time, sample);
+                }
+            }
+        }
+        self.remote_sound.time = target;
         true
     }
 
@@ -206,20 +273,24 @@ impl Bus {
         true
     }
 
-    fn replay_remote_sound(&self) -> (Sound, Vec<i16>) {
+    fn replay_remote_sound(&self) -> Replayed {
         let mut sound = self.sound.duplicate();
         sound.scsp.output.clear();
-        let mut pcm = Vec::new();
+        let (mut pcm, mut request) = (Vec::new(), false);
         for record in remote::records(&self.remote_sound.log) {
             let record = record.expect("Main's own records parse");
             sound
-                .replay(&record, &mut pcm)
+                .replay(&record, &mut pcm, &mut request)
                 .expect("Main's own records replay as they were issued");
         }
         sound
-            .advance_slices(self.remote_sound.time, &mut pcm)
+            .advance_slices(self.remote_sound.time, &mut pcm, &mut request)
             .expect("remote Sound time follows Main's slices");
-        (sound, pcm)
+        Replayed {
+            sound,
+            pcm,
+            request,
+        }
     }
 
     /// A read Main could not stop before: recompute the interval locally.
@@ -228,13 +299,38 @@ impl Bus {
         address: u32,
     ) -> Result<[u8; N], BusError> {
         let mut replayed = self.remote_sound.replayed.borrow_mut();
-        let (sound, _) = replayed.get_or_insert_with(|| self.replay_remote_sound());
-        sound.main_read::<N>(address)
+        let replayed = replayed.get_or_insert_with(|| self.replay_remote_sound());
+        replayed.sound.main_read::<N>(address)
+    }
+
+    /// IST bit 6 for a read Main could not stop before: the Sound request
+    /// the remote interval has not latched yet. Recomputes it locally.
+    pub(super) fn remote_sound_request(&self) -> u32 {
+        if !self.remote_sound.remote || !self.remote_sound.armed {
+            return 0;
+        }
+        let mut replayed = self.remote_sound.replayed.borrow_mut();
+        let replayed = replayed.get_or_insert_with(|| self.replay_remote_sound());
+        u32::from(replayed.request) << 6
+    }
+
+    /// An SCU write Main could not stop before needs the Sound request's
+    /// latch as local Sound would have left it.
+    pub(super) fn remote_sound_scu_write(&mut self, address: u32, value: u32) {
+        let link = &self.remote_sound;
+        if link.remote && link.armed && self.scu.sound_request_observed(address, Some(value)) {
+            self.settle_remote_sound();
+        }
     }
 
     /// Make a local recomputation canonical. The owner discards the interval.
     fn commit_remote_sound(&mut self) {
-        let Some((mut sound, pcm)) = self.remote_sound.replayed.get_mut().take() else {
+        let Some(Replayed {
+            mut sound,
+            pcm,
+            request,
+        }) = self.remote_sound.replayed.get_mut().take()
+        else {
             return;
         };
         let mut output = std::mem::take(&mut self.sound.scsp.output);
@@ -246,11 +342,22 @@ impl Bus {
         // of it for the host's next drains.
         sound.scsp.output = output;
         self.sound = sound;
-        self.end_local_interval();
+        self.end_local_interval(request);
+    }
+
+    /// A slice of the returned interval ended with Sound's request raised.
+    /// An armed interval kept it hidden: the signal only latches IST bit 6,
+    /// as each of those slices would have.
+    fn signal_remote_request(&mut self, request: bool) {
+        debug_assert!(!self.remote_sound.armed || self.scu.sound_request_hidden());
+        if request {
+            self.scu.signal(6);
+        }
     }
 
     /// Main recomputed the interval; the owner discards it.
-    fn end_local_interval(&mut self) {
+    fn end_local_interval(&mut self, request: bool) {
+        self.signal_remote_request(request);
         let link = &mut self.remote_sound;
         link.outbox.push(remote::ABANDON);
         link.log.clear();
@@ -273,20 +380,20 @@ impl Bus {
         // As `replay_remote_sound` and `commit_remote_sound`, in place: Main's
         // copy is not needed once the interval is recomputed.
         let mut output = std::mem::take(&mut self.sound.scsp.output);
-        let mut pcm = Vec::new();
+        let (mut pcm, mut request) = (Vec::new(), false);
         for record in remote::records(&self.remote_sound.log) {
             let record = record.expect("Main's own records parse");
             self.sound
-                .replay(&record, &mut pcm)
+                .replay(&record, &mut pcm, &mut request)
                 .expect("Main's own records replay as they were issued");
         }
         self.sound
-            .advance_slices(self.remote_sound.time, &mut pcm)
+            .advance_slices(self.remote_sound.time, &mut pcm, &mut request)
             .expect("remote Sound time follows Main's slices");
         output.extend(pcm.into_iter().skip(self.remote_sound.received));
         output.append(&mut self.sound.scsp.output);
         self.sound.scsp.output = output;
-        self.end_local_interval();
+        self.end_local_interval(request);
     }
 
     /// Sound's enable as Main's board sees it.
@@ -323,7 +430,8 @@ impl Bus {
         self.sound.scsp.trim_output();
     }
 
-    /// The owner's canonical Sound at the remote time, and its last output.
+    /// The owner's canonical Sound at the remote time with whether the
+    /// interval requested Main's interrupt, and its last output.
     pub(crate) fn restore_remote_sound(
         &mut self,
         pcm: &[i16],
@@ -332,6 +440,10 @@ impl Bus {
         if !self.remote_sound_owned() {
             return Err("no remote Sound interval to restore".into());
         }
+        let (request, packet) = match packet.split_last() {
+            Some((&request @ (0 | 1), packet)) => (request != 0, packet),
+            _ => return Err("remote Sound return without its request".into()),
+        };
         let link = &mut self.remote_sound;
         let mut output = std::mem::take(&mut self.sound.scsp.output);
         let result = link.delta.import(&mut self.sound, packet, Some(link.time));
@@ -347,6 +459,7 @@ impl Bus {
         link.hold.set(false);
         link.last_read.set(link.time);
         link.stats.returns += 1;
+        self.signal_remote_request(request);
         Ok(())
     }
 }

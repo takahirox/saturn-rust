@@ -652,6 +652,12 @@ pub struct Sound {
     transactions: transactions::Transactions,
     /// Relaxed playback hands over at the next 68K instruction boundary.
     stop_at_boundary: bool,
+    /// A remote interval's external input, for the slice that captures it
+    /// (`sound::remote`): the samples Main took from the CD block. Not
+    /// Sound's own state.
+    #[cfg(any(test, feature = "sound-worker"))]
+    #[serde(skip)]
+    cd_feed: VecDeque<[i16; 2]>,
 }
 impl Default for Sound {
     fn default() -> Self {
@@ -676,6 +682,8 @@ impl Default for Sound {
             reset_output_end: None,
             transactions: transactions::Transactions::default(),
             stop_at_boundary: false,
+            #[cfg(any(test, feature = "sound-worker"))]
+            cd_feed: VecDeque::new(),
         }
     }
 }
@@ -1186,7 +1194,10 @@ impl Sound {
                 self.scsp_tick = tick;
                 let step = ((tick - 1) & 127) as usize;
                 if step == 0 {
-                    self.scsp.external = cd.as_mut().map_or([0; 2], |cd| cd.audio_sample());
+                    self.scsp.external = match cd.as_deref_mut() {
+                        Some(cd) => cd.audio_sample(),
+                        None => self.fed_sample(),
+                    };
                 }
                 if let Some(undo) = undo.as_deref_mut() {
                     self.memory
@@ -1309,7 +1320,10 @@ impl Sound {
             let start = (self.scsp_tick & 127) as usize;
             let end = start + (end_tick - self.scsp_tick) as usize;
             if start == 0 {
-                self.scsp.external = cd.as_mut().map_or([0; 2], |cd| cd.audio_sample());
+                self.scsp.external = match cd.as_deref_mut() {
+                    Some(cd) => cd.audio_sample(),
+                    None => self.fed_sample(),
+                };
             }
             self.scsp.relaxed_cycles(start, end, &mut self.ram)?;
             self.scsp_tick = end_tick;
@@ -1331,12 +1345,31 @@ impl Sound {
         self.time = target;
         Ok(())
     }
+    /// The SCSP tick Sound has reached: 128 to a sample period.
+    #[cfg(any(test, feature = "sound-worker"))]
+    #[cfg(test)]
+    pub(crate) fn scsp_tick(&self) -> u64 {
+        self.scsp_tick
+    }
     pub(crate) fn fast_boundary(&self) -> bool {
         self.transactions.at_boundary()
             && self.first_cpu_request.is_none()
             && self.reset_output_start.is_none()
             && self.reset_output_end.is_none()
             && !self.memory.pending()
+    }
+    /// External input without a CD block: what a remote interval's records
+    /// supplied for this sample, or silence.
+    #[inline]
+    fn fed_sample(&mut self) -> [i16; 2] {
+        #[cfg(any(test, feature = "sound-worker"))]
+        {
+            self.cd_feed.pop_front().unwrap_or([0; 2])
+        }
+        #[cfg(not(any(test, feature = "sound-worker")))]
+        {
+            [0; 2]
+        }
     }
     #[inline(always)]
     fn sample_interrupt_input(&mut self) {
@@ -1370,4 +1403,4 @@ crate::sound::wire::structure!(Voice {
 #[cfg(any(test, feature = "sound-worker"))]
 crate::sound::wire::structure!(Scsp { reset_held, dsp, slots, voices, common, timer_phase, pending, main_pending, midi_in, midi_overflow, midi_out, midi_sent, midi_phase, stack, lfo, dma_remaining, dma_word, pcm_pipeline, pcm_slots, pcm_free, pcm_word, refresh_pending, memory_owner, external, frame_mix, generated, dropped, output } defaults { pcm_quiescent: Cell::new(None), #[cfg(test)] full_pcm_slots: false });
 #[cfg(any(test, feature = "sound-worker"))]
-crate::sound::wire::structure!(Sound { cpu, scsp, enabled, time, cpu_ticks, cpu_origin, next_cpu, first_cpu_request, ram_busy_until, memory, scsp_tick, reset_output_start, reset_output_end, transactions } bytes { ram } defaults { #[cfg(any(test, feature = "kernel-experiment"))] domain_trace: None, projection: None, stop_at_boundary: false });
+crate::sound::wire::structure!(Sound { cpu, scsp, enabled, time, cpu_ticks, cpu_origin, next_cpu, first_cpu_request, ram_busy_until, memory, scsp_tick, reset_output_start, reset_output_end, transactions } bytes { ram } defaults { #[cfg(any(test, feature = "kernel-experiment"))] domain_trace: None, projection: None, stop_at_boundary: false, cd_feed: VecDeque::new() });

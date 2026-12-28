@@ -206,14 +206,15 @@ impl Cpu {
         // A MOV operand outside RAM and BIOS goes through the ordinary
         // memory operations. Operands the ordinary step latches as address
         // errors, and the SDRAM mode register, decline.
-        let route = |address: u32, width: u32, write, pc_relative| {
+        let route = |address: u32, width: u32, store: Option<u32>, pc_relative| {
+            let write = store.is_some();
             if address & (width - 1) != 0 || bus.relaxed_watched(address, write) {
                 return None;
             }
             if bus.relaxed_memory(address, write) {
                 return Some(false);
             }
-            if bus.relaxed_hold(address, width, write) {
+            if bus.relaxed_hold(address, width, write, store.unwrap_or(0)) {
                 return None;
             }
             let invalid = (address >= 0xFFFF_FF00 && width == 1)
@@ -224,17 +225,17 @@ impl Cpu {
         };
         let operation = if let Some((address, width)) = instruction.prepared_load(opcode, s) {
             let pc_relative = matches!(opcode >> 12, 9 | 0xD);
-            Operation::Load(address, width, route(address, width, false, pc_relative)?)
+            Operation::Load(address, width, route(address, width, None, pc_relative)?)
         } else if let Some((address, width, value)) = store(opcode, s) {
             Operation::Store {
                 address,
                 width,
                 value,
-                device: route(address, width, true, false)?,
+                device: route(address, width, Some(value), false)?,
             }
         } else if opcode & 0xF0FF == 0x4026 {
             let address = s.r[usize::from(opcode >> 8 & 15)];
-            Operation::LoadPr(address, route(address, 4, false, false)?)
+            Operation::LoadPr(address, route(address, 4, None, false)?)
         } else if matches!(opcode & 0xF0FF, 0x0002 | 0x0012 | 0x0022 | 0x002A)
             || matches!(opcode & 0xF0FF, 0x401E | 0x402E | 0x402A)
         {

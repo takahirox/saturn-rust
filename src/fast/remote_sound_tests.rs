@@ -252,17 +252,50 @@ fn remote_sound_owner_matches_local_sound_while_the_cpus_share_sound_ram() {
 }
 
 #[test]
-fn cd_audio_returns_sound_to_main_on_the_mixed_hardware_guest() {
+fn cd_audio_reaches_remote_sound_from_mains_cd_block() {
     let (mut remote, mut local) = (lab(true), lab(false));
     let mut owner = RemoteOwner::default();
+    let mut audible = false;
     for field in 0..120 {
         remote.advance_field_with_owner(&mut owner).unwrap();
         local.advance_frame().unwrap();
-        compare(&mut remote, &mut local, field);
+        audible |= compare(&mut remote, &mut local, field);
     }
-    // The looping CD-DA track keeps Sound local after its first sector.
+    // The looping CD-DA track plays through an owner that has no CD block,
+    // and Main's CD block reads on as local Sound would have moved it.
+    assert!(audible);
+    assert!(!remote.bus.cd.audio_quiet());
     let stats = remote.remote_sound_stats();
-    assert!(stats.handoffs > 0 && stats.replays > 0, "{stats:?}");
+    assert!(stats.handoffs > 0 && stats.replays == 0, "{stats:?}");
+    assert!(remote.remote_sound_time().is_some());
+}
+
+#[test]
+fn an_enable_change_under_cd_audio_returns_sound_to_main() {
+    let (mut remote, mut local) = (lab(true), lab(false));
+    let mut owner = RemoteOwner::default();
+    let mut audible = false;
+    for field in 0..120 {
+        remote.advance_field_with_owner(&mut owner).unwrap();
+        local.advance_frame().unwrap();
+        audible |= compare(&mut remote, &mut local, field);
+        // SNDOFF and SNDON while the track plays: the 68000's reset takes
+        // Sound off the path on which Main counts the samples.
+        if field >= 40 && field % 20 < 2 {
+            assert!(!remote.bus.cd.audio_quiet(), "field {field}");
+            let replays = remote.remote_sound_stats().replays;
+            for m in [&mut remote, &mut local] {
+                m.bus.set_sound_enabled(field % 20 == 1).unwrap();
+            }
+            remote.advance_field_with_owner(&mut owner).unwrap();
+            local.advance_frame().unwrap();
+            compare(&mut remote, &mut local, field);
+            // Sound was remote at SNDOFF; a disabled Sound stays local.
+            let returned = u64::from(field % 20 == 0);
+            assert_eq!(remote.remote_sound_stats().replays, replays + returned);
+        }
+    }
+    assert!(audible);
 }
 
 #[test]
@@ -457,4 +490,481 @@ fn an_interval_main_recomputes_ends_the_owners_run_ahead() {
     }
     assert!(owners[0].stats().confirmed > 50_000);
     assert!(remote.remote_sound_stats().replays > 10);
+}
+
+/// How the master meets the 68000's interrupt request to it.
+#[derive(Clone, Copy, PartialEq)]
+enum Meets {
+    /// Reads IST, then clears the request's latch.
+    Status,
+    /// Opens the request's mask; the handler counts, resets the request
+    /// and masks it again.
+    Mask,
+    /// Sleeps with the request masked; the test reaches the SCU itself.
+    Never,
+    /// Leaves the mask open and enables the request's source in MCIEB for
+    /// a tenth of each pass; the handler counts and resets the request.
+    Enable,
+}
+
+/// Who enables the 68000's request in MCIEB.
+#[derive(Clone, Copy, PartialEq)]
+enum Enables {
+    /// The 68000, before its first request.
+    Sound,
+    /// The master, before Sound is first handed off.
+    Main,
+    /// Only the master's program, if it does.
+    Nobody,
+}
+
+/// A 68000 that requests Main's interrupt for `high` loop passes about
+/// every two fields, and a master that meets the request as `meets` after
+/// each busy wait of `wait` iterations.
+fn requesting(enabled: bool, meets: Meets, wait: u32, high: u16, enables: Enables) -> Machine {
+    let main_enables = enables != Enables::Sound;
+    use crate::{
+        bus::{BIOS_SIZE, HIGH_WRAM, Processor},
+        scu::SCU,
+        sound::{SCSP, SOUND_RAM},
+    };
+    let mut m = Machine::new();
+    m.set_fast_mode(true);
+    let start = HIGH_WRAM + 0x100;
+    let handler = HIGH_WRAM + 0x300;
+    let mut rom = vec![0; BIOS_SIZE];
+    rom[0..4].copy_from_slice(&start.to_be_bytes());
+    rom[4..8].copy_from_slice(&(HIGH_WRAM + 0x10000).to_be_bytes());
+    // The SCU's vector for the Sound request.
+    rom[0x46 * 4..0x46 * 4 + 4].copy_from_slice(&handler.to_be_bytes());
+    m.bus.load_bios(&rom).unwrap();
+    let load = |at: u32, register: u16, entry: u32| {
+        0xD000 | register << 8 | ((0x80 + 4 * entry - ((at & !3) + 4)) / 4) as u16
+    };
+    let status = [
+        load(0x00, 11, 0), // MOV.L @(pool),R11: IST
+        load(0x02, 7, 1),  // MOV.L @(pool),R7: all but the request
+        load(0x04, 1, 2),  // loop: MOV.L @(pool),R1: busy wait
+        0x4110,            // wait: DT R1
+        0x8BFD,            // BF wait
+        0x63B2,            // MOV.L @R11,R3
+        0x363C,            // ADD R3,R6
+        0x7201,            // ADD #1,R2
+        0x2B72,            // MOV.L R7,@R11
+        0xAFF7,            // BRA loop
+        0x0009,            // NOP
+    ];
+    let mask = [
+        load(0x00, 11, 3), // MOV.L @(pool),R11: IMS
+        load(0x02, 7, 4),  // MOV.L @(pool),R7: all masked but the request
+        load(0x04, 9, 5),  // MOV.L @(pool),R9: ICR
+        0xE001,            // MOV #1,R0
+        0x2901,            // MOV.W R0,@R9: the SCU supplies the vector
+        0xE000,            // MOV #0,R0
+        0x400E,            // LDC R0,SR
+        load(0x0E, 1, 2),  // loop: MOV.L @(pool),R1: busy wait
+        0x4110,            // wait: DT R1
+        0x8BFD,            // BF wait
+        0x2B72,            // MOV.L R7,@R11
+        0x7201,            // ADD #1,R2
+        0xAFF9,            // BRA loop
+        0x0009,            // NOP
+    ];
+    let asleep = [
+        0x001B, // SLEEP
+        0xAFFD, // BRA $-2
+        0x0009, // NOP
+    ];
+    let enable = [
+        load(0x00, 11, 3), // MOV.L @(pool),R11: IMS
+        load(0x02, 7, 4),  // MOV.L @(pool),R7: all masked but the request
+        load(0x04, 9, 5),  // MOV.L @(pool),R9: ICR
+        0xE001,            // MOV #1,R0
+        0x2901,            // MOV.W R0,@R9: the SCU supplies the vector
+        load(0x0A, 12, 6), // MOV.L @(pool),R12: MCIEB
+        0x2B72,            // MOV.L R7,@R11: the mask stays open
+        0xE000,            // MOV #0,R0
+        0x400E,            // LDC R0,SR
+        0xE000,            // loop: MOV #0,R0
+        0x2C01,            // MOV.W R0,@R12: no source
+        load(0x16, 1, 2),  // MOV.L @(pool),R1: busy wait
+        0x4110,            // wait: DT R1
+        0x8BFD,            // BF wait
+        0xE020,            // MOV #$20,R0
+        0x2C01,            // MOV.W R0,@R12: the 68000's request
+        load(0x20, 1, 7),  // MOV.L @(pool),R1: a tenth of the wait
+        0x4110,            // enabled: DT R1
+        0x8BFD,            // BF enabled
+        0x7201,            // ADD #1,R2
+        0xAFF3,            // BRA loop
+        0x0009,            // NOP
+    ];
+    let code: &[u16] = match meets {
+        Meets::Status => &status,
+        Meets::Mask => &mask,
+        Meets::Never => &asleep,
+        Meets::Enable => &enable,
+    };
+    for (i, word) in code.iter().enumerate() {
+        m.bus.write16(start + 2 * i as u32, *word).unwrap();
+    }
+    let pool = [
+        SCU + 0xA4,
+        !0x40,
+        wait,
+        SCU + 0xA0,
+        0xBFBF,
+        0xFFFF_FEE0,
+        0x2000_0000 | (SCSP + 0x42A),
+        wait / 10,
+    ];
+    for (i, word) in pool.into_iter().enumerate() {
+        m.bus.write32(start + 0x80 + 4 * i as u32, word).unwrap();
+    }
+    // Only the handler masks the request, at the request's own level: no
+    // acceptance is under way when the mask closes.
+    for (i, word) in [
+        0x7501, // ADD #1,R5
+        0xD904, // MOV.L @(pool),R9: MCIRE
+        0xEA20, // MOV #$20,R10
+        0x29A1, // MOV.W R10,@R9
+        0xD903, // MOV.L @(pool),R9: IMS
+        0xDA04, // MOV.L @(pool),R10: all masked
+        0x29A2, // MOV.L R10,@R9
+        0x002B, // RTE
+        0x0009, // NOP
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        // `Meets::Enable` leaves the mask open.
+        let word = if meets == Meets::Enable && (4..7).contains(&i) {
+            0x0009
+        } else {
+            word
+        };
+        m.bus.write16(handler + 2 * i as u32, word).unwrap();
+    }
+    for (i, word) in [0x25B0_042E, SCU + 0xA0, 0xBFFF].into_iter().enumerate() {
+        m.bus.write32(handler + 0x14 + 4 * i as u32, word).unwrap();
+    }
+    // MCIEB, MCIPD and MCIRE bit 5: the request the 68000 makes by a write.
+    let enable = if main_enables { 0x4E71 } else { 0x33FC };
+    let sound: [(u32, u16); 22] = [
+        (0, 0x0007),
+        (2, 0xFF00), // SSP
+        (4, 0),
+        (6, 0x0400), // PC
+        (0x400, enable),
+        (0x402, if main_enables { 0x4E71 } else { 0x0020 }),
+        (0x404, if main_enables { 0x4E71 } else { 0x0010 }),
+        (0x406, if main_enables { 0x4E71 } else { 0x042A }), // MOVE.W #$20,($10042A).L
+        (0x408, 0x303C),
+        (0x40A, 0x7FFF), // MOVE.W #$7FFF,D0
+        (0x40C, 0x51C8),
+        (0x40E, 0xFFFE), // DBRA D0,$40C
+        (0x410, 0x33FC),
+        (0x412, 0x0020),
+        (0x414, 0x0010),
+        (0x416, 0x042C), // MOVE.W #$20,($10042C).L
+        (0x418, 0x303C),
+        (0x41A, high), // MOVE.W #high,D0
+        (0x41C, 0x51C8),
+        (0x41E, 0xFFFE), // DBRA D0,$41C
+        (0x420, 0x33FC),
+        (0x422, 0x0020),
+    ];
+    for (offset, word) in sound {
+        m.bus.write16(SOUND_RAM + offset, word).unwrap();
+    }
+    for (offset, word) in [
+        (0x424, 0x0010),
+        (0x426, 0x042E), // MOVE.W #$20,($10042E).L
+        (0x428, 0x60DE), // BRA.S $408
+    ] {
+        m.bus.write16(SOUND_RAM + offset, word).unwrap();
+    }
+    if enables == Enables::Main {
+        m.bus.write16(SCSP + 0x42A, 0x20).unwrap();
+    }
+    m.bus.set_sound_enabled(true).unwrap();
+    m.cpu = crate::cpu::Cpu::power_on(&m.bus.for_cpu(Processor::Master)).unwrap();
+    m.cpu_reset_vectors = [None, None];
+    remote(m, enabled)
+}
+
+/// Fields of `guest` with an owner beside local Sound, and of another
+/// machine that recomputes the interval itself at every return.
+fn requested(guest: impl Fn(bool) -> Machine, fields: usize) -> [Machine; 3] {
+    let (mut remote, mut alone, mut local) = (guest(true), guest(true), guest(false));
+    let (mut owner, mut other) = (RemoteOwner::default(), RemoteOwner::default());
+    for field in 0..fields {
+        remote.advance_field_with_owner(&mut owner).unwrap();
+        loop {
+            let progress = alone.advance_remote_sound_field().unwrap();
+            other.receive(&alone.take_remote_sound_messages()).unwrap();
+            alone.push_remote_sound_pcm(other.interval(), &other.take_pcm());
+            match progress {
+                FieldProgress::Done => break,
+                FieldProgress::Yield => (),
+                FieldProgress::Hold => alone.settle_remote_sound(),
+            }
+        }
+        local.advance_frame().unwrap();
+        let audio = local.drain_audio(8192);
+        for (m, name) in [(&mut remote, "owner"), (&mut alone, "alone")] {
+            assert!(m.cpu == local.cpu, "master, {name}, field {field}");
+            assert_eq!(m.clocks(), local.clocks(), "{name}, field {field}");
+            assert_eq!(m.drain_audio(8192), audio, "audio, {name}, field {field}");
+            if field % 16 == 15 {
+                assert!(work_ram(m) == work_ram(&local), "{name}, field {field}");
+            }
+        }
+    }
+    // What the SCU latched shows once Sound is back.
+    for m in [&mut remote, &mut alone] {
+        m.settle_remote_sound();
+        assert_eq!(
+            m.bus().read32(crate::scu::SCU + 0xA4).unwrap(),
+            local.bus().read32(crate::scu::SCU + 0xA4).unwrap()
+        );
+    }
+    [remote, alone, local]
+}
+
+#[test]
+fn a_masked_sound_request_is_latched_when_main_reads_its_status() {
+    for enables in [Enables::Sound, Enables::Main] {
+        let [remote, alone, local] = requested(
+            |enabled| requesting(enabled, Meets::Status, 3000, 0x800, enables),
+            240,
+        );
+        // The master read the latch set and clear, many times a field.
+        let (reads, sum) = (local.cpu.state().r[2], local.cpu.state().r[6]);
+        assert!(reads > 1000, "{reads}");
+        assert!(sum & 0x7F >= 0x40 || sum > 0x40, "{sum:x}");
+        for m in [&remote, &alone] {
+            let stats = m.remote_sound_stats();
+            assert!(stats.handoffs > 200, "{stats:?}");
+        }
+        assert!(remote.remote_sound_stats().returns > 200);
+        assert!(alone.remote_sound_stats().replays > 200);
+    }
+}
+
+#[test]
+fn with_no_source_enabled_the_scu_accesses_leave_sound_with_its_owner() {
+    for meets in [Meets::Status, Meets::Mask] {
+        let [remote, alone, local] = requested(
+            |enabled| requesting(enabled, meets, 3000, 0x800, Enables::Nobody),
+            120,
+        );
+        // The master read and cleared the latch, or opened the mask, many
+        // times a field: no request can be behind either.
+        assert!(local.cpu.state().r[2] > 500);
+        assert_eq!(local.cpu.state().r[5], 0);
+        // The one local recomputation is the helper's, after the fields.
+        for m in [&remote, &alone] {
+            let stats = m.remote_sound_stats();
+            assert_eq!((stats.handoffs, stats.returns, stats.replays), (1, 0, 1));
+        }
+    }
+}
+
+#[test]
+fn a_source_main_enables_while_the_scu_shows_the_request_returns_sound() {
+    for (wait, high) in [(20_000, 0x2000), (3000, 0x800)] {
+        let [remote, alone, local] = requested(
+            |enabled| requesting(enabled, Meets::Enable, wait, high, Enables::Nobody),
+            240,
+        );
+        // The handler ran for requests that met an enabled source.
+        let (passes, taken) = (local.cpu.state().r[2], local.cpu.state().r[5]);
+        assert!(
+            passes > 300 && (20..=140).contains(&taken),
+            "{passes} {taken}"
+        );
+        // Sound was handed off with no source enabled, the mask open, and
+        // came back at the master's enabling write.
+        let stats = remote.remote_sound_stats();
+        assert!(stats.handoffs > 300 && stats.returns > 300, "{stats:?}");
+        assert!(alone.remote_sound_stats().replays > 300);
+    }
+}
+
+#[test]
+fn the_host_enabling_a_source_while_the_scu_shows_the_request_takes_sound_back() {
+    use crate::{scu::SCU, sound::SCSP};
+    let (mut remote, mut local) = (
+        requesting(true, Meets::Never, 0, 0x800, Enables::Nobody),
+        requesting(false, Meets::Never, 0, 0x800, Enables::Nobody),
+    );
+    let mut owner = RemoteOwner::default();
+    let mut returned = 0;
+    for field in 0..120 {
+        remote.advance_field_with_owner(&mut owner).unwrap();
+        local.advance_frame().unwrap();
+        compare(&mut remote, &mut local, field);
+        let phase = field % 8;
+        for m in [&mut remote, &mut local] {
+            match phase {
+                // No source, the mask open: Sound is handed off.
+                0 => {
+                    m.bus.write16(SCSP + 0x42A, 0).unwrap();
+                    m.bus.write32(SCU + 0xA4, !0x40).unwrap();
+                    m.bus.write32(SCU + 0xA0, 0xBFBF).unwrap();
+                }
+                // The request's source while the SCU shows the request.
+                3 => m.bus.write16(SCSP + 0x42A, 0x20).unwrap(),
+                // The mask closes: Sound is handed off with a source.
+                5 => m.bus.write32(SCU + 0xA0, 0xBFFF).unwrap(),
+                _ => (),
+            }
+        }
+        let is_remote = remote.remote_sound_time().is_some();
+        match phase {
+            1 | 2 | 6 | 7 => assert!(is_remote, "field {field}"),
+            3 | 4 => assert!(!is_remote, "field {field}"),
+            _ => (),
+        }
+        returned += u32::from(phase == 3);
+        assert_eq!(
+            remote.bus().read32(SCU + 0xA4).unwrap(),
+            local.bus().read32(SCU + 0xA4).unwrap(),
+            "field {field}"
+        );
+    }
+    // Also at each clearing write and status read under a hidden request.
+    assert!(remote.remote_sound_stats().replays >= 2 * returned as u64);
+    assert_eq!(returned, 15);
+}
+
+#[test]
+fn a_sound_request_raised_under_the_mask_interrupts_when_main_opens_it() {
+    for (wait, high) in [(3000, 0x800), (40_000, 0x10), (700, 0x2000)] {
+        let [remote, alone, local] = requested(
+            |enabled| requesting(enabled, Meets::Mask, wait, high, Enables::Sound),
+            240,
+        );
+        // The 68000 requests once in about two fields. The handler ran
+        // for the requests, at once or when the master next opened the
+        // mask, and each opening returned Sound.
+        let taken = local.cpu.state().r[5];
+        assert!((40..=140).contains(&taken), "{taken} with wait {wait}");
+        let stats = remote.remote_sound_stats();
+        assert!(stats.handoffs > 40 && stats.returns > 40, "{stats:?}");
+        // Without an owner Main recomputes the interval at the opening.
+        assert!(alone.remote_sound_stats().replays > 40);
+    }
+}
+
+#[test]
+fn the_host_reads_and_clears_a_remote_sound_request_between_fields() {
+    use crate::scu::SCU;
+    // The master sleeps: only these accesses return Sound, and each
+    // recomputes the interval, as a DMA or an exception frame would.
+    let (mut remote, mut local) = (
+        requesting(true, Meets::Never, 0, 0x800, Enables::Sound),
+        requesting(false, Meets::Never, 0, 0x800, Enables::Sound),
+    );
+    let mut owner = RemoteOwner::default();
+    let (mut set, mut clear, mut settled) = (0, 0, 0);
+    for field in 0..120 {
+        remote.advance_field_with_owner(&mut owner).unwrap();
+        local.advance_frame().unwrap();
+        compare(&mut remote, &mut local, field);
+        match field % 5 {
+            // Main takes Sound back without the owner: the request of the
+            // interval it recomputes is latched as local Sound latched it.
+            0 => {
+                assert!(remote.remote_sound_time().is_some(), "field {field}");
+                remote.settle_remote_sound();
+                let status = remote.bus().read32(SCU + 0xA4).unwrap();
+                assert_eq!(status, local.bus().read32(SCU + 0xA4).unwrap(), "{field}");
+                settled += status >> 6 & 1;
+            }
+            // A read while Sound is remote sees what local Sound latched.
+            1 => {
+                assert!(remote.remote_sound_time().is_some(), "field {field}");
+                let status = remote.bus().read32(SCU + 0xA4).unwrap();
+                assert_eq!(status, local.bus().read32(SCU + 0xA4).unwrap(), "{field}");
+                set += status >> 6 & 1;
+            }
+            // Clearing the latch needs it first; other bits do not.
+            3 => {
+                for m in [&mut remote, &mut local] {
+                    m.bus.write32(SCU + 0xA4, !1).unwrap();
+                }
+                assert!(remote.remote_sound_time().is_some(), "field {field}");
+                for m in [&mut remote, &mut local] {
+                    m.bus.write32(SCU + 0xA4, !0x40).unwrap();
+                }
+                assert!(remote.remote_sound_time().is_none(), "field {field}");
+                let status = remote.bus().read32(SCU + 0xA4).unwrap();
+                assert_eq!(status, local.bus().read32(SCU + 0xA4).unwrap(), "{field}");
+                clear += !status >> 6 & 1;
+            }
+            _ => (),
+        }
+    }
+    assert!(
+        set > 5 && clear > 5 && settled > 5,
+        "{set} {clear} {settled}"
+    );
+    assert!(remote.remote_sound_stats().replays > 30);
+}
+
+#[test]
+fn a_transfer_that_waits_for_the_sound_request_keeps_sound_local() {
+    use crate::{bus::HIGH_WRAM, scu::SCU};
+    let (mut remote, mut local) = (
+        requesting(true, Meets::Never, 0, 0x10, Enables::Sound),
+        requesting(false, Meets::Never, 0, 0x10, Enables::Sound),
+    );
+    let mut owner = RemoteOwner::default();
+    // Level 0 copies a longword of work RAM to VDP2 VRAM.
+    let (source, target) = (HIGH_WRAM + 0x3000, 0x05E0_0000);
+    let mut copies = 0;
+    for field in 0..160 {
+        remote.advance_field_with_owner(&mut owner).unwrap();
+        local.advance_frame().unwrap();
+        compare(&mut remote, &mut local, field);
+        assert_eq!(remote.bus().read32(target), local.bus().read32(target));
+        match field % 40 {
+            19 => {
+                assert!(remote.remote_sound_time().is_some(), "field {field}");
+                for m in [&mut remote, &mut local] {
+                    m.bus.write32(source, 0x1000 + field as u32).unwrap();
+                    m.bus.write32(SCU, source).unwrap();
+                    m.bus.write32(SCU + 4, target).unwrap();
+                    m.bus.write32(SCU + 8, 4).unwrap();
+                    m.bus.write32(SCU + 12, 0x101).unwrap();
+                }
+                // A mode that waits for the request returns Sound even
+                // before the enable. The mode stays: later the enable
+                // alone returns it.
+                if field < 40 {
+                    for m in [&mut remote, &mut local] {
+                        m.bus.write32(SCU + 20, 5).unwrap();
+                    }
+                    assert!(remote.remote_sound_time().is_none(), "field {field}");
+                }
+                for m in [&mut remote, &mut local] {
+                    m.bus.write32(SCU + 16, 0x100).unwrap();
+                }
+                assert!(remote.remote_sound_time().is_none(), "field {field}");
+            }
+            // Each request starts the transfer while the channel waits.
+            20..=38 => assert!(remote.remote_sound_time().is_none(), "field {field}"),
+            39 => {
+                let copied = local.bus().read32(target).unwrap();
+                copies += u32::from(copied == 0x1000 + field as u32 - 20);
+                for m in [&mut remote, &mut local] {
+                    m.bus.write32(SCU + 16, 0).unwrap();
+                }
+            }
+            _ => assert!(remote.remote_sound_time().is_some(), "field {field}"),
+        }
+    }
+    assert_eq!(copies, 4);
 }

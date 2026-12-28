@@ -9,6 +9,7 @@ struct Follower {
     delta: Delta,
     active: bool,
     pcm: Vec<i16>,
+    request: bool,
 }
 impl Follower {
     fn receive(&mut self, bytes: &[u8]) -> Result<(), String> {
@@ -22,6 +23,7 @@ impl Follower {
                         .import(&mut self.sound, delta, None)
                         .map_err(str::to_owned)?;
                     self.active = true;
+                    self.request = false;
                     self.pcm.clear();
                 }
                 Record::Abandon => {
@@ -33,7 +35,8 @@ impl Follower {
                     if !self.active {
                         return Err("remote sound record without ownership".into());
                     }
-                    self.sound.replay(&record, &mut self.pcm)?;
+                    self.sound
+                        .replay(&record, &mut self.pcm, &mut self.request)?;
                 }
             }
         }
@@ -43,8 +46,10 @@ impl Follower {
         if !self.active {
             return Err("remote sound finish without ownership".into());
         }
-        self.sound.advance_slices(at, &mut self.pcm)?;
-        let packet = self.delta.export(&mut self.sound).map_err(str::to_owned)?;
+        self.sound
+            .advance_slices(at, &mut self.pcm, &mut self.request)?;
+        let mut packet = self.delta.export(&mut self.sound).map_err(str::to_owned)?;
+        packet.push(u8::from(self.request));
         self.active = false;
         Ok(packet)
     }
@@ -130,6 +135,8 @@ struct Bench {
     read: u64,
     time: u64,
     audible: bool,
+    /// The last returned interval requested Main's interrupt.
+    requested: bool,
 }
 impl Bench {
     fn new(main: Sound) -> Self {
@@ -141,6 +148,7 @@ impl Bench {
             ahead: RemoteOwner::default(),
             follower: Follower::default(),
             audible: false,
+            requested: false,
         }
     }
     /// Reads a field apart until the owner runs ahead.
@@ -170,7 +178,7 @@ impl Bench {
     fn handoff(&mut self, gap: u64) -> u64 {
         self.time = self.main.time + gap * SLICE;
         self.main
-            .advance_slices(self.time, &mut Vec::new())
+            .advance_slices(self.time, &mut Vec::new(), &mut false)
             .unwrap();
         let mut records = Vec::new();
         put_handoff(&mut records, &self.delta.export(&mut self.main).unwrap());
@@ -201,9 +209,9 @@ impl Bench {
         let packet = self.ahead.finish(at).unwrap();
         assert!(packet == self.follower.finish(at).unwrap(), "Sound");
         self.agree();
-        self.delta
-            .import(&mut self.main, &packet, Some(at))
-            .unwrap();
+        let (&request, sound) = packet.split_last().unwrap();
+        self.requested = request != 0;
+        self.delta.import(&mut self.main, sound, Some(at)).unwrap();
         (self.read, self.time) = (at, at);
     }
     /// An interval that Main's read at `at` ends, with a frontier every
@@ -342,7 +350,10 @@ fn the_owner_follows_for_four_reads_after_an_interval_main_recomputed() {
     // ahead of the records, reports their time as one that follows does.
     bench.send(&[ABANDON]).unwrap();
     let at = bench.read + FIELD_SLICES * SLICE;
-    bench.main.advance_slices(at, &mut Vec::new()).unwrap();
+    bench
+        .main
+        .advance_slices(at, &mut Vec::new(), &mut false)
+        .unwrap();
     (bench.read, bench.time) = (at, at);
     assert_eq!(held(&mut bench), 5);
     assert_eq!(bench.ahead.stats().rewinds, 0);
@@ -405,7 +416,7 @@ fn reads_of_a_sound_whose_time_began_again_are_forgotten() {
     let mut bench = Bench::new(guest());
     bench
         .main
-        .advance_slices(50_000 * SLICE, &mut Vec::new())
+        .advance_slices(50_000 * SLICE, &mut Vec::new(), &mut false)
         .unwrap();
     bench.read = bench.main.time;
     for field in 0..6 {
@@ -597,7 +608,10 @@ fn any_course_of_records_and_any_time_to_spare_leave_the_follower_s_sound() {
                 bench.frontiers(bench.time + random.below(64) * SLICE, every, budget);
                 bench.send(&[ABANDON]).unwrap();
                 let time = bench.time;
-                bench.main.advance_slices(time, &mut Vec::new()).unwrap();
+                bench
+                    .main
+                    .advance_slices(time, &mut Vec::new(), &mut false)
+                    .unwrap();
                 continue;
             }
             bench.frontiers(
@@ -756,4 +770,156 @@ fn a_spacing_above_the_longest_period_is_no_period() {
         assert_eq!(cadence.period, period);
         assert_eq!(cadence.next(6 * spacing).is_some(), period != 0);
     }
+}
+
+/// `guest` with a 68000 that enables Main's interrupt on its own request
+/// and raises that request for about 190 slices in every 3,240.
+fn requesting() -> Sound {
+    let mut sound = guest();
+    let program = [
+        (0x400, 0x33FC),
+        (0x402, 0x0020),
+        (0x404, 0x0010),
+        (0x406, 0x042A), // MOVE.W #$20,($10042A).L: MCIEB
+        (0x408, 0x303C),
+        (0x40A, 0x7FFF), // MOVE.W #$7FFF,D0
+        (0x40C, 0x51C8),
+        (0x40E, 0xFFFE), // DBRA D0,$40C
+        (0x410, 0x33FC),
+        (0x412, 0x0020),
+        (0x414, 0x0010),
+        (0x416, 0x042C), // MOVE.W #$20,($10042C).L: MCIPD
+        (0x418, 0x303C),
+        (0x41A, 0x0800), // MOVE.W #$800,D0
+        (0x41C, 0x51C8),
+        (0x41E, 0xFFFE), // DBRA D0,$41C
+        (0x420, 0x33FC),
+        (0x422, 0x0020),
+        (0x424, 0x0010),
+        (0x426, 0x042E), // MOVE.W #$20,($10042E).L: MCIRE
+        (0x428, 0x60DE), // BRA.S $408
+    ];
+    load(&mut sound, SOUND_RAM, &program);
+    sound.set_enabled(false).unwrap();
+    sound.set_enabled(true).unwrap();
+    sound
+}
+
+/// Whether a slice from Main's Sound to `at` ends with the request raised.
+fn requests(main: &Sound, at: u64) -> bool {
+    let (mut sound, mut request) = (main.duplicate(), false);
+    sound
+        .advance_slices(at, &mut Vec::new(), &mut request)
+        .unwrap();
+    request
+}
+
+#[test]
+fn a_return_reports_the_request_of_its_interval_and_of_no_slice_ahead() {
+    let mut bench = Bench::new(requesting());
+    let (mut raised, mut ahead, mut dropped) = (0, 0, 0);
+    for field in 0..48 {
+        // Every fourth read comes early: the owner returns to the handoff
+        // from slices that had run ahead, some with the request raised.
+        let origin = bench.handoff(64);
+        let at = if field % 4 == 3 {
+            origin + (field % 7 + 1) * 97 * SLICE
+        } else {
+            bench.read + FIELD_SLICES * SLICE
+        };
+        let ran = bench.ahead.stats().ahead;
+        bench.ahead.run_ahead(u32::MAX);
+        let beyond = bench.ahead.sound.time > at;
+        let expected = requests(&bench.main, at);
+        dropped += u32::from(beyond && bench.ahead.request && !expected);
+        bench.frontiers(at - SLICE, 128, u32::MAX);
+        bench.finish(at);
+        assert_eq!(bench.requested, expected, "field {field}");
+        raised += u32::from(expected);
+        ahead += u32::from(bench.ahead.stats().ahead != ran);
+    }
+    assert!((8..=40).contains(&raised), "{raised}");
+    assert!(ahead > 20 && dropped > 0, "{ahead} {dropped}");
+}
+
+#[test]
+fn a_slice_captures_the_external_samples_main_counts_for_it() {
+    // Main counts from Sound's time alone. Its writes to sound RAM and
+    // the SCSP, which take Sound's memory interface and can leave the
+    // slice to the exact path, do not move a capture to another slice.
+    let mut sound = guest();
+    let (mut total, mut slices) = (0, [0u32; 3]);
+    for slice in 0..20_000u32 {
+        let time = sound.time;
+        if slice % 7 == 3 {
+            let address = if slice % 2 == 0 {
+                SOUND_RAM + 0x7000 + (slice & 0xFE)
+            } else {
+                SCSP + 0x600 + (slice & 0x3E)
+            };
+            sound
+                .main_write(address, &slice.to_be_bytes()[2..])
+                .unwrap();
+        }
+        sound.cd_feed.extend([[1, 2]; 4]);
+        sound.advance_fast(SLICE as u32, None).unwrap();
+        let captured = 4 - sound.cd_feed.len() as u64;
+        sound.cd_feed.clear();
+        assert_eq!(captures(time, sound.time), captured, "slice {slice}");
+        assert_eq!(sound.scsp_tick(), sound.time * DSP_HZ / REFERENCE_HZ);
+        slices[captured as usize] += 1;
+        total += captured;
+    }
+    // 44,100 samples a second, of 26,874,100 / 256 slices.
+    assert!((8401..=8402).contains(&total), "{total}");
+    assert!(
+        slices[0] > 11_000 && slices[1] > 8000 && slices[2] == 0,
+        "{slices:?}"
+    );
+}
+
+#[test]
+fn cd_audio_is_replayed_into_the_slice_it_was_taken_for() {
+    let mut bench = Bench::trained();
+    let origin = bench.handoff(64);
+    // The owner ran ahead on silence: the first sample returns it to the
+    // handoff, as a write does, and it follows the records from there.
+    assert!(!bench.ahead.run_ahead(u32::MAX));
+    let (mut records, mut sent) = (Vec::new(), 0);
+    let mut time = origin + 100 * SLICE;
+    for slice in 0..600i16 {
+        for _ in 0..captures(time, time + SLICE) {
+            put_cd_audio(&mut records, time, [slice * 50, -slice * 50]);
+            sent += 1;
+        }
+        time += SLICE;
+    }
+    bench.send(&records).unwrap();
+    assert_eq!(bench.ahead.stats().rewinds, 1);
+    assert!(sent > 240, "{sent}");
+    bench.time = time - SLICE;
+    bench.finish(time + 10 * SLICE);
+    // The last sample is the SCSP's external input when Sound returns.
+    assert_eq!(bench.main.scsp.external, [0; 2]);
+    let mut time = bench.handoff(64);
+    let mut records = Vec::new();
+    while captures(time, time + SLICE) == 0 {
+        time += SLICE;
+    }
+    put_cd_audio(&mut records, time, [1234, -4321]);
+    bench.send(&records).unwrap();
+    bench.time = time;
+    bench.finish(time + SLICE);
+    assert_eq!(bench.main.scsp.external, [1234, -4321]);
+    // A sample for a slice that captures none is not Main's.
+    let mut time = bench.handoff(64);
+    while captures(time, time + SLICE) != 0 {
+        time += SLICE;
+    }
+    let mut records = Vec::new();
+    put_cd_audio(&mut records, time, [1, 1]);
+    put_frontier(&mut records, time + 2 * SLICE);
+    let error = bench.ahead.receive(&records).unwrap_err();
+    assert_eq!(error, bench.follower.receive(&records).unwrap_err());
+    assert_eq!(error, "remote sound CD audio is not of its slice");
 }

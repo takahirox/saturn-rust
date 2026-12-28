@@ -237,7 +237,7 @@ pub trait Memory {
     }
     /// Relaxed playback: this device operand must wait for state another
     /// owner holds. The instruction declines and the board stops before it.
-    fn relaxed_hold(&self, _address: u32, _width: u32, _write: bool) -> bool {
+    fn relaxed_hold(&self, _address: u32, _width: u32, _write: bool, _value: u32) -> bool {
         false
     }
     /// Relaxed playback: an armed break comparison may match this data
@@ -2736,7 +2736,13 @@ impl Bus {
                 return Err(BusError::UnsupportedDevice { address, width: N });
             }
             let mut bytes = [0; N];
-            bytes.copy_from_slice(&self.scu.read32(address)?.to_be_bytes());
+            #[cfg_attr(not(any(test, feature = "sound-worker")), allow(unused_mut))]
+            let mut value = self.scu.read32(address)?;
+            #[cfg(any(test, feature = "sound-worker"))]
+            if address == SCU + 0xA4 {
+                value |= self.remote_sound_request();
+            }
+            bytes.copy_from_slice(&value.to_be_bytes());
             return Ok(bytes);
         }
         if (BACKUP_RAM..BACKUP_RAM + BACKUP_SELECT).contains(&address) {
@@ -2935,10 +2941,10 @@ impl Bus {
             if N != 4 {
                 return Err(BusError::UnsupportedDevice { address, width: N });
             }
-            return self.scu.write32(
-                address,
-                u32::from_be_bytes(bytes.as_slice().try_into().unwrap()),
-            );
+            let value = u32::from_be_bytes(bytes.as_slice().try_into().unwrap());
+            #[cfg(any(test, feature = "sound-worker"))]
+            self.remote_sound_scu_write(address, value);
+            return self.scu.write32(address, value);
         }
         if (BACKUP_RAM..BACKUP_RAM + BACKUP_SELECT).contains(&address) {
             for (i, byte) in bytes.into_iter().enumerate() {
@@ -3916,14 +3922,14 @@ impl Memory for CpuBus<'_> {
             .meets(address, write)
     }
     #[inline(always)]
-    fn relaxed_hold(&self, address: u32, width: u32, write: bool) -> bool {
+    fn relaxed_hold(&self, address: u32, width: u32, write: bool, value: u32) -> bool {
         #[cfg(any(test, feature = "sound-worker"))]
         {
-            self.bus.remote_sound_hold(address, width, write)
+            self.bus.remote_sound_hold(address, width, write, value)
         }
         #[cfg(not(any(test, feature = "sound-worker")))]
         {
-            let _ = (address, width, write);
+            let _ = (address, width, write, value);
             false
         }
     }

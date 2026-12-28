@@ -1735,16 +1735,19 @@ impl CdBlock {
 
     /// External SCSP input: signed stereo, 588 frames per Red Book sector.
     pub fn audio_sample(&mut self) -> [i16; 2] {
+        self.audio_capture().unwrap_or([0; 2])
+    }
+
+    /// `audio_sample` of an audio source; without one nothing changes.
+    pub(crate) fn audio_capture(&mut self) -> Option<[i16; 2]> {
         let scanning = self.scan.is_some();
-        let Some((media, track)) = self.audio_source() else {
-            return [0; 2];
-        };
+        let (media, track) = self.audio_source()?;
         let preemphasis = track.control & 1 != 0;
         let Ok(raw) = media.raw_sector(self.fad) else {
             self.status = 9;
             self.playing = false;
             self.edge();
-            return [0; 2];
+            return Some([0; 2]);
         };
         let i = self.audio_index * 4;
         // CDRWIN BINARY audio is little endian signed PCM, not SH-2 bus order.
@@ -1773,7 +1776,7 @@ impl CdBlock {
                 self.finish_play();
             }
         }
-        sample
+        Some(sample)
     }
     fn range(&self, partition: usize, start: u16, count: u16) -> Option<(usize, usize)> {
         let n = self.partitions.get(partition)?.len();

@@ -7238,7 +7238,9 @@ to sound DRAM (served by Sound's memory interface), CD-DA becoming audible,
 system resets and the exact scheduler. The owner then discards that interval.
 A handoff requires MCIEB to be zero, so no Main interrupt can come from Sound
 while it is remote. A 68000 that enabled one itself would deliver it late,
-when Main next needs Sound.
+when Main next needs Sound. (Since #474, below, Sound stays remote through
+CD audio, and with a source enabled in MCIEB while the SCU hides the
+request.)
 
 On Machi, the master reads sound RAM about once per field, so a field has about
 one return and twelve frontier messages. Native board time without the

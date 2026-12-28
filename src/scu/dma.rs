@@ -181,6 +181,11 @@ impl Channel {
     pub(super) fn accepts_trigger(&self, trigger: u8) -> bool {
         self.enabled && self.mode & 7 == u32::from(trigger)
     }
+    /// The start factor this channel waits for once it is enabled.
+    #[cfg(any(test, feature = "sound-worker"))]
+    pub(super) fn starts_on(&self, trigger: u8) -> bool {
+        self.mode & 7 == u32::from(trigger)
+    }
     pub(super) fn trigger(&mut self, trigger: u8) {
         if self.accepts_trigger(trigger) {
             if self.pending() {
