@@ -10558,3 +10558,342 @@ three paths named above, which have their tests now.
 
 Not measured: a phone, and the same comparison in a wasm32 build. The
 WebAssembly profile (#251) is not regenerated here.
+
+## The rejected parallel designs, measured on retail routes (#474)
+
+Twelve experiments tried to run part of the board beside the rest: a
+slave SH-2 Worker (#281), conservative lookahead (#408), a two-phase
+slice (#410), an event graph (#411), optimistic slave batches (#412)
+with their refinements (#421–#426), and an adaptive hybrid (#413). All
+were rejected on measurements. This section looks at them again from
+`main` at `1a1a811`, asks what they had in common, and records the
+decision for each. The change it led to is the next section.
+
+### What the archived results have in common
+
+- **Every workload was a generated guest.** None of the twelve reports
+  measured a retail title, and none counted how often the two SH-2s of
+  a real game depend on each other. The rejections and the gains both
+  describe loops written for the experiment.
+- **The unit of work is smaller than a hand-off.** Relaxed playback
+  cuts time into 256-clock slices, about 1,755 a field, and each slice
+  is a chain: the master runs, then the slave, then the devices, and
+  the next slice's master sees all three. A slave slice is 1–2 µs of
+  host work. A blocking hand-off cost 5–20 µs in the archived Chrome
+  runs (#281: 6.2–6.5 µs per job; #424: 13–15 µs per one-slice job).
+  #281, the fixed arm of #408 and every arm of #413 synchronised once a
+  slice and ran at a half to a quarter of `main`, with no misprediction
+  at all in the hybrid's independent case. Prediction was not what
+  failed.
+- **Batching pays for the hand-off and meets the dependency.** #412
+  hands over sixteen slices at a time and computes one batch ahead, and
+  is the only design with a repeatable uncapped gain (+33% to +97% on
+  independent loops). It commits nothing once the master stores to
+  memory or either CPU polls a shared word. #421–#425 narrowed the
+  check to bytes and values and made cancelling cheaper; a restart
+  still blocks on a sixteen-slice reply (45–75 µs against 4–6 µs to run
+  the turn serially), and one success resets the back-off, so an
+  intermittent dependency is slower than a constant one.
+- **Three of the twelve were not parallel.** #410 journals a slice on one
+  thread, in the timed tier that the player no longer selects by
+  default; #411 regrouped host tasks around the same board thread.
+  #426, the last of the series, replaced long counted polls on one
+  thread.
+- **Cross-origin isolation was a secondary reason each time.** The
+  Worker prototypes need `SharedArrayBuffer`, which GitHub Pages cannot
+  enable with headers. A service worker can add them, which no report
+  considered; that is a change to how every user loads the site and is
+  not made here.
+
+### What the retail routes show
+
+Native, lean tier, last 1,000 fields of nine local retail routes: host
+time per field in the three parts of a slice.
+
+| Route | Master (ms) | Slave (ms) | Devices (ms) | Slave share |
+| --- | ---: | ---: | ---: | ---: |
+| Virtua Fighter 2, fight | 3.15 | 2.88 | 9.11 | 19% |
+| Fighting Vipers, fight | 2.37 | 2.10 | 6.60 | 19% |
+| Virtua Fighter 2, menu | 1.62 | 1.53 | 5.49 | 18% |
+| Shining Force III, battle | 3.65 | 2.36 | 6.01 | 20% |
+| Chaos Seed | 2.58 | 5.63 | 3.92 | 46% |
+| Panzer Dragoon | 3.73 | 0.88 | 1.96 | 13% |
+| Panzer Dragoon, idle | 3.49 | 0.63 | 5.70 | 6% |
+| Code R, race | 1.19 | 0.38 | 2.17 | 10% |
+| Machi | 1.43 | 0.46 | 1.35 | 14% |
+
+The slave SH-2, the only part the twelve experiments tried to move, is
+a fifth of the board thread in the heavy 3D scenes; the devices are
+three fifths. A slave that never touched shared memory could free no
+more than its share.
+
+How often the CPUs depend on each other was counted on the same routes.
+A batch of slices is dependent when a CPU loads a 16-byte granule of
+work RAM that the other CPU stored within the batch, in the order the
+board runs them. Only the lean tier's loads and stores of work RAM are
+counted, so device registers, the input-capture strobe and DMA come on
+top. Share of the batches in which the slave touched work RAM:
+
+| Route | Slave active (slices) | 1 slice | 4 | 16 | 64 | 256 | a field |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Virtua Fighter 2, fight | 95% | 2.9% | 13.3% | 34.6% | 57.1% | 71.8% | 99.2% |
+| Fighting Vipers, fight | 97% | 0.8% | 4.2% | 17.4% | 33.2% | 44.0% | 90.4% |
+| Virtua Fighter 2, menu | 99% | 0.9% | 3.6% | 9.9% | 17.9% | 30.6% | 94.0% |
+| Shining Force III, battle | 43% | 10.5% | 51.0% | 73.7% | 89.8% | 96.4% | 100% |
+| Chaos Seed | 39% | 0.0% | 0.2% | 0.6% | 3.0% | 11.9% | 77.7% |
+| Panzer Dragoon | 9% | 2.2% | 8.4% | 28.1% | 71.1% | 97.6% | 100% |
+| Code R, race | 3% | 47.1% | 55.6% | 71.2% | 85.8% | 95.8% | 100% |
+| Machi | 0.6% | 34.5% | 63.8% | 87.2% | 96.4% | 98.7% | 100% |
+
+In the 3D fighters the slave works in nearly every slice and is
+independent of the master's stores of the same slice 97–99% of the
+time. The dependency is real but short: it appears as soon as slices
+are grouped, at sixteen (the batch #412 needs to pay for its hand-off)
+in a tenth to a third of the batches, and over a field always. Sega's
+library streams work from the master to the slave through a buffer in
+work RAM within the frame, which is this pattern.
+
+So the two requirements exclude each other. A hand-off that sleeps
+needs batches of sixteen slices or more, where a tenth to a third of
+the work is discarded and the discarded batch is the expensive case. A
+single slice is independent but lasts 1.2–1.6 µs, less than one
+sleeping hand-off. Two threads on this host exchange a spinning
+hand-off in 70–95 ns and a sleeping one (mutex and condition variable)
+in 4.5–4.9 µs, so only a slave thread that never sleeps could run slice
+beside slice. In the browser that needs shared memory, hence
+cross-origin isolation, and a core held at full load for a gain bounded
+by the slave's share. The phone this player is tuned for is limited by
+its total CPU work under a thermal cap, and a waiting core adds to that.
+
+Other emulators agree. Ymir, Mednafen, Kronos, Yabause and MAME's ST-V
+driver run both SH-2s on one thread, in steps of at most 32 cycles or
+one instruction, and move one-way consumers to other threads: the VDP
+renderers behind a queue of writes, and the SCSP with its 68000.
+Deterministic multithreading (CoreDet, Kendo) pays for its barriers
+with quanta of 10,000 to 200,000 instructions; a slice here holds about
+a hundred.
+
+### Decisions
+
+| Design | Decision | Reason |
+| --- | --- | --- |
+| Slave SH-2 projection (#281), hybrid (#413) | Rejected | One sleeping hand-off a slice costs more than the slice; the hybrid falls back to the same hand-off. |
+| Conservative lookahead (#408) | Rejected | Proves independence only for loops that read no data memory and declines the lean tier. |
+| Two-phase slice (#410) | Rejected | Not parallel; timed tier only; slower in every browser run. |
+| Event graph (#411) | Rejected | Regroups host tasks; the board thread stays the bottleneck. |
+| Optimistic slave batches (#412, #421–#425) | Rejected | 10–35% of sixteen-slice batches of the 3D routes hold a dependency (57% at sixty-four); the gain is bounded by the slave's fifth. |
+| Long counted polls (#426) | Rejected | Not parallel; slower reader/writer pairs and a state defect; #354 covers the polls that matter. |
+| Slave thread that spins, slice beside slice | Not built | Needs shared memory (cross-origin isolation through the service worker) and a core at full load; ceiling a fifth of the board thread in three titles, less in the others. |
+| A one-way consumer on its own thread: Sound | Adopted, below | Same state as local Sound; the owner existed and was idle in the heaviest titles. |
+
+## Sound stays with its owner through CD audio and a hidden request (#474)
+
+The remote Sound owner (`src/sound/remote.rs`) is the one cross-thread
+design in the runtime. It fits the findings above: Sound's inputs are
+Main's writes, which are recorded with their time, and Main takes Sound
+back before it reads it. In the two heaviest local titles it was never
+engaged. Two hand-off rules declined it, and neither was about what the
+games do.
+
+**An enabled interrupt request.** A hand-off required the SCSP's MCIEB
+to be zero, so that Sound could not interrupt Main while remote. Virtua
+Fighter 2 and Fighting Vipers keep MCIEB at 0x20, the request the 68000
+makes by a write. Over the last 1,000 fields of both routes the request
+was raised on none of 1.75 million slices, and the SCU masked it on
+more than 97% of them. The rule is now about what Main can observe.
+With a source enabled in MCIEB, Main hands Sound off only while the SCU
+masks the request (IMS bit 6) and no DMA channel waits for it (start
+factor 5): a raised request then only latches IST bit 6. Whoever
+computes the interval, the owner or Main's local recomputation, reports
+whether any of its slices ended with the request raised, and Main
+signals it when Sound returns. The accesses that could tell the
+difference return Sound first: a read of IST, a write that clears IST
+bit 6 or unmasks the request, and a write that makes a channel wait for
+it. A direct-tier CPU access holds before the instruction, as a Sound
+read does; any other access recomputes the interval locally. Main's own
+write to MCIEB is an ordinary record while the SCU hides the request,
+and needs canonical Sound otherwise, as before. So does the write that
+starts an SCSP DMA, which can copy a value from sound RAM into MCIEB;
+the review found that `main` did not watch it. With no source enabled
+nothing changes: the SCU accesses hold nothing, which is what Code R,
+Chaos Seed and Machi do several times a field. The case the earlier
+text admitted remains, narrower: a 68000 that enables a source itself
+while Sound is remote raises a request Main does not expect. It is
+exact while the SCU hides it and is signalled when Sound returns
+otherwise, where it used to be lost if the request had been reset by
+then.
+
+**CD audio.** The SCSP captures one external sample from the CD block
+at the start of each sample period, and the capture moves the CD
+block's play position. The hand-off therefore required a silent CD
+block, and CD audio played on 99% of the slices of a Virtua Fighter 2
+fight, 46% in Fighting Vipers and 45% in Panzer Dragoon. Main now keeps
+the CD block and takes the samples itself. Which slices capture a
+sample follows from Sound's time alone, on the fast path and on the
+exact one, so Main takes the same samples in the same slices as local
+Sound would, and records those of a playing track for the owner, which
+replays them into the slices they were taken for. An interval that
+changes Sound's enable carries no CD audio: Main recomputes it. This is
+a precaution, since the 68000's reset leaves the fast path; the review
+found the same captures on both paths. An owner that receives a sample
+for a slice that captures none reports an error instead of playing it.
+
+Each sample is a record, on the owner and in the log from which Main
+can recompute the interval, and an interval ends only when Main reads
+Sound. A guest that plays a track and never reads Sound would keep one
+interval, with a log of 575 KiB a second. Main therefore takes Sound
+back at a slice boundary once the log reaches 64 KiB, about seven
+fields of CD audio, as it does for a read. This bounds the log of
+Main's writes too, which `main` did not.
+
+With CD audio arriving in every other slice the owner cannot run ahead
+to the expected read (#388) in those intervals: it follows the records.
+
+### Measurements
+
+Native, lean tier, last 1,000 fields of each route, `main` and this
+change at the same time. Board time excludes the owner's share, which
+runs on another thread in the player:
+
+| Route | Board, `main` (ms/field) | Board, this change | Change | Owner, `main` | Owner, this change | Returns per field |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Virtua Fighter 2, menu | 5.97 | 4.15 | −30% | 0 | 1.56 | 1.48 |
+| Panzer Dragoon | 3.99 | 3.37 | −16% | 0.59 | 1.08 | 0.33 |
+| Fighting Vipers, fight | 5.86 | 5.01 | −15% | 0 | 0.88 | 1.36 |
+| Virtua Fighter 2, fight | 7.68 | 6.63 | −14% | 0 | 1.01 | 1.04 |
+| Chaos Seed | 6.33 | 6.18 | | 0.86 | 0.87 | 0.88 |
+| Panzer Dragoon, idle | 5.71 | 5.83 | | 0.80 | 0.80 | 1.46 |
+| Shining Force III, battle | 4.80 | 4.70 | | 1.12 | 1.13 | 0 |
+| Code R, race | 2.33 | 2.29 | | 0.95 | 0.96 | 1.02 |
+| Machi | 2.21 | 2.19 | | 1.72 | 1.83 | 1.08 |
+
+Four such paired runs during the work gave −22% to −30% for the menu,
+−16% to −20% for Panzer Dragoon, −15% to −17% for Fighting Vipers and
+−14% to −15% for the fight. The last five routes hand Sound off as on
+`main`, with the same hand-offs and returns a field; their differences
+(−6% to +2% over the four runs) are the spread of the paired runs.
+
+Web player in Chrome on the same host, `main` and this change in two
+players at the same time, three windows of ten seconds, the GPU
+compositor on. Busy share of the Playback Worker and of the sound
+Worker, which holds the owner:
+
+| Route | Playback Worker, `main` | this change | Sound Worker, `main` | this change |
+| --- | ---: | ---: | ---: | ---: |
+| Virtua Fighter 2, fight | 48.4% | 41.5% | 0.0% | 7.4% |
+| Fighting Vipers, fight | 46.3% | 40.6% | 0.0% | 6.6% |
+| Panzer Dragoon | 23.6% | 20.7% | 3.4% | 6.7% |
+| Shining Force III, battle | 13.9% | 13.9% | 4.7% | 4.8% |
+| Machi | 12.7% | 12.8% | 5.3% | 5.3% |
+| Code R, race | 12.6% | 12.7% | 7.7% | 7.7% |
+| Chaos Seed | 9.8% | 9.8% | 6.1% | 6.1% |
+
+All fourteen players hold 59.8–59.9 fields a second with no audio
+underrun. With the CPU throttled 5.5 times, the nearest this host comes
+to the phone:
+
+| Route | Fields/s, `main` | this change | Playback Worker, `main` | this change | Sound Worker, `main` | this change |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Virtua Fighter 2, fight | 22.1 | 26.5 | 99.7% | 98.8% | 0.0% | 12.8% |
+| Fighting Vipers, fight | 22.0 | 26.2 | 99.7% | 98.9% | 0.0% | 11.4% |
+| Panzer Dragoon | 43.4 | 53.2 | 92.6% | 90.6% | 9.1% | 23.9% |
+| Code R, race | 59.7 | 59.7 | 53.3% | 53.3% | 31.7% | 31.6% |
+| Machi | 59.7 | 59.7 | 52.1% | 52.4% | 21.7% | 21.9% |
+
+Two players that run below full speed do not reach the same field at
+the same time; the windows of each pair lie in the same fight or
+flight. Two players of `main` side by side differed by less than 0.1
+points of Playback Worker share on Machi, so the pairs are not biased
+by their order.
+
+Two costs showed up in these pairs during the work and were removed.
+Returning Sound at every SCU access that could observe a request, also
+with no source enabled, cost Code R 0.8 points of Playback Worker share
+unthrottled and 4.7 throttled: it opens the mask every other field.
+Asking the CD block in every slice whether a track plays cost Code R
+and Machi 0.6–0.9 points throttled, in the search for the track of the
+current sector; Main now asks once for each captured sample, as local
+Sound does. That one search is still more than `main` did for a remote
+Sound: a second pair of Code R after the review's fixes read 53.5% and
+54.5% throttled, so up to a point of it remains there.
+
+The pairs above were taken before the review's fixes, which add the
+bound on the log. With them, Panzer Dragoon repeated at 43.5 and 52.5
+fields a second throttled; unthrottled, Virtua Fighter 2 read 48.7% and
+42.8% and Fighting Vipers 39.3% and 33.4% of the Playback Worker. The
+fighters' throttled pairs had left their common scene by the windows.
+
+### Compatibility and evidence
+
+Nine local retail routes give the same per-field digest of both CPUs,
+the picture and the audio as `main` in every field: Machi (9,100
+fields), Chaos Seed (6,000), Virtua Fighter 2 (3,300 and 5,000), Code R
+(8,200), Shining Force III (9,700), Fighting Vipers (6,000) and Panzer
+Dragoon (6,000 and 9,000). Sound is with its owner for most of every
+field of the four routes the tables show.
+
+The tests run original guests on three machines, one with the owner,
+one that recomputes every interval itself, and one with local Sound,
+and compare the master CPU, the clocks, the audio and work RAM field by
+field (`src/fast/remote_sound_tests.rs`):
+
+- a 68000 that raises its request under the SCU's mask, with the source
+  enabled by the 68000 or by Main, and a master that reads IST and
+  clears the latch many times a field;
+- the same request with a master that opens the mask, where the handler
+  must run at the opening or at the request, at three timings;
+- the host reading IST, clearing the latch and taking Sound back
+  between fields;
+- a DMA channel set to wait for the request, by its mode and by its
+  enable, which keeps Sound local until the transfer has run;
+- no source enabled: the same SCU accesses leave Sound with its owner
+  for the whole run;
+- a source that Main enables while the SCU shows the request, by a CPU
+  write and by the host, which returns Sound first, and under the mask,
+  by a CPU write and by the host's word, straddling longword and low
+  byte, which are records and arm the interval;
+- an SCSP DMA the host starts that copies a source into MCIEB;
+- a request that a host read showed by a local recomputation and that
+  must stay latched when that recomputation becomes Main's Sound;
+- the mixed guest's CD track through the owner, with no local
+  recomputation, SNDOFF/SNDON under it, which recomputes, and 200
+  fields of it with no read, where the log stays within its bound and a
+  machine without the owner recomputes each interval from its samples.
+
+`src/sound/remote_tests.rs` checks the owner alone: the request a
+return reports is that of its own interval and of no slice it ran
+ahead; `captures` gives the samples Sound takes in each of 20,000
+slices, with Main's writes among them; a sample is replayed into its
+slice and rewinds an owner that ran ahead; a sample for a slice that
+captures none is refused by both owners with the same error.
+
+Forty faults were injected one at a time into the new code: each
+condition of the hand-off rule and of `sound_request_observed`, the
+arming at the hand-off and by Main's record, the holds and the settles,
+the signal at each kind of return, the owner's request across run-ahead,
+rewind and hand-off, the capture count, the sample's record, its
+channels and its slice, the feed check, the log's bound and the SCSP DMA
+start. All forty fail a test. The first pass left four, each a test
+that was missing: the latch after a local recomputation without the
+owner, a channel's enable alone, an enable change under CD audio, and a
+record of Main's that held instead.
+
+An independent review read the change against `main` and tried to
+break the equivalence with tests of its own. A randomized run took four
+guests through eight seeds of 140 fields on three machines each (an
+owner that runs ahead on random budgets, a machine that recomputes, and
+local Sound), with random host actions between the fields: IST reads
+and clears, mask changes, MCIEB by word, longword and byte, MCIRE and
+MCIPD, DMA modes and enables on the request's factor, SNDON and SNDOFF,
+and sound RAM reads. It compared the CPUs, the SCU, the CD block, the
+SMPC and Sound. It repeated the request scenarios on the lean tier and
+with every instruction on the ordinary step, and compared `captures`
+with the fast and the exact path over 40,000 slices with SNDOFF and
+SNDON among them. Nothing diverged. What it did find is fixed: the
+unbounded log, the SCSP DMA start, and four of its 24 injected faults
+that the tree's tests passed (the straddling longword and the low byte
+of MCIEB, a request dropped when a recomputation becomes Main's Sound,
+and a record of Main's that does not arm the interval).
+
+Not measured: a phone, and browsers other than Chrome. The WebAssembly
+profile (#251) is not regenerated here.
