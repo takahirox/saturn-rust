@@ -45,7 +45,7 @@ impl Scsp {
             }
     }
 
-    pub(super) fn dma_active(&self) -> bool {
+    pub(crate) fn dma_active(&self) -> bool {
         self.dma_remaining != 0 || self.dma_word.is_some()
     }
     #[inline(always)]

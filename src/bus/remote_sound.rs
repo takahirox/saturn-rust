@@ -42,9 +42,10 @@ fn reaches_enable(physical: u32, width: u32) -> bool {
     let reaches = |first: u32, last: u32| physical <= last && physical + width > first;
     reaches(MAIN_INTERRUPT_ENABLE, MAIN_INTERRUPT_ENABLE + 1) || reaches(DMA_EXECUTE, DMA_EXECUTE)
 }
-/// The log of an interval that Main ends itself: about seven fields of CD
-/// audio, which bounds the log and what a local recomputation replays.
-const LOG_LIMIT: usize = 1 << 16;
+/// The log of an interval that Main ends itself: 27 fields of CD audio,
+/// or 16,384 word writes. It bounds the log, and under CD audio what a
+/// local recomputation replays.
+const LOG_LIMIT: usize = 1 << 18;
 
 /// A local recomputation of a remote interval.
 struct Replayed {
@@ -166,7 +167,8 @@ impl Bus {
         let link = &self.remote_sound;
         let armed = self.sound.scsp.main_interrupt_enables() != 0;
         // A request raised at the handoff is signalled at each slice: let
-        // that settle first.
+        // that settle first. An SCSP transfer in flight could still enable
+        // a source: let it finish, so that `armed` holds for the interval.
         if !link.enabled
             || link.remote
             || !self.sound.enabled
@@ -175,6 +177,7 @@ impl Bus {
             || self.sound_ram_request().is_some()
             || self.sound.main_interrupt()
             || (armed && !self.scu.sound_request_hidden())
+            || self.sound.scsp.dma_active()
             || self.sound.time < link.last_read.get().saturating_add(link.quiet)
         {
             return;

@@ -1011,13 +1011,16 @@ fn an_interval_no_read_ends_is_ended_by_the_length_of_its_log() {
         longest = longest.max(remote.bus.remote_sound_log());
     }
     // A slice adds one sample of thirteen bytes at most.
-    assert!((60_000..(1 << 16) + 13).contains(&longest), "{longest}");
+    assert!((250_000..(1 << 18) + 13).contains(&longest), "{longest}");
     let stats = remote.remote_sound_stats();
-    assert!(stats.returns >= 20 && stats.replays == 0, "{stats:?}");
+    assert!(
+        (6..=9).contains(&stats.returns) && stats.replays == 0,
+        "{stats:?}"
+    );
     // A machine without the owner recomputes those intervals from the
     // samples it logged.
     let [_, alone, _] = requested(lab, 120);
-    assert!(alone.remote_sound_stats().replays >= 12);
+    assert!(alone.remote_sound_stats().replays >= 3);
 }
 
 #[test]
@@ -1120,4 +1123,84 @@ fn an_scsp_transfer_main_starts_can_enable_a_source() {
     }
     let taken = local.cpu.state().r[5];
     assert!(taken > 20, "{taken}");
+}
+
+#[test]
+fn an_scsp_transfer_main_starts_under_the_mask_arms_the_interval() {
+    use crate::{
+        scu::SCU,
+        sound::{SCSP, SOUND_RAM},
+    };
+    // The start by its word, by a longword with the address, and by bytes.
+    for write in 0..3 {
+        let (mut remote, mut local) = (
+            requesting(true, Meets::Never, 0, 0x800, Enables::Nobody),
+            requesting(false, Meets::Never, 0, 0x800, Enables::Nobody),
+        );
+        let mut owner = RemoteOwner::default();
+        let mut seen = 0;
+        for field in 0..80 {
+            remote.advance_field_with_owner(&mut owner).unwrap();
+            local.advance_frame().unwrap();
+            compare(&mut remote, &mut local, field);
+            if field == 3 {
+                assert!(remote.remote_sound_time().is_some());
+                for m in [&mut remote, &mut local] {
+                    m.bus.write16(SOUND_RAM + 0x7000, 0x20).unwrap();
+                    m.bus.write16(SCSP + 0x412, 0x7000).unwrap();
+                    match write {
+                        0 => {
+                            m.bus.write16(SCSP + 0x414, 0x042A).unwrap();
+                            m.bus.write16(SCSP + 0x416, 0x1002).unwrap();
+                        }
+                        1 => m.bus.write32(SCSP + 0x414, 0x042A_1002).unwrap(),
+                        _ => {
+                            m.bus.write16(SCSP + 0x414, 0x042A).unwrap();
+                            m.bus.write8(SCSP + 0x417, 0x02).unwrap();
+                            m.bus.write8(SCSP + 0x416, 0x10).unwrap();
+                        }
+                    }
+                }
+                // The SCU hides the request: the start is a record.
+                assert!(remote.remote_sound_time().is_some(), "write {write}");
+            }
+            if field > 3 && field % 4 == 0 {
+                let status = remote.bus().read32(SCU + 0xA4).unwrap();
+                assert_eq!(status, local.bus().read32(SCU + 0xA4).unwrap(), "{field}");
+                seen += status >> 6 & 1;
+                for m in [&mut remote, &mut local] {
+                    m.bus.write32(SCU + 0xA4, !0x40).unwrap();
+                }
+            }
+        }
+        assert!(seen > 3, "{seen} with write {write}");
+    }
+}
+
+#[test]
+fn sound_is_not_handed_off_under_an_scsp_transfer_in_flight() {
+    use crate::sound::{SCSP, SOUND_RAM};
+    // The master opens the mask in a loop and no source is enabled. The
+    // host starts a transfer into MCIEB on local Sound and gives Sound an
+    // owner before the transfer has run.
+    let guest = || requesting(false, Meets::Mask, 3000, 0x800, Enables::Nobody);
+    let (mut remote, mut local) = (guest(), guest());
+    let mut owner = RemoteOwner::default();
+    for field in 0..120 {
+        remote.advance_field_with_owner(&mut owner).unwrap();
+        local.advance_frame().unwrap();
+        compare(&mut remote, &mut local, field);
+        if field == 3 {
+            for m in [&mut remote, &mut local] {
+                m.bus.write16(SOUND_RAM + 0x7000, 0x20).unwrap();
+                m.bus.write16(SCSP + 0x412, 0x7000).unwrap();
+                m.bus.write16(SCSP + 0x414, 0x042A).unwrap();
+                m.bus.write16(SCSP + 0x416, 0x1002).unwrap();
+            }
+            remote.set_remote_sound(true);
+        }
+    }
+    let taken = local.cpu.state().r[5];
+    assert!(taken > 20, "{taken}");
+    assert!(remote.remote_sound_stats().handoffs > 20);
 }

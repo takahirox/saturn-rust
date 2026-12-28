@@ -10714,7 +10714,8 @@ read does; any other access recomputes the interval locally. Main's own
 write to MCIEB is an ordinary record while the SCU hides the request,
 and needs canonical Sound otherwise, as before. So does the write that
 starts an SCSP DMA, which can copy a value from sound RAM into MCIEB;
-the review found that `main` did not watch it. With no source enabled
+the review found that `main` did not watch it. Main does not hand Sound
+off while such a transfer is in flight. With no source enabled
 nothing changes: the SCU accesses hold nothing, which is what Code R,
 Chaos Seed and Machi do several times a field. The case the earlier
 text admitted remains, narrower: a 68000 that enables a source itself
@@ -10742,9 +10743,12 @@ Each sample is a record, on the owner and in the log from which Main
 can recompute the interval, and an interval ends only when Main reads
 Sound. A guest that plays a track and never reads Sound would keep one
 interval, with a log of 575 KiB a second. Main therefore takes Sound
-back at a slice boundary once the log reaches 64 KiB, about seven
-fields of CD audio, as it does for a read. This bounds the log of
-Main's writes too, which `main` did not.
+back at a slice boundary once the log reaches 256 KiB, 27 fields of CD
+audio, as it does for a read. This bounds the log of Main's writes too,
+which `main` did not: 16,384 word writes. A first limit of 64 KiB cost
+2–4% more hand-offs on the three routes that play a track and seldom
+read Sound (Machi, Code R, the Panzer Dragoon title); at 256 KiB Machi
+has six more in 9,100 fields and the others none.
 
 With CD audio arriving in every other slice the owner cannot run ahead
 to the expected read (#388) in those intervals: it follows the records.
@@ -10813,15 +10817,23 @@ unthrottled and 4.7 throttled: it opens the mask every other field.
 Asking the CD block in every slice whether a track plays cost Code R
 and Machi 0.6–0.9 points throttled, in the search for the track of the
 current sector; Main now asks once for each captured sample, as local
-Sound does. That one search is still more than `main` did for a remote
-Sound: a second pair of Code R after the review's fixes read 53.5% and
-54.5% throttled, so up to a point of it remains there.
+Sound does. A small difference remains on the titles that gain nothing;
+the last paragraph of this section has its size.
 
 The pairs above were taken before the review's fixes, which add the
-bound on the log. With them, Panzer Dragoon repeated at 43.5 and 52.5
-fields a second throttled; unthrottled, Virtua Fighter 2 read 48.7% and
-42.8% and Fighting Vipers 39.3% and 33.4% of the Playback Worker. The
-fighters' throttled pairs had left their common scene by the windows.
+bound on the log. With the first of them, Panzer Dragoon repeated at
+43.5 and 52.5 fields a second throttled; unthrottled, Virtua Fighter 2
+read 48.7% and 42.8% and Fighting Vipers 39.3% and 33.4% of the
+Playback Worker. The fighters' throttled pairs had left their common
+scene by the windows.
+
+On the final code, three throttled pairs each of Code R and Machi read
+52.4% and 52.9%, 53.4% and 54.0%, 54.3% and 54.0% for Code R, and 52.3%
+and 52.9%, 52.1% and 52.4%, 51.7% and 52.1% for Machi: 0.3 to 0.4
+points more of the Playback Worker on average at 5.5×, under 0.1 point
+unthrottled, with the same 59.7 fields a second and frame times. The
+native board time of the two routes does not show it (−1% to −2% in
+three pairs). Its source was not isolated.
 
 ### Compatibility and evidence
 
@@ -10852,7 +10864,9 @@ field (`src/fast/remote_sound_tests.rs`):
   write and by the host, which returns Sound first, and under the mask,
   by a CPU write and by the host's word, straddling longword and low
   byte, which are records and arm the interval;
-- an SCSP DMA the host starts that copies a source into MCIEB;
+- an SCSP DMA the host starts that copies a source into MCIEB, while
+  the SCU shows the request and under the mask, by word, longword and
+  bytes, and one still in flight when Sound gets its owner;
 - a request that a host read showed by a local recomputation and that
   must stay latched when that recomputation becomes Main's Sound;
 - the mixed guest's CD track through the owner, with no local
@@ -10867,13 +10881,13 @@ slices, with Main's writes among them; a sample is replayed into its
 slice and rewinds an owner that ran ahead; a sample for a slice that
 captures none is refused by both owners with the same error.
 
-Forty faults were injected one at a time into the new code: each
+Forty-one faults were injected one at a time into the new code: each
 condition of the hand-off rule and of `sound_request_observed`, the
 arming at the hand-off and by Main's record, the holds and the settles,
 the signal at each kind of return, the owner's request across run-ahead,
 rewind and hand-off, the capture count, the sample's record, its
-channels and its slice, the feed check, the log's bound and the SCSP DMA
-start. All forty fail a test. The first pass left four, each a test
+channels and its slice, the feed check, the log's bound, the SCSP DMA
+start and the transfer in flight. All of them fail a test. The first pass left four, each a test
 that was missing: the latch after a local recomputation without the
 owner, a channel's enable alone, an enable change under CD audio, and a
 record of Main's that held instead.
@@ -10893,7 +10907,10 @@ SNDON among them. Nothing diverged. What it did find is fixed: the
 unbounded log, the SCSP DMA start, and four of its 24 injected faults
 that the tree's tests passed (the straddling longword and the low byte
 of MCIEB, a request dropped when a recomputation becomes Main's Sound,
-and a record of Main's that does not arm the interval).
+and a record of Main's that does not arm the interval). A second pass
+over the fixes found the bound and the DMA rule sound, asked for the
+limit to be measured against write-heavy intervals, which led to the
+256 KiB above, and for the hand-off to wait for a transfer in flight.
 
 Not measured: a phone, and browsers other than Chrome. The WebAssembly
 profile (#251) is not regenerated here.
