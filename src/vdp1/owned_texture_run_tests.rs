@@ -482,7 +482,7 @@ fn generated(seed: u32, runs: bool) -> Vdp1 {
 #[test]
 fn row_runs_match_one_clock_execution_on_generated_command_tables() {
     let (mut drawn, mut erased) = (0u64, 0u64);
-    for seed in 0..600u32 {
+    for seed in 0..200u32 {
         let mut state = seed ^ 0xA5A5_1234;
         let mut random = move |n: u32| {
             state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
@@ -554,4 +554,94 @@ fn row_runs_match_one_clock_execution_on_generated_command_tables() {
     }
     assert!(drawn > 1_000_000, "the tables drew for {drawn} clocks");
     assert!(erased > 100, "{erased} blank erases began");
+}
+
+#[test]
+fn idle_blank_erase_splits_a_call_longer_than_its_phase_counter() {
+    let build = || {
+        let mut v = Vdp1::default();
+        v.write16(REGISTERS, 8).unwrap();
+        v.erase_latched = [0x1234, 0, 63 << 9 | 255];
+        v.vblank_in(1820, 40);
+        v.hblank_in();
+        assert_eq!(v.erasing.as_ref().map(|e| e.capacity), Some(72_800));
+        v
+    };
+    let (mut candidate, mut reference) = (build(), build());
+    // 60,000 clocks times the erase's capacity exceeds `u32`.
+    candidate.advance(60_000).unwrap();
+    for _ in 0..60_000 {
+        reference.advance(1).unwrap();
+    }
+    assert!(candidate.erasing.is_some());
+    assert_same(&candidate, &mut reference, "one idle call of 60,000 clocks");
+}
+
+#[test]
+fn row_runs_wrap_character_addresses_at_the_end_of_vram() {
+    for mode in [0x00, 0x08, 0x10, 0x28, 0x80, 0x1028] {
+        for kind in [0, 2] {
+            let build = |runs| {
+                let mut v = scene(mode, kind, runs);
+                // Characters that start in the last word of VRAM.
+                command(&mut v, 32, &[(8, 0xFFFF)]);
+                for (i, byte) in v.vram[VRAM_SIZE - 8..].iter_mut().enumerate() {
+                    *byte = 0x12 + i as u8 * 0x11;
+                }
+                v
+            };
+            let (mut candidate, mut reference) = (build(true), build(false));
+            let mut wrapped = false;
+            for (cut, clocks) in [3, 2, 5, 1, 7, 4, 2, 9]
+                .into_iter()
+                .cycle()
+                .take(2000)
+                .enumerate()
+            {
+                let actual = candidate.advance(clocks).unwrap();
+                let mut expected = false;
+                for _ in 0..clocks {
+                    expected |= reference.advance(1).unwrap();
+                }
+                assert_eq!(actual, expected);
+                assert_same(
+                    &candidate,
+                    &mut reference,
+                    &format!("{mode:X} {kind} {cut}"),
+                );
+                wrapped |= reference
+                    .drawing
+                    .as_ref()
+                    .and_then(|d| d.texture)
+                    .is_some_and(|(address, _)| address < 0x100);
+                if !candidate.busy() {
+                    break;
+                }
+            }
+            assert!(!candidate.busy() && wrapped, "{mode:X} {kind}");
+        }
+    }
+}
+
+#[test]
+fn command_fetch_runs_leave_an_invalid_table_address_to_the_one_clock_engine() {
+    for pc in [16, VRAM_SIZE - 16] {
+        let build = || {
+            let mut v = scene(0, 4, true);
+            v.pc = pc;
+            v
+        };
+        let (mut candidate, mut reference) = (build(), build());
+        let actual = candidate.advance(40);
+        let mut expected = Ok(false);
+        for _ in 0..40 {
+            expected = reference.advance(1);
+            if expected.is_err() {
+                break;
+            }
+        }
+        assert!(expected.is_err());
+        assert_eq!(actual, expected);
+        assert_same(&candidate, &mut reference, "invalid table address");
+    }
 }

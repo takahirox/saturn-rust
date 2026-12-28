@@ -10391,3 +10391,168 @@ boundary and does not reach that state.
 
 Not measured: a phone. The longword units into VDP1
 VRAM (CHCR `5A01H`, 1,024 a field) still go beat by beat.
+
+## VDP1 rows, erase words and command words in runs (#472)
+
+The question behind this change was whether VDP1 could draw on the GPU
+as VDP2 now composes there (#470). The measurement says no. Share of the
+board thread's CPU samples over the last 1,000 fields of nine local
+retail routes, `main` at `d7aa698`, native, lean tier:
+
+| Route | VDP1 share of the board thread |
+| --- | --- |
+| Code R, race | 49–51% |
+| Shining Force III, battle | 45–47% |
+| Virtua Fighter 2, fight | 26% |
+| Fighting Vipers, fight | 14–15% |
+| Chaos Seed | 10% |
+| Virtua Fighter 2 menu, Panzer Dragoon (two routes), Machi | 8–10% |
+
+Storing the pixel (`plot`) is 5–10% of that. With the framebuffer stores
+removed and the timing kept, VDP1's time fell by 0–16% in these routes.
+What a GPU rasteriser could take over is therefore small, and what
+remains cannot move: the time a command takes depends on its character
+data (an end code ends a row, a transparent dot still takes its clock, a
+colour calculation leaves a six-state pixel), the CPUs read the
+framebuffer and the status while a command draws, and the scheduler
+needs to know at which clock a command ends. The walk over the dots has
+to stay where the clock is.
+
+The cost was in that walk. For every dot `draw_dot` divided out the
+screen position, the Gouraud correction and the character address from
+the start of the row (seven divisions), `try_draw_run` rebuilt the row's
+geometry when it was not retained, and tried the one-to-one row span
+(above, "VDP1 rows at one character dot per screen dot") that the
+distorted sprites of these scenes never qualify for. They walk
+37,000–162,000 dots a field in calls of 16–127 clocks. Chaos Seed and
+the idle Panzer Dragoon route spend their VDP1 time in the blank erase,
+one word an event (32,000–57,000 events a field), and every command
+table was fetched one word an event (8,000–13,000 events a field).
+
+`Vdp1::draw_rows` now walks a command's rows for the clocks it is given:
+
+- the screen position and the Gouraud correction step by their
+  remainders, as `Point::lerp` and `lerp` would give them for each dot,
+  and the character dot by `TextureLine`'s own increment; a call that
+  resumes inside a row divides once to find where it is;
+- the row's cursors live in locals while its dots run and are put back
+  as the one-clock engine leaves them; the row itself is built in place
+  and dropped again where that engine would not have retained it;
+- a dot that needs neither a framebuffer read nor a six-state write is
+  stored after `plot`'s own clipping tests, on values hoisted to the
+  command;
+- the row span is tried once a row, for commands that can qualify.
+
+`advance_erase` takes the words its clocks have time for as a row run
+(`erase_span`, which the display erase already used under another
+name), and `advance_with_bus` gives a VDP1 that is not running all its
+clocks at once. `fetch_command_words` reads the words of a command table
+that precede the decoding one in a run.
+
+The one-clock engine (`advance_phase`, `draw_next`, `overlap_fetch`) is
+as it was, and a call of one clock goes through it: no row run, no
+command run, and one erase word dot by dot as before. Three things it
+shares with the runs did change in form and not in result: `lerp`
+returns an end that equals the other without dividing, `draw_dot`
+decodes a character dot through two helpers that the runs use too, and
+a VDP1 that is not running reaches `advance_erase` without the event
+loop around it.
+
+### Measurements
+
+Native, lean tier, the last 1,000 fields of each route, `main` and this
+change running at the same time. The machine was shared and loaded, so
+the figures are shares of each process's own CPU samples (1 ms apart),
+and the change of VDP1's time is taken against the rest of the board
+thread, which does the same work in both builds:
+
+| Route | VDP1 share of board, before | after | VDP1 time | board time |
+| --- | --- | --- | --- | --- |
+| Code R, race | 48.5% | 32.1% | −50% | −24% |
+| Shining Force III, battle | 44.7% | 31.6% | −43% | −19% |
+| Virtua Fighter 2, fight | 26.1% | 16.2% | −45% | −12% |
+| Fighting Vipers, fight | 14.9% | 9.9% | −37% | −6% |
+| Chaos Seed | 10.2% | 3.0% | −73% | −7% |
+| Panzer Dragoon | 7.7% | 3.4% | −58% | −4% |
+| Virtua Fighter 2, menu | 7.8% | 4.3% | −46% | −4% |
+| Panzer Dragoon, idle | 8.7% | 5.7% | −37% | −3% |
+| Machi | 9.9% | 7.9% | −21% | −2% |
+
+CPU cycles of the whole process over the whole route (boot, loading and
+the render thread included) fall by 0.1–4.5%: Chaos Seed −4.5%, Shining
+Force III −4.0%, Virtua Fighter 2 fight −3.3%, Fighting Vipers −2.6%,
+Code R −2.6%, Panzer Dragoon −1.9% and −2.5%, Machi −0.8%, the Virtua
+Fighter 2 menu −0.1%.
+
+A command of 200 by 200 dots in isolation, in a temporary benchmark that
+is not in the tree, cycles a command on the same machine: a distorted
+sprite with end codes 1.92M to 0.98M (about 45 to 23 a dot), with
+Gouraud shading 2.02M to 1.19M, a polygon 1.23M to 0.55M; a distorted
+sprite of 14 by 14 dots 15,100 to 7,900.
+
+In the web player in Chrome on the same machine, both players running
+at the same time, three windows of ten seconds each:
+
+| Route | Playback Worker busy, `main` | this change |
+| --- | --- | --- |
+| Code R, race | 14.6% | 12.3% (−16%) |
+| Shining Force III, battle | 13.8% | 12.5% (−9%) |
+| Virtua Fighter 2, fight | 53.0% | 49.9% (−6%) |
+| Fighting Vipers, fight | 53.7% | 51.5% (−4%) |
+
+At a CPU slowdown of 5.5 the Virtua Fighter 2 fight presents 21.4 fields
+a second instead of 20.1 (each of the three windows is higher, by
+5–9%), and Shining Force III 42.8 instead of 40.7. The guest runs the
+same instructions a field in both. The gain is smaller than native: the
+profile that guides the WebAssembly build (#251) has no counts for the
+new functions.
+
+### Compatibility and evidence
+
+Nine local retail routes give the same per-field digest of both CPUs,
+the picture and the audio as `main` in every field: Machi (9,100
+fields), Chaos Seed (6,000), Virtua Fighter 2 (3,300 and 5,000), Code R
+(8,200), Shining Force III (9,700), Fighting Vipers (6,000) and Panzer
+Dragoon (6,000 and 9,000).
+
+`row_runs_match_one_clock_execution_on_generated_command_tables`
+advances 200 generated command tables in random chunks, with and without
+the runs' own character reads, and compares the whole state with one
+advanced a clock at a time at every cut, 6.8 million clocks in all. The tables hold every command code and CMDPMOD bit, all eight
+colour modes, characters dense in end codes and transparent dots,
+vertices on, across and outside the clipping areas, every framebuffer
+layout, both interlaced fields and both parities of a high-speed shrink.
+The ports are busy at random, VRAM words change under a command, and
+blank erases of random length begin beside the commands and go on after
+the last one. Three smaller tests take what its tables do not reach: one
+call longer than the erase's 32-bit phase counter holds, characters that
+start in the last word of VRAM, and a command table address that only a
+restored state can hold, which the command-word run leaves alone.
+
+Forty-five faults were injected into the new code one at a time;
+forty-three fail a test (one by not ending). They cover the extra dot's corner, the
+remainders at a resumed dot, the direct store's conditions and clipping
+tests, the end-code rules, the six-state overlap, each cursor's
+write-back, the character address of a flipped or half-sampled row, the
+erase's word budget, row setup, idle advance and its split, and every
+condition of the command-word run. The two that pass change nothing that can be
+observed: an erase run that stops one word short of the row's end leaves
+that word to the next step, and the test for a row that is not a whole
+number of words cannot fail, since the registers give an erase area's
+edges in units of sixteen dots (or the framebuffer's width) and a save
+state with an odd edge is refused.
+
+An independent review ran its own generator against the change:
+602,000 command tables and machine states (far and wrapping tables,
+undefined mode bits, vertices to the 16-bit limits, register and VRAM
+writes and frame changes between calls, single calls of up to a million
+clocks) with no difference between runs and single clocks, and 300,000
+of them through `main` as well with identical results from both builds,
+which is the check that the one-clock engine itself did not change. It
+compared `advance_erase` with `main`'s loop over 200,000 erase states
+and `erase_span` with repeated `erase_dot` over 200,000 spans. Of its
+38 injected faults the tests of the tree left three that matter, on the
+three paths named above, which have their tests now.
+
+Not measured: a phone, and the same comparison in a wasm32 build. The
+WebAssembly profile (#251) is not regenerated here.
