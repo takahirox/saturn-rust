@@ -1,6 +1,10 @@
 // Main consumes a verified Sound prefix while its exclusive Worker computes
 // ahead. Every shared input and completed field returns canonical Sound state.
+import { LINK, createLink, openLink, sharedMemoryAvailable, split } from "./shared-ring.js";
+// Whole 100 ms waits for the owner on the shared link before Main gives up.
+const WAITS = 50;
 const clock = (lo, hi) => BigInt(lo) | BigInt(hi) << 32n;
+const utf8 = new TextDecoder();
 class TransportError extends Error {}
 export const SOUND_TRANSPORT_METHODS = new Set([
   "sound_worker_field_eligible", "export_sound_delta", "restore_remote_sound_delta",
@@ -28,6 +32,13 @@ export class SoundClient {
     catch (error) { this.disabled = true; this.failure = error; this.ready = Promise.resolve(); return; }
     const ready = new Promise((resolve, reject) => { this.readyResolve = resolve; this.readyReject = reject; });
     this.ready = ready.catch(() => { this.disabled = true; });
+    // With shared memory the relaxed link is two queues and Main waits for
+    // the owner without leaving the field (shared-ring.js).
+    this.link = null;
+    if (this.machine.advance_remote_sound_field && sharedMemoryAvailable()) {
+      this.link = openLink(createLink());
+      worker.postMessage({ type: "remote-shared", sab: this.link.sab });
+    }
     worker.onmessage = ({ data }) => {
       if (this.worker !== worker) return;
       if (data.type === "ready") { this.readyResolve(); return; }
@@ -88,7 +99,64 @@ export class SoundClient {
   }
   postRemoteRecords() {
     const records = this.machine.take_remote_sound_messages();
-    if (records.length && this.worker) this.worker.postMessage({ type: "remote-records", records }, [records.buffer]);
+    if (!records.length || !this.worker) return;
+    if (this.link) {
+      const pieces = split(records, this.link.toOwner.limit);
+      pieces.forEach((piece, index) => this.enqueue(index + 1 < pieces.length ? LINK.PART : LINK.RECORDS, 0, 0, piece));
+    } else this.worker.postMessage({ type: "remote-records", records }, [records.buffer]);
+  }
+  // The shared link. The owner serves its queue from "remote-serve" until
+  // the END entry; Main's entries wait in the queue until then.
+  // A wait counts towards its limit only when it ran its whole time, so a
+  // suspended page does not fail the link.
+  enqueue(kind, a, b, ...parts) {
+    for (let waits = 0; !this.link.toOwner.push(kind, a, b, ...parts);) {
+      if (waits === WAITS) throw new TransportError("Remote Sound queue is full");
+      if (this.link.toOwner.waitForRoom(100) === "timed-out") waits++;
+    }
+  }
+  served(work) {
+    this.worker.postMessage({ type: "remote-serve" });
+    try { return work(); }
+    finally {
+      try { this.enqueue(LINK.END, 0, 0); }
+      catch (error) { this.fail(error); }
+    }
+  }
+  // The owner's output so far; with `job`, wait for that return and apply it.
+  receiveShared(job = null) {
+    const m = this.machine, { sab, toMain } = this.link;
+    for (let waits = 0;;) {
+      const seen = toMain.bell();
+      let entry;
+      while ((entry = toMain.pop())) {
+        if (entry.kind === LINK.PCM) {
+          if (!this.remoteFailure) m.push_remote_sound_pcm(clock(entry.a, entry.b), new Int16Array(sab, entry.offset, entry.length >> 1));
+        } else if (entry.kind === LINK.STATE && entry.a === job) {
+          const pcm = new Int16Array(sab, entry.offset, entry.b >> 1);
+          const packet = new Uint8Array(sab, entry.offset + entry.b, entry.length - entry.b);
+          try { m.restore_remote_sound(pcm, packet); }
+          catch (error) { throw new TransportError(String(error?.message ?? error)); }
+          finally { toMain.release(); }
+          return;
+        } else {
+          const message = entry.kind === LINK.ERROR ? utf8.decode(new Uint8Array(sab, entry.offset, entry.length).slice())
+            : "Unexpected remote Sound reply";
+          toMain.release();
+          throw new TransportError(message);
+        }
+      }
+      toMain.release();
+      if (job === null) return;
+      if (waits === WAITS) throw new TransportError("Remote Sound owner did not answer");
+      if (toMain.wait(seen, 100) === "timed-out") waits++;
+    }
+  }
+  takeSharedSound(at) {
+    if (this.remoteFailure) throw this.remoteFailure;
+    const job = ++this.remoteJob >>> 0;
+    this.enqueue(LINK.FINISH, Number(at & 0xFFFFFFFFn), Number(at >> 32n), new Uint32Array([job]));
+    this.receiveShared(job);
   }
   remoteFinish(at) {
     if (this.remoteFailure) return Promise.reject(this.remoteFailure);
@@ -109,8 +177,11 @@ export class SoundClient {
     if (!this.remoteOn) return;
     const at = this.machine.remote_sound_time();
     if (at != null && this.remoteAvailable()) {
-      try { await this.takeRemoteSound(at); return; }
-      catch (error) { this.failRemote(error); }
+      try {
+        if (this.link) this.served(() => this.takeSharedSound(at));
+        else await this.takeRemoteSound(at);
+        return;
+      } catch (error) { this.failRemote(error); }
     }
     this.settle();
   }
@@ -120,7 +191,10 @@ export class SoundClient {
     if (!this.remoteOn) return;
     m.settle_remote_sound();
     if (this.remoteFailure) { m.set_remote_sound(false); this.remoteOn = false; m.take_remote_sound_messages(); }
-    else this.postRemoteRecords();
+    else if (this.link) {
+      try { this.served(() => this.postRemoteRecords()); }
+      catch (error) { this.failRemote(error); }
+    } else this.postRemoteRecords();
   }
   // Also fence stale PCM replies after local fallback before encoding.
   async waitForSettlement() {
@@ -136,6 +210,19 @@ export class SoundClient {
     const m = this.machine;
     if (!this.remoteOn) { m.set_remote_sound(true); this.remoteOn = true; this.remoteJob = 0; }
     try {
+      if (this.link) {
+        this.served(() => {
+          for (;;) {
+            const progress = m.advance_remote_sound_field();
+            this.postRemoteRecords();
+            this.receiveShared();
+            if (progress === 0) return;
+            onYield?.();
+            if (progress === 2) this.takeSharedSound(m.remote_sound_time());
+          }
+        });
+        return;
+      }
       for (;;) {
         const progress = m.advance_remote_sound_field();
         this.postRemoteRecords();
@@ -173,7 +260,9 @@ export class SoundClient {
       this.machine.reset_remote_sound();
       this.machine.take_remote_sound_messages();
       if (!this.disabled && this.worker) {
-        this.worker.postMessage({ type: "remote-reset" });
+        // Entries of the old transfers must not reach the new ones.
+        if (this.link) this.link = openLink(createLink());
+        this.worker.postMessage({ type: "remote-reset", sab: this.link?.sab });
         this.remoteFailure = null;
       }
     }

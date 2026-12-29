@@ -10,12 +10,38 @@ import { screenWakeLock } from "./screen-wake-lock.js";
 import { WorkerEmulator } from "./worker-emulator.js";
 const $ = (id) => document.getElementById(id);
 
+// Shared memory between the player's threads needs a cross-origin isolated
+// page. The service worker adds the headers for it while this browser's
+// setting is on: ?isolate=1 turns it on, ?isolate=0 off. The page that asked
+// was loaded before the change, and a forced reload bypasses the service
+// worker, so a page that is not in the state the setting asks for reloads
+// once, unless play has begun: then the next visit is in that state.
+// Without isolation the threads exchange messages as before.
+async function isolatePage() {
+  const key = "saturn-rust:isolation-reload";
+  try {
+    const wanted = { 1: true, 0: false }[new URLSearchParams(location.search).get("isolate")];
+    const { active } = await navigator.serviceWorker.ready;
+    const { isolated } = await new Promise((resolve, reject) => {
+      const { port1, port2 } = new MessageChannel();
+      port1.onmessage = ({ data }) => resolve(data);
+      setTimeout(() => reject(new Error("No isolation reply")), 10000);
+      active.postMessage({ type: "isolation", enabled: wanted }, [port2]);
+    });
+    if (isolated === globalThis.crossOriginIsolated) sessionStorage.removeItem(key);
+    else if (!sessionStarted && !sessionStorage.getItem(key) && (isolated || wanted === false)) {
+      sessionStorage.setItem(key, "1");
+      location.reload();
+    }
+  } catch { /* The player works without isolation. */ }
+}
 async function prepareOfflinePlayer() {
   const status = $("offline-status");
   try {
     if (!navigator.serviceWorker) return;
     status.textContent = "Preparing the offline player…";
     const registration = await navigator.serviceWorker.register("./service-worker.js", { scope: "./" });
+    isolatePage();
     const worker = registration.active ?? registration.waiting ?? registration.installing;
     const update = () => {
       if (worker.state === "activated") status.textContent = "Ready for offline use.";

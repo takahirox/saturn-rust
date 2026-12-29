@@ -4,6 +4,7 @@ import init, { Emulator } from "./pkg/saturn_rust.js";
 import { VideoRenderClient } from "./video-render-client.js";
 import { SoundClient, SOUND_TRANSPORT_METHODS } from "./sound-client.js";
 import { ConsoleSaves, StateStore } from "./console-saves.js";
+import { InputReceiver } from "./shared-ring.js";
 
 const REFERENCE_HZ = 26874100;
 const MAX_PACING_LAG_FIELDS = 16;
@@ -13,6 +14,7 @@ const RESET_PACING_GAP_FIELDS = 16;
 const PCM_PACKET_FRAMES = 4096;
 let machine, video, sound, epoch = 0, sequence = 0, playing = false, input = {};
 let lastSize = [320, 224], peakPendingFrames = 0;
+let inputs = new InputReceiver();
 let run = Promise.resolve(), failed = false;
 let resolvePresentation;
 const presentation = new Promise(resolve => { resolvePresentation = resolve; });
@@ -94,6 +96,9 @@ function applyInput() {
     }
   }
 }
+// Physical trigger hysteresis observes every host report, even when
+// several reports arrive before the next guest execution command.
+const takeInput = report => { input = report; if (machine) applyInput(); };
 async function drain() {
   await Promise.all([...pending.values()].map(item => item.done));
 }
@@ -145,10 +150,12 @@ async function produce(automatic = false, deadline = Infinity) {
   await video.waitForCapacity();
   if (automatic && !playing) return null;
   video.activate();
+  inputs.take(epoch, takeInput);
   applyInput();
   const beforeField = Number(machine.frames());
   const beforeClock = Number(machine.peripheral_clocks());
-  await sound.advanceField(replayAtYield(deadline));
+  const replay = replayAtYield(deadline);
+  await sound.advanceField(inputs.ring ? () => { inputs.take(epoch, takeInput, true); replay?.(); } : replay);
   const fields = Number(machine.frames());
   if (fields !== beforeField + 1) throw new Error("Producer did not complete exactly one field");
   const clocks = Number(machine.peripheral_clocks());
@@ -306,7 +313,9 @@ function snapshot() {
     audioGenerated: machine.audio_generated(), audioDropped: machine.audio_dropped(),
     width: lastSize[0], height: lastSize[1], pendingFrames: pending.size, pendingRenderFrames: video.pending.size, peakPendingFrames,
     coreHashes: machine.loop_state_hashes ? [...machine.loop_state_hashes()] : null,
-    soundTransport: { ...sound.stats, disabled: sound.disabled },
+    soundTransport: { ...sound.stats, disabled: sound.disabled, shared: Boolean(sound.link && !sound.remoteFailure),
+      remote: machine.remote_sound_stats ? [...machine.remote_sound_stats()] : null },
+    inputTransport: { ...inputs.stats },
   };
 }
 async function stop() {
@@ -533,6 +542,7 @@ async function dispatch(data) {
 }
 self.onmessage = ({ data }) => {
   if (data.type === "presentation") {
+    inputs = new InputReceiver(data.inputs, data.inputSerial);
     resolvePresentation({ port: data.port, canvas: data.canvas, persistSaves: data.persistSaves });
     return;
   }
@@ -545,12 +555,7 @@ self.onmessage = ({ data }) => {
     return;
   }
   if (data.type === "input") {
-    if (data.epoch === epoch) {
-      input = data.input;
-      // Physical trigger hysteresis observes every host report, even when
-      // several reports arrive before the next guest execution command.
-      if (machine) applyInput();
-    }
+    inputs.message(data, epoch, takeInput);
     return;
   }
   if (data.type !== "command") { fatal(new Error("Unknown playback message")); return; }
