@@ -101,15 +101,13 @@ export class PlaybackClient {
       this.presentationPort = channel.port1;
       channel.port1.onmessage = receive;
       // A browser that cannot hand the display's canvas to a Worker plays
-      // without it.
-      try {
-        if (!displayCanvas) throw null;
-        this.worker.postMessage({ type: "presentation", port: channel.port2, canvas: displayCanvas, persistSaves, ...this.inputs.handOver() },
-          [channel.port2, displayCanvas]);
-      } catch (error) {
-        if (error) onDisplay({ state: "unavailable", reason: String(error?.message ?? error) });
-        this.worker.postMessage({ type: "presentation", port: channel.port2, persistSaves, ...this.inputs.handOver() }, [channel.port2]);
+      // without it. The canvas travels in a message of its own, ahead of
+      // the port, so that a refusal cannot cost the port.
+      if (displayCanvas) {
+        try { this.worker.postMessage({ type: "display-canvas", canvas: displayCanvas }, [displayCanvas]); }
+        catch (error) { onDisplay({ state: "unavailable", reason: String(error?.message ?? error) }); }
       }
+      this.worker.postMessage({ type: "presentation", port: channel.port2, persistSaves, ...this.inputs.handOver() }, [channel.port2]);
     } else this.worker.postMessage({ type: "presentation", persistSaves, ...this.inputs.handOver() });
   }
   fail(error, notify = true) {

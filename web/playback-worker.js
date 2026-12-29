@@ -540,10 +540,14 @@ async function dispatch(data) {
     default: throw new Error("Unknown playback command");
   }
 }
+// The display's canvas arrives ahead of the presentation.
+let offeredCanvas = null;
 self.onmessage = ({ data }) => {
+  if (data.type === "display-canvas") { offeredCanvas = data.canvas; return; }
   if (data.type === "presentation") {
     inputs = new InputReceiver(data.inputs, data.inputSerial);
-    resolvePresentation({ port: data.port, canvas: data.canvas, persistSaves: data.persistSaves });
+    resolvePresentation({ port: data.port, canvas: offeredCanvas, persistSaves: data.persistSaves });
+    offeredCanvas = null;
     return;
   }
   if (data.type === "presented") {
