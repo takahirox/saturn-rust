@@ -233,7 +233,7 @@ async function checkGuest(page) {
         if (await machine.read_long(0x0600e088) !== 0x600d) throw new Error(`TV mode guest did not finish for ${tvmd.toString(16)}`);
         await client.advance(4);
         const input = await Promise.all(Array.from({ length: 14 }, (_, i) => machine.read_long(0x0600e008 + i * 4)));
-        const { soundTransport, ...state } = await client.inspect();
+        const { soundTransport, inputTransport, ...state } = await client.inspect();
         displayModes.push({ state, input });
       }
       traces.push({ lab, sounds, heard, displayModes, video: await Promise.all(video) });
