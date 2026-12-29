@@ -144,9 +144,10 @@ A first version left that out and asked from the bus's own clock. An
 independent review found it: after a held unit ends, the bus is up to a
 unit ahead of the raster, and the next unit could be held across the end
 of horizontal blanking or of the field, where its beats skip the wait the
-single beats take. In a sweep of start positions 828 of 1,344 runs ended
-the block at another clock than the single beats; with the correction none
-does. The first version's measurements are not reported here. It had been
+single beats take. In the reviewer's sweep of start positions 828 of 1,344
+runs differed from the single beats at some step, and in 167 of them the
+block ended in another slice, up to 1,370 clocks early; with the correction
+no run differs. The first version's measurements are not reported here. It had been
 identical to `main` on six titles and had moved a page upload of Machi by
 a few instructions over four fields, which was this defect.
 
@@ -163,13 +164,26 @@ every step with the single beats from one start position and so forbade any
 hold on a displayed bank. It is now
 `lean_whole_units_hold_a_displayed_bank_only_inside_blanking`, a sweep: a
 block started at 14 positions of a displayed line, of the last displayed
-lines and of the field's end, in slices of four sizes, for two settings of
-the cycle patterns. While a unit is held its remainder must lie in
-blanking and the single beats must be inside that unit; at every other
-step the two machines are equal. It requires that single beats on
-displayed lines, holds in a displayed line's horizontal blanking and holds
-across a line's end in vertical blanking all occurred. The first version's
-rule fails it at once, as does holding always.
+line, of a line in vertical blanking and of the field's last line, in
+slices of four sizes, for two settings of the cycle patterns. While a unit
+is held its remainder must lie in blanking and the single beats must be
+inside that unit; at every other step the two machines are equal. For each
+setting it requires that single beats on displayed lines, holds in a
+displayed line's horizontal blanking, holds across a line's end in vertical
+blanking, holds in the field's last line and a block that goes on in the
+next field all occurred. The first version's rule fails it at once, as do
+holding always and the first version's rule in vertical blanking alone.
+
+The second review ran the same comparison wider, uncommitted: seven
+display modes with both field parities in interlace, 28 start positions,
+five slice patterns, and the block on either CPU's DMAC, 11,200 runs
+without a difference. It also compared lean playback with the exact
+scheduler where the single beats are no reference, with the refresh timer
+running and from High Work RAM: the hold adds one unit of lead over the
+rule before (8 longwords against 4), and the block ends at most 43 clocks
+before the exact scheduler's (30 with the rule before; 1,465 with the
+first version). No committed test pins the hold in those two set-ups, nor
+in PAL or with the 352-dot clock.
 
 ### Kept: the access timings of a VRAM half, kept until a register is written
 

@@ -7728,18 +7728,35 @@ mod settled_dmac_grant_tests {
     /// where the unit ends inside the blanking interval the raster is in,
     /// where no write waits. While it holds one it is at most that unit
     /// ahead of the single beats, and it equals them whenever it holds
-    /// none: from every start position in a displayed line, in the last
-    /// displayed lines and at the field's end, in slices of several sizes.
+    /// none: from start positions across a displayed line, the last
+    /// displayed lines, the first lines of vertical blanking and the
+    /// field's last line, in slices of several sizes.
     #[test]
     fn lean_whole_units_hold_a_displayed_bank_only_inside_blanking() {
         use crate::devices::VDP2;
         const LONGS: u32 = 64;
-        // Holds seen; of them, in the horizontal blanking of a displayed
-        // line and across a line's end in vertical blanking; steps at
-        // which the single beats stood on a displayed line with the block
-        // unfinished.
-        let (mut holds, mut horizontal, mut across, mut displayed) = (0u32, 0u32, 0u32, 0u32);
-        for cycles in [[0x0000, 0x0000], [0x0E0E, 0x00EE]] {
+        // The line a block starts in: a displayed line, the last displayed
+        // lines, vertical blanking, and the field's last line, from which
+        // the block runs into the next field's first displayed line.
+        const LINES: [u16; 4] = [100, 221, 261, 262];
+        // For each setting of the cycle patterns and each start line: the
+        // holds seen; of them, those in the horizontal blanking of a
+        // displayed line, those across a line's end in vertical blanking
+        // and those in the field's last line; the steps at which the
+        // single beats stood on a displayed line with the block
+        // unfinished; the runs whose block was unfinished at the field's
+        // end.
+        #[derive(Default, Debug, Clone, Copy)]
+        struct Seen {
+            holds: u32,
+            horizontal: u32,
+            across: u32,
+            last: u32,
+            displayed: u32,
+            wrapped: u32,
+        }
+        let mut seen = [[Seen::default(); 4]; 2];
+        for (setting, cycles) in [[0x0000, 0x0000], [0x0E0E, 0x00EE]].into_iter().enumerate() {
             let seed = {
                 let mut bus = Bus::default();
                 bus.set_fast_running(true);
@@ -7765,8 +7782,8 @@ mod settled_dmac_grant_tests {
                 .vdp2
                 .cpu_access_slots(VRAM + 0x100);
             assert_ne!(slots, 255, "{cycles:x?}");
-            // A displayed line, the last displayed lines, the field's end.
-            for line in [100, 221, 261] {
+            for (place, line) in LINES.into_iter().enumerate() {
+                let seen = &mut seen[setting][place];
                 for offset in (0..1820).step_by(130) {
                     let make = |single| {
                         let mut bus: Bus = bincode::deserialize(&seed).unwrap();
@@ -7814,7 +7831,7 @@ mod settled_dmac_grant_tests {
                             (restore(&candidate, false), restore(&reference, true));
                         let at = format!("{cycles:x?} line {line} offset {offset} {slices:?}");
                         let count = |bus: &Bus| bus.onchip[0].read32(DMAC + 8).unwrap();
-                        let mut step = 0;
+                        let (mut step, field) = (0, reference.raster.fields);
                         // Until the single beats have drained the last
                         // halfword, which can wait for its access timing.
                         let end = 0x100 + 4 * LONGS as usize;
@@ -7830,16 +7847,20 @@ mod settled_dmac_grant_tests {
                             }
                             assert_eq!(candidate.main_clocks, reference.main_clocks);
                             assert_eq!(candidate.raster.counters(), reference.raster.counters());
-                            displayed += u32::from(
-                                count(&reference) != 0 && !reference.raster.vram_unwaited(slots, 1),
-                            );
+                            if count(&reference) != 0 {
+                                seen.displayed +=
+                                    u32::from(!reference.raster.vram_unwaited(slots, 1));
+                                seen.wrapped += u32::from(
+                                    reference.raster.fields != field && reference.raster.line == 0,
+                                );
+                            }
                             if let Some(Active {
                                 owner: Owner::DmacUnit(_),
                                 completes,
                                 ..
                             }) = candidate.transactions.active
                             {
-                                holds += 1;
+                                seen.holds += 1;
                                 // The rest of the unit lies in the blanking
                                 // interval: none of the beats it stands for
                                 // would wait. The devices are level with
@@ -7852,10 +7873,11 @@ mod settled_dmac_grant_tests {
                                 );
                                 let raster = &candidate.raster;
                                 if raster.line < raster.display_lines() {
-                                    horizontal += 1;
+                                    seen.horizontal += 1;
                                 } else {
-                                    across +=
+                                    seen.across +=
                                         u32::from(raster.phase() + left > raster.line_clocks());
+                                    seen.last += u32::from(raster.line == LINES[3]);
                                 }
                                 // The unit is complete but for its time. The
                                 // single beats are inside it: TCR counts its
@@ -7906,12 +7928,20 @@ mod settled_dmac_grant_tests {
                 }
             }
         }
-        // Every case occurred: single beats on displayed lines, units held
-        // in a displayed line's horizontal blanking, and units held across
-        // a line's end in vertical blanking.
-        assert!(displayed > 0 && holds > 0, "{displayed} {holds}");
-        assert!(horizontal > 0, "{horizontal}");
-        assert!(across > 0, "{across}");
+        // Every case occurred, for each setting: from the displayed lines,
+        // single beats on a displayed line and units held in horizontal
+        // blanking; from vertical blanking, units held across a line's end;
+        // from the field's last line, units held there and a block that
+        // went on in the next field's first line.
+        for seen in seen {
+            for place in [0, 1] {
+                assert!(seen[place].displayed > 0, "{seen:?}");
+                assert!(seen[place].horizontal > 0, "{seen:?}");
+            }
+            assert!(seen[2].holds > 0 && seen[2].across > 0, "{seen:?}");
+            assert!(seen[3].last > 0 && seen[3].wrapped > 0, "{seen:?}");
+            assert!(seen[3].displayed > 0, "{seen:?}");
+        }
     }
 
     /// Clearing DME or stopping the DMAC leaves a held unit complete: no

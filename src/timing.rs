@@ -188,13 +188,13 @@ impl Raster {
             CLOCKS_PER_LINE
         }
     }
-    // ST-058 §2.5 tables2.3/2.4: only normal-mode HCNT leaves bit0
-    // invalid. VCNT inserts field parity only in double-density interlace.
     /// Main clocks into the line.
     #[cfg(test)]
     pub(crate) fn phase(&self) -> u32 {
         self.phase
     }
+    // ST-058 §2.5 tables2.3/2.4: only normal-mode HCNT leaves bit0
+    // invalid. VCNT inserts field parity only in double-density interlace.
     pub(crate) fn counters(&self) -> (u16, u16) {
         let horizontal = if self.mode & 4 != 0 || self.mode & 2 != 0 {
             self.phase / 2
