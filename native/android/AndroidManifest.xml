@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The trial package of the native player: one NativeActivity that loads
+     libsaturn_native.so. There is no Java or Kotlin code and no resource.
+     The versions and the SDK levels are given by scripts/build-android.sh.
+     enableOnBackInvokedCallback: the Back key reaches the library, which
+     ends the run and writes the report.
+     debuggable: a trial's package, open to run-as and to profilers. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="org.saturnrust.player">
+
+    <application
+        android:label="Saturn"
+        android:hasCode="false"
+        android:debuggable="true"
+        android:extractNativeLibs="false"
+        android:enableOnBackInvokedCallback="false">
+        <!-- configChanges: the activity is not made anew when the device is
+             turned or a keyboard or pad arrives; the machine would start
+             again with it. -->
+        <activity
+            android:name="android.app.NativeActivity"
+            android:exported="true"
+            android:launchMode="singleTask"
+            android:screenOrientation="sensorLandscape"
+            android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboard|keyboardHidden|navigation|uiMode|touchscreen|fontScale|layoutDirection|locale">
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="saturn_native" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

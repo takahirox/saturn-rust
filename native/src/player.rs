@@ -5,7 +5,10 @@
 //!   and answers the reads that need canonical Sound;
 //! - the video thread replays the board's video commands into a capturing
 //!   renderer, composes each field on the graphics adapter and shows it.
-use crate::audio;
+use crate::{
+    audio,
+    scheduling::{Notes, Scheduling},
+};
 use saturn_rust::{
     FieldProgress, Machine,
     bus::video_queue::Renderer,
@@ -74,6 +77,8 @@ pub struct Options {
     pub save: Option<(std::path::PathBuf, u64)>,
     /// Keep every field's times for the report.
     pub report: bool,
+    /// Scheduling requests for Android and Linux; none unless asked for.
+    pub scheduling: Scheduling,
 }
 
 const SAVE_MAGIC: &[u8; 8] = b"SATSAVE2";
@@ -140,6 +145,8 @@ pub struct Controls {
     pub paused: AtomicBool,
     pub fast: AtomicBool,
     pub quit: AtomicBool,
+    /// The program is not in front (Android): no fields until it is again.
+    pub hidden: AtomicBool,
 }
 
 /// Time a thread spent working, kept current by that thread.
@@ -161,14 +168,19 @@ impl Meter {
 
 /// CPU time of the calling thread, in nanoseconds.
 pub fn thread_cpu() -> u64 {
-    #[cfg(target_os = "macos")]
+    #[cfg(all(
+        any(target_os = "macos", target_os = "android", target_os = "linux"),
+        target_pointer_width = "64"
+    ))]
     {
         unsafe extern "C" {
             fn clock_gettime(id: i32, time: *mut [i64; 2]) -> i32;
         }
-        const CLOCK_THREAD_CPUTIME_ID: i32 = 16;
+        // `time.h` of each system.
+        const CLOCK_THREAD_CPUTIME_ID: i32 = if cfg!(target_os = "macos") { 16 } else { 3 };
         let mut time = [0i64; 2];
-        // SAFETY: `time` is a `timespec` on every 64-bit Apple target.
+        // SAFETY: `time` is a `timespec` on the 64-bit targets of these
+        // systems: two 64-bit integers, seconds and nanoseconds.
         if unsafe { clock_gettime(CLOCK_THREAD_CPUTIME_ID, &mut time) } == 0 {
             return time[0] as u64 * 1_000_000_000 + time[1] as u64;
         }
@@ -302,10 +314,76 @@ pub struct VideoField {
 /// Fields the video thread may have before it: the board waits beyond.
 const MAX_PENDING_FIELDS: usize = 2;
 
+/// The surface the pictures are shown on. The window's thread can take it
+/// away and put another in its place: Android destroys the window of a
+/// program that is not in front and makes a new one when it returns.
+#[derive(Default)]
+pub struct Target {
+    surface: Mutex<Option<wgpu::Surface<'static>>>,
+    /// Counts the changes, so that the video thread configures anew.
+    changes: AtomicU64,
+    /// The window's width (upper half) and height where the picture is to
+    /// keep its shape in a window of another; 0 where the window has it.
+    window: AtomicU64,
+}
+
+impl Target {
+    pub fn new(surface: wgpu::Surface<'static>) -> Arc<Self> {
+        let target = Arc::new(Self::default());
+        target.replace(Some(surface), None);
+        target
+    }
+
+    /// Put `surface` in the place of the one before, which is dropped here.
+    /// Returns when the video thread is not drawing on the old one.
+    ///
+    /// The system stretches a surface over its window. With `window`, the
+    /// window's size, the picture is shown at 4:3 in the middle of it and
+    /// the rest is black; the surface must then accept copies
+    /// (`TextureUsages::COPY_DST`).
+    pub fn replace(&self, surface: Option<wgpu::Surface<'static>>, window: Option<(u32, u32)>) {
+        let mut shown = self.surface.lock().unwrap();
+        *shown = surface;
+        let (width, height) = window.unwrap_or((0, 0));
+        self.window
+            .store(u64::from(width) << 32 | u64::from(height), Relaxed);
+        self.changes.fetch_add(1, Relaxed);
+    }
+
+    fn window(&self) -> Option<(u32, u32)> {
+        let window = self.window.load(Relaxed);
+        let size = ((window >> 32) as u32, window as u32);
+        (size.0 > 0 && size.1 > 0).then_some(size)
+    }
+}
+
 /// What the video thread shows its frames on.
 pub struct Display {
     pub instance: wgpu::Instance,
-    pub surface: Option<wgpu::Surface<'static>>,
+    pub target: Option<Arc<Target>>,
+}
+
+/// The size of the surface for a frame, and where the frame lies in it.
+/// Without a window's size the surface is the frame. With one, the surface
+/// has the window's shape in the frame's own pixels and the frame is in its
+/// middle, so that the system's stretch shows the frame at 4:3.
+fn layout(frame: (u32, u32), window: Option<(u32, u32)>) -> ((u32, u32), (u32, u32)) {
+    let Some((width, height)) = window else {
+        return (frame, (0, 0));
+    };
+    let (wide, high) = (u64::from(width) * 3, u64::from(height) * 4);
+    // No surface is more than four frames across or down.
+    let scale = |pixels: u32, more: u64, less: u64| {
+        ((u64::from(pixels) * more + less / 2) / less)
+            .clamp(u64::from(pixels), u64::from(pixels) * 4) as u32
+    };
+    if wide >= high {
+        let across = scale(frame.0, wide, high);
+        ((across, frame.1), ((across - frame.0) / 2, 0))
+    } else {
+        let down = scale(frame.1, high, wide);
+        ((frame.0, down), (0, (down - frame.1) / 2))
+    }
 }
 
 #[derive(Default)]
@@ -331,26 +409,36 @@ fn video_thread(
 ) {
     foreground();
     let fail = |message: String| log.lock().unwrap().error = Some(message);
-    let mut compositor = match pollster::block_on(gpu::Compositor::new(
-        &display.instance,
-        display.surface.as_ref(),
-    )) {
+    let made = {
+        let shown = display
+            .target
+            .as_ref()
+            .map(|target| target.surface.lock().unwrap());
+        pollster::block_on(gpu::Compositor::new(
+            &display.instance,
+            shown.as_ref().and_then(|shown| shown.as_ref()),
+        ))
+    };
+    let mut compositor = match made {
         Ok(compositor) => compositor,
         Err(error) => return fail(error),
     };
     // The browser player verifies its adapter the same way before use.
     if let Err(error) = pollster::block_on(gpu::probe::verify(&mut compositor, 0..8)) {
-        return fail(error);
+        // With what the device said, if it said anything.
+        return fail(match compositor.error() {
+            Some(first) => format!("{error}: {first}"),
+            None => error,
+        });
     }
     log.lock().unwrap().adapter = compositor.description();
-    let format = display
-        .surface
-        .as_ref()
-        .and_then(|surface| compositor.surface_format(surface));
     let mut screen = gpu::Screen::new(&compositor);
     let mut renderer = Renderer::default();
     renderer.capture_fields(true);
-    let mut configured = (0, 0);
+    // The surface these were made for, by the target's count of changes.
+    let (mut seen, mut format, mut configured) = (0, None, (0, 0));
+    // The frame on its way to the middle of a surface of another shape.
+    let mut framed: Option<(wgpu::Texture, wgpu::TextureFormat)> = None;
     while let Ok(first) = fields.recv() {
         let start = Instant::now();
         // Fields that arrived together: all are composed, the last is shown.
@@ -383,30 +471,55 @@ fn video_thread(
         let slot =
             undeveloped.and_then(|fresh| screen.develop(&compositor, fresh, renderer.frames()));
         let mut waited = Duration::ZERO;
-        if let (Some(slot), Some(surface), Some(format), Some(frame)) =
-            (slot, &display.surface, format, screen.size())
+        let shown = display
+            .target
+            .as_ref()
+            .map(|target| (target, target.surface.lock().unwrap()));
+        if let Some((target, shown)) = &shown
+            && let Some(surface) = shown.as_ref()
+        {
+            let changes = target.changes.load(Relaxed);
+            if seen != changes {
+                (seen, configured) = (changes, (0, 0));
+                format = compositor.surface_format(surface);
+            }
+        }
+        if let (Some(slot), Some((target, shown)), Some(format), Some(frame)) =
+            (slot, &shown, format, screen.size())
+            && let Some(surface) = shown.as_ref()
         {
             let size = (frame.0 as u32, frame.1 as u32);
-            if configured != size {
+            let (extent, origin) = layout(size, target.window());
+            let direct = extent == size;
+            if configured != extent {
                 surface.configure(
                     compositor.device(),
                     &wgpu::SurfaceConfiguration {
-                        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                        usage: if direct {
+                            wgpu::TextureUsages::RENDER_ATTACHMENT
+                        } else {
+                            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_DST
+                        },
                         format,
-                        width: size.0,
-                        height: size.1,
+                        width: extent.0,
+                        height: extent.1,
                         present_mode: if options.immediate {
                             wgpu::PresentMode::AutoNoVsync
                         } else {
                             wgpu::PresentMode::Fifo
                         },
                         desired_maximum_frame_latency: 2,
-                        alpha_mode: wgpu::CompositeAlphaMode::Opaque,
+                        // Android's surfaces take the window's own mode.
+                        alpha_mode: if cfg!(target_os = "android") {
+                            wgpu::CompositeAlphaMode::Auto
+                        } else {
+                            wgpu::CompositeAlphaMode::Opaque
+                        },
                         view_formats: Vec::new(),
                         color_space: Default::default(),
                     },
                 );
-                configured = size;
+                configured = extent;
             }
             // Taking the next texture is where the display's refresh is
             // waited for, which is not work; drawing on it is.
@@ -417,12 +530,73 @@ fn video_thread(
             | wgpu::CurrentSurfaceTexture::Suboptimal(texture) = texture
             {
                 let view = texture.texture.create_view(&Default::default());
-                screen.show(&compositor, slot, &view, format, size, gpu::Filter::Clean);
+                if direct {
+                    screen.show(&compositor, slot, &view, format, size, gpu::Filter::Clean);
+                } else {
+                    let device = compositor.device();
+                    let stale = framed.as_ref().is_none_or(|(middle, made)| {
+                        (middle.width(), middle.height(), *made) != (size.0, size.1, format)
+                    });
+                    if stale {
+                        let middle = device.create_texture(&wgpu::TextureDescriptor {
+                            label: Some("framed"),
+                            size: wgpu::Extent3d {
+                                width: size.0,
+                                height: size.1,
+                                depth_or_array_layers: 1,
+                            },
+                            mip_level_count: 1,
+                            sample_count: 1,
+                            dimension: wgpu::TextureDimension::D2,
+                            format,
+                            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                                | wgpu::TextureUsages::COPY_SRC,
+                            view_formats: &[],
+                            texture_binding_view_dimension: None,
+                        });
+                        framed = Some((middle, format));
+                    }
+                    let middle = &framed.as_ref().unwrap().0;
+                    let inner = middle.create_view(&Default::default());
+                    screen.show(&compositor, slot, &inner, format, size, gpu::Filter::Clean);
+                    let mut encoder = device.create_command_encoder(&Default::default());
+                    // Black around the frame.
+                    encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        label: Some("surround"),
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &view,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: wgpu::Operations {
+                                load: wgpu::LoadOp::Clear(wgpu::Color::BLACK),
+                                store: wgpu::StoreOp::Store,
+                            },
+                        })],
+                        ..Default::default()
+                    });
+                    encoder.copy_texture_to_texture(
+                        middle.as_image_copy(),
+                        wgpu::TexelCopyTextureInfo {
+                            texture: &texture.texture,
+                            mip_level: 0,
+                            origin: wgpu::Origin3d {
+                                x: origin.0,
+                                y: origin.1,
+                                z: 0,
+                            },
+                            aspect: wgpu::TextureAspect::All,
+                        },
+                        middle.size(),
+                    );
+                    compositor.queue().submit([encoder.finish()]);
+                }
                 compositor.queue().present(texture);
             } else {
                 configured = (0, 0);
             }
         }
+        // The window's thread may take the surface from here on.
+        drop(shown);
         let end = Instant::now();
         if let Some(error) = compositor.error() {
             return fail(error);
@@ -476,6 +650,9 @@ pub fn run(
     sound: Option<Arc<audio::Queue>>,
 ) -> Result<Report, String> {
     foreground();
+    let notes = Notes::default();
+    let scheduling = &options.scheduling;
+    let mut hint = scheduling.board(options.paced, &notes);
     let mut timed = false;
     let owner_meter = Arc::new(Meter::default());
     let video_meter = Arc::new(Meter::default());
@@ -486,10 +663,13 @@ pub fn run(
     let link = (options.owner == Owner::Thread).then(|| {
         let (to_owner, records) = mpsc::channel();
         let (answers, from_owner) = mpsc::channel();
-        let meter = owner_meter.clone();
+        let (meter, scheduling, notes) = (owner_meter.clone(), scheduling.clone(), notes.clone());
         let thread = thread::Builder::new()
             .name("sound owner".into())
-            .spawn(move || owner_thread(records, answers, meter))
+            .spawn(move || {
+                scheduling.helper("sound owner", &notes);
+                owner_thread(records, answers, meter)
+            })
             .unwrap();
         (to_owner, from_owner, thread)
     });
@@ -502,16 +682,18 @@ pub fn run(
         .filter(|_| options.video != Video::None)
         .map(|display| {
             let (to_video, fields) = mpsc::channel();
-            let (options, meter, log, measuring, pending) = (
+            let (options, meter, log, measuring, pending, notes) = (
                 options.clone(),
                 video_meter.clone(),
                 video_log.clone(),
                 measuring.clone(),
                 pending.clone(),
+                notes.clone(),
             );
             let thread = thread::Builder::new()
                 .name("video".into())
                 .spawn(move || {
+                    options.scheduling.helper("video", &notes);
                     video_thread(fields, display, options, meter, log, measuring, pending)
                 })
                 .unwrap();
@@ -551,7 +733,7 @@ pub fn run(
             failure = Some("The video thread stopped".to_string());
             break;
         }
-        if controls.paused.load(Relaxed) {
+        if controls.paused.load(Relaxed) || controls.hidden.load(Relaxed) {
             thread::sleep(Duration::from_millis(5));
             due = Instant::now();
             continue;
@@ -726,6 +908,9 @@ pub fn run(
         }
         let period = Duration::from_secs_f64((machine.clocks() - clocks) as f64 / REFERENCE_HZ);
         let now = Instant::now();
+        if let (Some(hint), true) = (&mut hint, paced) {
+            hint.report(now - start);
+        }
         if window.is_some() {
             work += (now - start).as_nanos() as u64;
             hold += held.as_nanos() as u64;
@@ -790,13 +975,25 @@ pub fn run(
         let _ = thread.join();
     }
     let log = video_log.lock().unwrap();
-    if let Some(error) = failure.or(log.error.clone()) {
+    // The video thread's own words before the board's about it.
+    if let Some(error) = log.error.clone().or(failure) {
         return Err(error);
     }
     let mut report = format!(
         "{{\"fields\":{field},\"owner\":\"{:?}\",\"video\":\"{:?}\",\"paced\":{},\"adapter\":{:?}",
         options.owner, options.video, options.paced, log.adapter
     );
+    if let Some(error) = hint.as_ref().and_then(|hint| hint.failed()) {
+        notes
+            .lock()
+            .unwrap()
+            .push(format!("board: hint: a report was refused (errno {error})"));
+    }
+    // Only with a scheduling request: what became of each.
+    let notes = notes.lock().unwrap();
+    if !notes.is_empty() {
+        report += &format!(",\"scheduling\":{:?}", *notes);
+    }
     if options.digest {
         report += &format!(
             ",\"digest\":{{\"video\":\"{video_digest:016x}\",\"sound\":\"{sound_digest:016x}\",\"soundFrames\":{sound_frames},\"master\":{},\"slave\":{}}}",

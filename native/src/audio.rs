@@ -80,7 +80,7 @@ impl Queue {
 
 /// The open device. Dropping it stops the sound.
 pub struct Output {
-    _stream: cpal::Stream,
+    stream: cpal::Stream,
     pub queue: Arc<Queue>,
 }
 
@@ -153,9 +153,16 @@ impl Output {
             )
             .map_err(|error| error.to_string())?;
         stream.play().map_err(|error| error.to_string())?;
-        Ok(Self {
-            _stream: stream,
-            queue,
-        })
+        Ok(Self { stream, queue })
+    }
+
+    /// Stop the device's callbacks, or start them again. Android leaves a
+    /// stream running while its program is not in front.
+    pub fn play(&self, playing: bool) -> Result<(), String> {
+        if playing {
+            self.stream.play().map_err(|error| error.to_string())
+        } else {
+            self.stream.pause().map_err(|error| error.to_string())
+        }
     }
 }

@@ -8,6 +8,9 @@ on macOS (Apple M4 Max); nothing else was tried.
 It is a trial. It has no interface beyond a window and the keyboard, and
 it is not built or tested by CI.
 
+The same crate also builds as an Android package: see
+[Android trial](#android-trial). That one has run on an emulator only.
+
 ## Layout
 
 The threads are the browser player's Workers:
@@ -27,7 +30,10 @@ before use, pacing by the same rule with the same reference clock.
 
 `native/` is its own package with its own lock file. The library and its
 browser build resolve no window or audio library, and no code of the
-library changed.
+library changed. The package is a library (`src/lib.rs`: the threads in
+`player.rs`, the sound device in `audio.rs`, the options and the machine
+they ask for in `setup.rs`, the scheduling requests of `scheduling.rs`)
+and the desktop binary on it (`src/main.rs`: the window and the keys).
 
 What it does not have: a software picture when the adapter is refused (it
 stops), television filters, save states, a second pad, analogue pads, a
@@ -259,9 +265,10 @@ has it on `main`; it is not changed here.
 
 ## Not verified
 
-- Any machine but one Apple M4 Max; any system but macOS. The crate
-  compiles its scheduling calls only there; elsewhere it would run with
-  ordinary sleeps, and that was not tried.
+- Any machine but one Apple M4 Max; any desktop system but macOS. The
+  crate compiles the scheduling calls of the table above only there;
+  elsewhere it would run with ordinary sleeps, and on a desktop that was
+  not tried. Android is below.
 - The sound a person hears. The device ran at volume 0 during the
   measurements; underruns were counted, the sound was not listened to.
 - The picture a person sees: frames were compared as digests, and the
@@ -278,3 +285,190 @@ has it on `main`; it is not changed here.
 - Whether the gain holds on a phone-class CPU. It is the same Rust code
   without the Wasm compiler and the browser's processes; nothing here
   says how a slower core divides its time.
+
+## Android trial
+
+The crate also builds as a shared library for Android on arm64, packaged
+with the system's own `NativeActivity`: no Java or Kotlin code, no Gradle.
+It was written to see how a phone's CPU divides its time with nothing of
+the browser around the machine.
+
+No phone was there when it was written. Everything below was done on an
+emulator on the desktop of the measurements above, and says that the
+package builds, starts, runs the machine correctly, shows its pictures and
+opens the sound device. No figure here is a phone's.
+
+### Layout
+
+- `native/src/android.rs` holds `android_main`, which the activity's glue
+  (the `android-activity` crate) runs on a thread of its own. That thread
+  has the desktop main thread's part: the window, the input, the sound
+  device. The board, the sound owner and the video thread are the same code
+  as on the desktop.
+- `native/android/AndroidManifest.xml`: the package `org.saturnrust.player`
+  with one `android.app.NativeActivity`, landscape, and debuggable, so
+  that `run-as` and profilers work on it.
+- `scripts/build-android.sh` builds the library with the desktop's inlining
+  threshold and packs, aligns and signs the package.
+
+What differs from the desktop:
+
+- The activity's events are read from `android-activity` directly, not
+  through winit. winit's loop on Android does not pass on the end of an
+  activity and cannot be made twice in a process, and Android makes an
+  activity again in the process of the last one. `android-activity` was in
+  the lock file already, as winit's own dependency; the desktop build does
+  not compile it and the Android build does not compile winit.
+- The pictures go to a Vulkan surface: the library's `gpu` feature has no
+  OpenGL ES backend.
+- Android takes the window away while the program is not in front. The
+  surface is dropped before its window and a new one is made on the next
+  window (`player::Target`); meanwhile the board makes no fields and the
+  sound stream is paused. The machine is kept and goes on where it was.
+  The time away is inside a report's window.
+- Android stretches a surface over the whole window. The surface is
+  therefore given the window's shape in the picture's own pixels, and the
+  picture is copied into its middle, black around it, so that it is shown
+  at 4:3. Where the surface takes no copies the picture fills the window.
+- The disc is read into memory whole, as on the desktop, by the board
+  thread. Through the emulator's shared storage a 453 MB disc took 10–35 s
+  before the first field.
+- The screen is kept on while the activity is in front.
+
+### Build
+
+```sh
+sh scripts/build-android.sh
+# native/target/android/saturn-native.apk
+```
+
+It needs, and installs nothing of: the Rust target `aarch64-linux-android`,
+an Android SDK with an NDK, build tools and a platform, a JDK (for
+`apksigner`), `zip`, and Android's debug key. The comment at the top of the
+script names the variables that choose them. The package here was built
+with NDK 26.1.10909125, build tools 36.0.0 and platform `android-36`. It
+loads on Android 11 (API 30) and later, on arm64 only, and is signed with
+the debug key.
+
+### Use
+
+There is no command line. The options are read from `args.txt` in the
+package's external files directory, in the desktop's syntax (`setup.rs`
+lists them); a word with spaces is put in double quotes, and file names
+are taken from that directory. The report goes to `report.json` there, or
+where `--report` says. A run that fails writes `{"error": "..."}` instead.
+The directory exists once the package has been started once.
+
+```sh
+adb install -r native/target/android/saturn-native.apk
+adb shell am start -n org.saturnrust.player/android.app.NativeActivity   # once: makes the directory, ends with an error
+dir=/sdcard/Android/data/org.saturnrust.player/files
+adb push bios.bin $dir/bios.bin
+adb push disc.chd $dir/disc.chd
+adb push route.tsv $dir/route.tsv
+echo 'bios.bin disc.chd --route route.tsv --fields 3600 --measure-from 1800' > args.txt
+adb push args.txt $dir/args.txt
+adb shell rm -f $dir/report.json
+adb shell am start -n org.saturnrust.player/android.app.NativeActivity
+# ... until the report is there
+adb pull $dir/report.json
+adb logcat -d -s RustStdoutStderr     # progress, warnings and errors
+```
+
+A run ends after `--fields`, or when Back is pressed, and writes its report
+either way; the activity then closes. Without `--fields` the report has no
+per-field times, as on the desktop. `adb shell am force-stop
+org.saturnrust.player` ends a run without a report.
+
+Input, when no `--route` is given:
+
+- A keyboard's keys as on the desktop.
+- A pad's keys: the direction keys, A B C X Y Z, L1, R1, Start. A pad
+  whose directions arrive as an axis is not read.
+- Touch, with nothing drawn. The window is cut in three across. The left
+  third is the direction pad: a finger presses the directions it lies in
+  from that third's centre, beyond a sixth of the third's width, so corners
+  press two. The middle third is Start in its upper half and L and R in the
+  left and right of its lower half. The right third is a grid: X Y Z above
+  A B C.
+- Back, also as the system's swipe from the screen's edge, ends the run.
+
+Every change of the buttons is written to the log.
+
+### Verified on the emulator
+
+The emulator is Android Studio's (36.4.10) with the `Pixel_7a` device image
+of Android 16 (API 36, arm64, four cores, 2 GB), without a window of its
+own, on the Apple M4 Max while other work ran on it. The media were Code R
+and the boot route of the measurements above.
+
+| Check | Result |
+| --- | --- |
+| The package installs and starts | yes; the library loads from the package without extraction |
+| Digests, `--video none --unpaced --digest --fields 1500`, with `--owner inline`, `local` and `thread` | pictures, sound, sound frames and both CPUs' instruction counts equal the desktop binary's, in all three |
+| Paced with the sound device open at volume 0, `--video none`, fields 600–1800 | 59.94 fields a second; field starts 16.59 ms apart at the median, 23.3 ms at the 99th percentile; 3 underruns |
+| A window on the emulator's software Vulkan (SwiftShader, `-gpu swiftshader_indirect`) | the adapter passes the eight generated scenes; 272,098 lines composed on the adapter and 7,048 by the software renderer in fields 600–1800; frames reach the surface |
+| The same on the emulator's host Vulkan (MoltenVK 1.4.0 on the Mac's GPU, `-gpu host`) | refused: the compositor's fragment shader does not compile there (below) |
+| The surface's shape | buffers of 533 by 224 for a 320 by 224 frame in a 2,400 by 1,080 window, stretched over the window by the system: the frame is 1,441 by 1,080 on the display |
+| Home, then back to the activity | the board, the owner and the video thread use no CPU while away; a new surface is made; frames reach it again; the run goes on |
+| A second run in the process of the first | runs |
+| Back | the run ends and the report is written |
+| Keys and single touches sent with `adb shell input` | every zone and key gave its button in the log |
+| `--save` | the file is written and a second run restores it |
+
+The host Vulkan's refusal is the emulator's translation, not the library's
+shader on a Vulkan driver of its own: MoltenVK turns the shader into Metal
+source that does not compile (`no matching function for call to
+'spvArrayCopyFromStackToStack'`), `vkCreateGraphicsPipelines` returns
+`VK_ERROR_INITIALIZATION_FAILED`, wgpu reports the device lost, and the
+player stops with `The frame could not be read back: Unexpected error
+variant (driver implementation is at fault)`. SwiftShader, a complete
+Vulkan in software, accepts the same shader. Whether a phone's driver does
+is not known.
+
+With SwiftShader the video thread took 69 ms a field, so the paced window
+ran at 14 fields a second with 191 underruns: a software rasteriser's
+figures, which say nothing about a phone's GPU. The board's figures on the
+emulator (2.4 ms a field paced in Code R's boot) are a Mac's core under a
+hypervisor.
+
+### Scheduling requests
+
+`scheduling.rs` has three, each asked for by its own option and off
+without it. The emulator accepted all of them, which says that the calls
+are right and nothing about their effect: its cores are all alike and
+belong to a busy desktop. What became of each request is in the report
+(`"scheduling"`, only when something was asked for) and in the log.
+
+| Option | Request | On the emulator |
+| --- | --- | --- |
+| `--nice <n>`, `--nice-helpers <n>` | the nice value of the board thread; of the sound owner and the video thread (`setpriority`) | set (−12 and −6 were tried) |
+| `--pin prime\|big\|<cpu,...>`, `--pin-helpers ...` | the cores the board thread may run on; the owner and the video thread (`sched_setaffinity`). `prime` is the cores with the highest top frequency (`cpufreq/cpuinfo_max_freq`, or `cpu_capacity`), `big` all but those with the lowest | a list is applied and read back; `prime` and `big` find no core faster than another and change nothing |
+| `--hint <milliseconds>` | a performance hint session (`APerformanceHint`, Android 13 and later) for the board thread: the target is the time a field's work may take, and every paced field reports the time it took, waits for the owner included | the session opens and takes the reports |
+
+Without any of them the three threads ran at nice −10 on the emulator:
+they are started from the activity's thread while it is in front and keep
+what it had then. The macOS calls of the desktop player (the foreground
+class, the deadline class) do nothing on Android; the hint session is the
+nearest thing Android has to the second.
+
+### Not verified
+
+- Anything about a phone: speed, heat and how the system slows the cores
+  under it, the cost of the GPU path, sound latency and underruns, touch
+  with real fingers and more than one at once, a real pad.
+- The picture and the sound as a person has them. Pictures were compared
+  as digests and counted as lines; nothing was looked at or listened to.
+  In particular the 4:3 placement was checked by the surface's size only.
+- A phone's Vulkan driver with the compositor's shaders. If it refuses
+  them the player stops with the device's message; there is no software
+  picture to fall back to, as on the desktop.
+- Each of the scheduling requests, as said above.
+- A screen that turns, a window that changes size, split screen, a call or
+  another program's sound arriving, a sound device that changes
+  (headphones), the system ending the process while it is away.
+- Profile-guided builds (`--train`) for Android.
+- After every run the log has a few lines `Ignoring spurious JVM callback
+  after last activity reference was dropped!` from the glue: the activity
+  is closed by returning from `android_main`, and its last events arrive
+  after that. They were left as they are.
