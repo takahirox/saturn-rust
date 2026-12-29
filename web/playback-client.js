@@ -1,5 +1,6 @@
 // Asynchronous owner of an original-Rust playback Worker. Presentation is
 // synchronous: the receipt is returned only after the caller draws the field.
+import { InputSender } from "./shared-ring.js";
 export class PlaybackClient {
   constructor({ onFrame = () => {}, onAudio = () => {}, onError = () => {}, directPresentation = false, persistSaves = false, onSaveStatus = () => {},
     displayCanvas = null, onDisplay = () => {} } = {}) {
@@ -7,6 +8,8 @@ export class PlaybackClient {
     this.persistSaves = persistSaves;
     this.epoch = 0; this.command = 0; this.nextFrame = 0; this.nextAudio = 0;
     this.pending = new Map(); this.error = null; this.closed = false;
+    // With shared memory an input report also reaches a field in progress.
+    this.inputs = new InputSender();
     this.ready = new Promise((resolve, reject) => { this.resolveReady = resolve; this.rejectReady = reject; });
     this.ready.catch(() => {});
     this.worker = new Worker(new URL("./playback-worker.js", import.meta.url), { type: "module" });
@@ -101,13 +104,13 @@ export class PlaybackClient {
       // without it.
       try {
         if (!displayCanvas) throw null;
-        this.worker.postMessage({ type: "presentation", port: channel.port2, canvas: displayCanvas, persistSaves },
+        this.worker.postMessage({ type: "presentation", port: channel.port2, canvas: displayCanvas, persistSaves, inputs: this.inputs.sab },
           [channel.port2, displayCanvas]);
       } catch (error) {
         if (error) onDisplay({ state: "unavailable", reason: String(error?.message ?? error) });
-        this.worker.postMessage({ type: "presentation", port: channel.port2, persistSaves }, [channel.port2]);
+        this.worker.postMessage({ type: "presentation", port: channel.port2, persistSaves, inputs: this.inputs.sab }, [channel.port2]);
       }
-    } else this.worker.postMessage({ type: "presentation", persistSaves });
+    } else this.worker.postMessage({ type: "presentation", persistSaves, inputs: this.inputs.sab });
   }
   fail(error, notify = true) {
     if (this.error) return;
@@ -142,7 +145,7 @@ export class PlaybackClient {
   }
   setInput(input) {
     if (this.error || this.closed) throw this.error ?? new Error("Playback Worker closed");
-    this.worker.postMessage({ type: "input", epoch: this.epoch, input });
+    this.worker.postMessage(this.inputs.report(this.epoch, input));
   }
   close() { if (!this.closed) { this.closed = true; this.fail(new Error("Playback Worker closed"), false); } }
 }

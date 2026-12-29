@@ -1,5 +1,6 @@
 // Exclusive original-Rust Sound owner. Each MessageChannel task computes a bounded prefix.
 import init, { SoundDeltaOwner, RemoteSoundOwner } from "./pkg/saturn_rust.js";
+import { LINK, openLink } from "./shared-ring.js";
 const clock = words => BigInt(words[0]) | BigInt(words[1]) << 32n;
 const pumpChannel = new MessageChannel();
 let actor = null, owned = false, job = 0, end = 0n, first = true, finished = false;
@@ -39,8 +40,59 @@ pumpChannel.port1.onmessage = ({data}) => {
     if (!finished) pumpChannel.port2.postMessage(job);
   } catch(error) { self.postMessage({type:"error",job,message:String(error?.message??error).slice(0,1024)}); }
 };
+// With shared memory Main's records arrive in a queue. The owner serves it
+// without returning to its event loop until Main marks the end, so a record
+// or a read is met as soon as this thread runs.
+let link = null, broken = false;
+const AHEAD_CHUNK = 16;
+const text = new TextEncoder();
+function refuse(error) {
+  broken = true;
+  link.toMain.push(LINK.ERROR, 0, 0, text.encode(String(error?.message ?? error).slice(0, 1024)));
+}
+function serve() {
+  let ahead = false;
+  for (;;) {
+    const seen = link.toOwner.bell();
+    let entry, worked = false;
+    while ((entry = link.toOwner.pop())) {
+      worked = true;
+      if (entry.kind === LINK.END) { link.toOwner.release(); if (!broken) runAhead(); return; }
+      if (broken) { if (entry.kind === LINK.FINISH) refuse("Remote Sound owner failed"); continue; }
+      try {
+        if (entry.kind === LINK.RECORDS) {
+          remote.receive(new Uint8Array(link.sab, entry.offset, entry.length));
+          const pcm = remote.take_pcm();
+          if (pcm.length) {
+            const interval = remote.interval();
+            // Main empties this queue at every yield of its field.
+            for (let waits = 0; !link.toMain.push(LINK.PCM, Number(interval & 0xFFFFFFFFn), Number(interval >> 32n), pcm); waits++) {
+              if (waits === 50) throw new Error("Remote Sound output queue is full");
+              link.toMain.waitForRoom(100);
+            }
+          }
+          ahead = true;
+        } else {
+          const at = BigInt(entry.a) | BigInt(entry.b) << 32n;
+          const job = new Uint32Array(link.sab, entry.offset, 1)[0];
+          const packet = remote.finish(at), pcm = remote.take_pcm();
+          if (!link.toMain.push(LINK.STATE, job, pcm.byteLength, pcm, packet)) throw new Error("Remote Sound state exceeds its queue");
+        }
+      } catch (error) { refuse(error); }
+    }
+    link.toOwner.release();
+    if (worked) continue;
+    if (ahead && !broken) {
+      try { ahead = remote.run_ahead(AHEAD_CHUNK); } catch (error) { refuse(error); }
+      continue;
+    }
+    link.toOwner.wait(seen, 1000);
+  }
+}
 function relaxed(data) {
   try {
+    if (data.type==="remote-shared") { link = openLink(data.sab); broken = false; return; }
+    if (data.type==="remote-serve") { serve(); return; }
     if (data.type==="remote-records") {
       remote.receive(data.records);
       const pcm=remote.take_pcm();
@@ -54,6 +106,7 @@ function relaxed(data) {
       self.postMessage({type:"remote-state",job:data.job,pcmReplies,pcm,packet},[pcm.buffer,packet.buffer]);
     } else {
       remote.free(); remote=new RemoteSoundOwner(); pcmReplies=0;
+      if (data.sab) { link = openLink(data.sab); broken = false; }
     }
   } catch(error) { self.postMessage({type:"remote-error",message:String(error?.message??error).slice(0,1024)}); }
 }

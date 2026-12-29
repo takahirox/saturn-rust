@@ -10914,3 +10914,191 @@ limit to be measured against write-heavy intervals, which led to the
 
 Not measured: a phone, and browsers other than Chrome. The WebAssembly
 profile (#251) is not regenerated here.
+
+## Shared memory on an isolated page (#476)
+
+The player's threads exchange messages, and a message is taken only when
+the receiving thread returns to its event loop. The Playback Worker does
+not while it computes a field. `SharedArrayBuffer` and `Atomics.wait`
+remove that limit, but only on a cross-origin isolated page, which needs
+two response headers that a static host such as GitHub Pages cannot
+send. This section records what the messages cost, what shared memory
+changes, and how a browser turns it on.
+
+### What the messages cost
+
+Chrome, an isolated page, no slowdown, per field of the Playback Worker
+in the web player (local retail routes, one run each):
+
+| Route | Field (ms) | In WebAssembly | Wait at a read of Sound | Record posts | Video chunks | PCM replies |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Virtua Fighter 2, fight | 7.72 | 7.12 | 0.20 | 0.13 | 0.07 | 0.014 |
+| Fighting Vipers, fight | 8.01 | 7.48 | 0.17 | 0.10 | 0.06 | 0.014 |
+| Machi | 2.61 | 2.10 | 0.13 | 0.09 | 0.05 | 0.014 |
+| Panzer Dragoon | 3.66 | 3.36 | 0.05 | 0.07 | 0.05 | 0.014 |
+
+About 0.12 ms of each remainder is the measuring harness's own per-field
+log. The transport is therefore 0.2 to 0.45 ms of a field, 3 to 6% of
+the heavy ones, and replacing it cannot gain more than that. The wait at
+a read is about one hand-over a field: 0.08 ms until the owner starts on
+the request, 0.05 ms of its remaining computation and 0.05 ms back
+(Virtua Fighter 2).
+
+The larger cost of messages is not time on a thread. An input report
+that the page posts while a field is computed is applied when that field
+has ended, or where the field happens to wait for Sound. The nine local
+retail routes all collect their pads once a field, at raster line 208
+(Machi, Chaos Seed, Virtua Fighter 2, Fighting Vipers, Panzer Dragoon)
+or 224 (Code R, Shining Force III) of 263. A report that arrives before
+that point of the field in progress could still be seen by it; one that
+is applied after it is seen a field, 16.7 ms, later.
+
+### What is built
+
+`web/shared-ring.js` is a queue of whole entries in shared memory for
+one writer thread and one reader thread, with a bell the reader can
+sleep on. Three of them are used where `crossOriginIsolated` is true:
+
+- **The relaxed Sound link.** Main's records and requests go to the
+  owner in one queue; its PCM, its returned state and its errors come
+  back in another. The owner serves its queue from one message per
+  field until Main's end entry, running ahead to the expected read
+  while it has nothing to serve, as before. Main waits for a return
+  with `Atomics.wait` and so computes a relaxed field without leaving
+  it. The Rust interface (`advance_remote_sound_field`,
+  `RemoteSoundOwner`) is unchanged, and so are the records, the
+  returned packets and what each side computes. A queue that stays
+  full, an owner that reports an error or does not answer within five
+  seconds end the link as a transport failure does: Main recomputes
+  from its own log and keeps Sound.
+- **Input reports.** The page queues each report as it posts it. The
+  Playback Worker reads the queue at the start of a field and at each
+  of the field's yields, eleven or more a field, and applies what it
+  finds. Each report carries a serial number and is applied once, in
+  order, from whichever of the two routes delivers it first; a report
+  of an epoch the Worker has not reached is left to its message, as
+  before, and a full queue leaves its reports to their messages.
+
+Without isolation none of this is used and the threads exchange
+messages as before; no path was removed.
+
+Isolation is a setting of the browser, off by default. The service
+worker keeps it as the presence of a cache outside the shell's prefix,
+so it outlives a release, and while it is on adds
+`Cross-Origin-Opener-Policy: same-origin`,
+`Cross-Origin-Embedder-Policy: require-corp` and
+`Cross-Origin-Resource-Policy: same-origin` to the shell's responses,
+from its cache or from the network. `?isolate=1` turns it on and
+`?isolate=0` off; without the parameter the page only asks. A page
+that is not in the state the setting asks for reloads itself once (a
+session flag stops a second attempt): that is the page that turned the
+setting on or off, and a forced reload, which bypasses the service
+worker. It does not reload once play has begun. The player loads
+nothing from another origin, so `require-corp` blocks nothing.
+
+### Measurements
+
+Each pair is the same build twice at the same time, in Chrome with the
+GPU compositor, served with the isolation headers, one side with the
+shared paths switched off. The machine ran other work throughout, so
+only the pairs are compared, never one run with another pair's.
+
+The Sound link alone, transport per field (ms), three pairs a route:
+
+| Route | Wait at a read | Records | PCM replies | Field |
+| --- | --- | --- | --- | --- |
+| Virtua Fighter 2, fight | 0.16 → 0.14 | 0.09 → 0.07 | 0.013 → 0.019 | 7.05 → 6.95, 7.45 → 7.47, 7.38 → 7.18 |
+| Machi | 0.14…0.31 → 0.11…0.18 | 0.11…0.21 → 0.07…0.10 | 0.02 → 0.03 | 3.37 → 3.39, 2.55 → 2.52, 3.97 → 3.71 |
+| Panzer Dragoon | 0.07 → 0.05…0.07 | 0.11…0.14 → 0.08…0.09 | 0.02 → 0.03 | 4.09 → 4.08, 5.71 → 5.68, 5.36 → 5.31 |
+| Fighting Vipers, fight | 0.33 → 0.25…0.27 | 0.15…0.20 → 0.11…0.14 | 0.02 → 0.04 | swamped by the machine's load |
+
+The link saves 0.05 to 0.15 ms of transport a field, every time, and
+the field changes by less than the pairs scatter: about 1% at best. A
+shorter yield interval (4,096 clocks, so that the owner lags less) cost
+0.4 to 0.9 ms a field and was dropped. With WebAssembly slowed
+sevenfold, the phone's proxy, the Machi field was 12.53 → 12.56 and
+13.13 → 13.06 ms, at 59.7 fields a second on both sides: the wait at a
+read is then the owner's remaining computation (0.44 ms), which a
+transport cannot shorten. Slowed tenfold, where the player no longer
+keeps up, five pairs ran at 55.98 → 55.07, 56.86 → 57.42, 56.75 → 57.09,
+54.82 → 55.42 and 57.69 → 58.46 fields a second, and three more with
+both shared paths and an input report every 16.7 ms at 56.10 → 56.65,
+57.00 → 58.53 and 56.97 → 58.08: about 1% more fields where every
+field counts. So the link alone is not a speed-up worth its own change.
+It is adopted for what it allows: a field that no longer leaves its
+thread can only take input from shared memory, and with both paths the
+player is not slower anywhere it was measured.
+
+Input, with the page re-sending its current state every 7.3 ms so that
+reports fall anywhere in a field. "In time" is the share of reports
+applied before line 208 of a field that was being computed when they
+were sent; each of those is seen one field earlier than a report
+applied after that field:
+
+| Route (field) | In time, messages | In time, shared queue | Wait until applied, messages | Shared queue |
+| --- | ---: | ---: | ---: | ---: |
+| Virtua Fighter 2, fight (8.0 ms) | 0.7% | 32.1% | 1.64 ms | 0.22 ms |
+| Virtua Fighter 2, fight (11.0 ms) | 1.2% | 51.0% | 3.24 ms | 0.39 ms |
+| Fighting Vipers, fight (6.2 and 8.4 ms) | 0.5% | 36.3% | 1.09 ms | 0.27 ms |
+| Fighting Vipers, fight (11.0 ms) | 0.7% | 47.4% | 3.74 ms | 0.45 ms |
+| Machi (2.0 ms) | 0.0% | 6.7% | 0.12 ms | 0.05 ms |
+| Machi, WebAssembly slowed tenfold (17.6 ms), a report every 16.7 ms | 0.0% | 56.5…60.8% | 8.7…12.9 ms | 1.4…1.5 ms |
+
+Of the reports that arrive while a field is computed, messages deliver
+1 to 2% in time, because a field seldom waits for Sound before its pad
+collection, and the queue 56 to 80%; the rest arrive after line 208 or
+after the field's last yield. The longer a field takes, the larger the
+share of all reports that gain a field: a third at 8 ms, half at 11 ms,
+more where a field fills the frame, as on a phone. Averaged over all
+reports that is 5 to 9 ms less from a press to the picture that shows
+it on this desktop, and about 10 ms where fields fill the frame.
+
+The Sound link without the input queue is worse than messages here: a
+field that never leaves its thread takes no message at all, and the
+share in time fell from 0.7% and 0.5% to 0.0%, the wait rising from
+1.27 to 1.54 and from 1.17 to 1.36 ms. The two are therefore adopted
+together or not at all.
+
+### Compatibility and evidence
+
+The results are the same with and without shared memory. In
+`scripts/pwa.mjs`, on a page the service worker has isolated, a player
+on the shared paths is compared with an emulator in the page that
+keeps Sound to itself, on two original guests, each through two cold
+boots, stepped fields and free-running ones: the clocks and the picture
+of every field, the PCM as a stream, and both CPUs, the 68000 and
+Sound's registers at each paused return. One guest leaves Sound with
+its owner for whole runs; the other (a master that reads a 68000
+counter in sound RAM a few times a field and writes it back) takes
+Sound back inside fields, about 600 times. Input reports sent
+meanwhile must each be applied once, and some by a field in progress.
+The same comparison passes in Firefox 146 and in a WebKit 26 build
+when the test server sends the headers itself (local runs; CI runs
+Chromium).
+
+Twelve faults were injected one at a time: a record batch lost, a PCM
+reply dropped, the PCM of a return dropped, a return asked for one
+slice early, a returned state not restored, an owner's error not
+reported, the queue's wrap marker ignored, the end entry not sent, a
+report applied by both routes (each fence removed in turn), the queue
+read at an epoch it does not belong to, and the yields not reading the
+queue. Eleven fail a test. Several of them end in Main's local
+recomputation, with correct results, and are caught by the count of
+returns without one. The twelfth, an owner that does not run ahead, is
+a difference of speed only. `scripts/shared-ring.test.mjs` checks the
+queue against a model through 240,000 random operations at four sizes,
+across two threads with replies, and the input routes for order, single
+application, epochs and a full queue.
+
+The same test covers the setting: off on a first visit, on with
+`?isolate=1` after one reload, still on without the parameter and
+offline, on again after a forced reload, off with `?isolate=0`.
+
+Not measured: a phone, and Safari. The slowdown used as the phone's
+proxy stretches WebAssembly only, so what a message costs on a phone's
+slower cores is not in these numbers. Safari runs the nested module
+Workers behind a service worker today, with or without this setting
+(WebKit bug 322883 concerns that combination), and has not been tried
+with the setting on. An installed copy on iOS keeps its own storage,
+so the setting has to be turned on from inside it. Turning the setting
+on for everyone is a separate decision and not part of this change.

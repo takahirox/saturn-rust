@@ -6,6 +6,31 @@ const entry = new URL("index.html", scope).href;
 const assets = new Map(Object.entries(SHELL).map(([path, integrity]) =>
   [new URL(path, scope).href, integrity]));
 
+// Shared memory needs a cross-origin isolated page, which a static host
+// cannot declare. While this browser's setting is on, every response of the
+// shell carries the headers that do. The setting outlives a release: it is
+// the presence of a cache outside the shell's prefix.
+const isolation = `saturn-rust:isolation:${scope}`;
+let isolated = caches.has(isolation);
+function isolate(response) {
+  const headers = new Headers(response.headers);
+  headers.set("Cross-Origin-Opener-Policy", "same-origin");
+  headers.set("Cross-Origin-Embedder-Policy", "require-corp");
+  headers.set("Cross-Origin-Resource-Policy", "same-origin");
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
+}
+self.addEventListener("message", event => {
+  if (event.data?.type !== "isolation") return;
+  event.waitUntil((async () => {
+    const { enabled } = event.data;
+    if (typeof enabled === "boolean") {
+      await (enabled ? caches.open(isolation) : caches.delete(isolation));
+      isolated = Promise.resolve(enabled);
+    }
+    event.ports[0]?.postMessage({ isolated: await isolated });
+  })());
+});
+
 function releaseRequest(url) {
   return new Request(url, {
     cache: "reload", mode: "same-origin", redirect: "error", integrity: assets.get(url),
@@ -35,5 +60,6 @@ self.addEventListener("fetch", event => {
   }
   if (!assets.has(url.href)) return;
   event.respondWith(caches.match(url.href, { cacheName })
-    .then(response => response ?? fetch(releaseRequest(url.href))));
+    .then(response => response ?? fetch(releaseRequest(url.href)))
+    .then(async response => await isolated ? isolate(response) : response));
 });

@@ -5,7 +5,7 @@ import { execFileSync } from "node:child_process";
 import { appendFile, copyFile, cp, readFile, rename, symlink } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { waitForGuest, waitForLoadedDisc } from "./browser-transport.mjs";
-import { backupIncrementGuest } from "./console-saves.mjs";
+import { backupIncrementGuest, bios } from "./console-saves.mjs";
 
 async function installation(page, base) {
   const cdp = await page.context().newCDPSession(page);
@@ -105,6 +105,174 @@ async function shell(page, base, assets) {
   return own[0];
 }
 
+// The page reloads itself once to reach the state its setting asks for.
+async function isolated(page, expected) {
+  for (let waited = 0; ; waited += 50) {
+    const state = await page.evaluate(() => crossOriginIsolated).catch(() => null);
+    if (state === expected && await page.evaluate(() => sessionStorage.getItem("saturn-rust:isolation-reload")).catch(() => "") === null) break;
+    assert(waited < 30000, `Page must become ${expected ? "" : "not "}cross-origin isolated`);
+    await page.waitForTimeout(50);
+  }
+  await ready(page);
+}
+
+// The master loads a 68000 program that counts in sound RAM, turns Sound on,
+// and a few times a field reads the counter and writes it back beside it:
+// each read takes Sound back from its owner inside a field.
+function soundPollGuest() {
+  const rom = Buffer.alloc(524288);
+  rom.writeUInt32BE(0x200, 0); // Original reset-vector guest.
+  rom.writeUInt32BE(0x060FF000, 4);
+  [0xD80F, // MOV.L @(pool),R8: the 68000 image in this ROM
+    0xD910, // MOV.L @(pool),R9: sound RAM
+    0xD110, // MOV.L @(pool),R1: its length in words
+    0x6085, // copy: MOV.W @R8+,R0
+    0x2901, // MOV.W R0,@R9
+    0x7902, // ADD #2,R9
+    0x4110, // DT R1
+    0x8BFA, // BF copy
+    0xE001, // MOV #1,R0
+    0xD20E, // MOV.L @(pool),R2: SF
+    0x2200, // MOV.B R0,@R2
+    0xE006, // MOV #6,R0: SNDON
+    0xD20D, // MOV.L @(pool),R2: COMREG
+    0x2200, // MOV.B R0,@R2
+    0xDB0D, // MOV.L @(pool),R11: the 68000's counter
+    0xD10E, // loop: MOV.L @(pool),R1: busy wait
+    0x4110, // wait: DT R1
+    0x8BFD, // BF wait
+    0x63B1, // MOV.W @R11,R3
+    0x65B3, // MOV R11,R5
+    0x7504, // ADD #4,R5
+    0x2531, // MOV.W R3,@R5
+    0xAFF7, // BRA loop
+    0x0009, // NOP
+  ].forEach((word, i) => rom.writeUInt16BE(word, 0x200 + i * 2));
+  [0x00001000, 0x25A00000, 0x208, 0x20100063, 0x2010001F, 0x25A00102, 30000]
+    .forEach((long, i) => rom.writeUInt32BE(long, 0x240 + i * 4));
+  // The 68000: stack and entry, then ADDQ.W #1,($0102).W and BRA.S to it.
+  rom.writeUInt32BE(0x1000, 0x1000);
+  rom.writeUInt32BE(0x400, 0x1004);
+  [0x5278, 0x0102, 0x60FA].forEach((word, i) => rom.writeUInt16BE(word, 0x1400 + i * 2));
+  return rom;
+}
+
+// Each field of a player with the shared Sound link against an emulator in
+// the page that keeps Sound to itself: clocks, picture and state. The
+// owner's PCM reaches a later packet than local Sound's, so the two are
+// compared as streams. Input reports sent while fields run arrive in the
+// shared queue and by message, and each is applied once.
+async function sharedSound(page, rom, polls) {
+  const result = await page.evaluate(async rom => {
+    const { default: init, Emulator } = await import("./pkg/saturn_rust.js");
+    const { PlaybackClient } = await import("./playback-client.js");
+    await init();
+    const timed = async promise => {
+      let timeout;
+      try { return await Promise.race([promise, new Promise((_, reject) => { timeout = setTimeout(() => reject(new Error("The player did not answer")), 15000); })]); }
+      finally { clearTimeout(timeout); }
+    };
+    const same = (a, b, label) => { if (a.length !== b.length || a.some((x, i) => x !== b[i])) throw new Error(label); };
+    const reference = new Emulator(), audio = new Map();
+    let fields = 0, failure, heard = 0, expected = [];
+    const client = new PlaybackClient({
+      onError: error => { failure = error; },
+      onAudio: packet => { audio.set(packet.sequence, packet.pcm); },
+      onFrame: packet => {
+        reference.advance_video_field();
+        if (packet.fields !== Number(reference.frames()) || packet.clocks !== Number(reference.peripheral_clocks())) throw new Error("Field time changed");
+        expected.push(...reference.audio_samples(8192));
+        const received = audio.get(packet.sequence);
+        if (!received) throw new Error("Frame arrived without its PCM");
+        same(received, expected.slice(heard, heard + received.length), "PCM changed");
+        heard += received.length;
+        audio.delete(packet.sequence);
+        same(packet.pixels, reference.framebuffer(), "Image changed");
+        fields++;
+      },
+    });
+    const compare = state => {
+      same(state.special, [...reference.special_registers()], "Special registers changed");
+      same(state.slaveRegisters, [...reference.slave_registers()], "Slave registers changed");
+      same(state.registers, [...reference.registers()], "Master registers changed");
+      same(state.soundRegisters, [...reference.sound_registers()], "Sound registers changed");
+      for (const [key, method] of [["instructions", "instruction_count"], ["soundPc", "sound_pc"],
+        ["soundInstructions", "sound_instruction_count"], ["audioGenerated", "audio_generated"]]) {
+        if (state[key] !== reference[method]()) throw new Error("State changed: " + key);
+      }
+      // Sound has returned; only its last packets are still held.
+      if (expected.length - heard > 4 * 1024) throw new Error("PCM held back");
+    };
+    try {
+      await timed(client.ready);
+      let state, reports = 0, total = 0;
+      // Two cold boots: the owner must leave its queue for the second reset.
+      for (let boot = 0; boot < 2; boot++) {
+        reference.reset_bios(Uint8Array.from(rom));
+        await timed(client.reset({ mode: "bios", rom: Uint8Array.from(rom) }));
+        expected = []; heard = 0; audio.clear();
+        // The player's own modes: relaxed timing and the lean tier.
+        for (const method of ["set_fast_mode", "set_lean_cpu"]) reference[method](true);
+        await timed(client.invoke(["set_fast_mode", "set_lean_cpu"].map(method => ({ method, args: [true] }))));
+        // Stepped fields, then free-running ones, each with a paused return:
+        // an inspection takes Sound back from its owner first.
+        for (let i = 0; i < 8; i++) { await timed(client.advance(8, { inspect: false })); compare(await timed(client.inspect())); }
+        const from = fields;
+        await timed(client.play({ paced: false }));
+        while (fields < from + 96) {
+          if (failure) throw failure;
+          client.setInput({ buttons: 0, port2Buttons: 0 }); reports++;
+          await new Promise(resolve => setTimeout(resolve, 1));
+        }
+        state = await timed(client.pause());
+        compare(state);
+        total += heard;
+      }
+      const { shared, inField, messages } = state.inputTransport;
+      if (shared + messages !== reports) throw new Error(`Input reports applied ${shared} + ${messages} times of ${reports}`);
+      if (!inField) throw new Error(`No input report reached a field in progress: ${shared}, ${messages}`);
+      return { fields, heard: total, transport: state.soundTransport };
+    } finally { client.close(); reference.free(); }
+  }, [...rom]);
+  assert(result.fields >= 320 && result.heard > 200000);
+  assert.equal(result.transport.shared, true, "Sound must use the shared link on an isolated page");
+  assert.equal(result.transport.disabled, false);
+  const [handoffs, returns, replays] = result.transport.remote;
+  // One hand-off and one return for each inspection of the second boot, and
+  // for each of the guest's reads.
+  assert(handoffs >= (polls ? 150 : 9) && returns === handoffs && replays === 0, `Sound must come back from its owner: ${result.transport.remote}`);
+  return result.transport.remote;
+}
+
+async function isolation(context, base) {
+  const page = await context.newPage();
+  try {
+    await page.goto(base);
+    await isolated(page, false);
+    // The setting turns the headers on for this browser and survives the
+    // parameter: a later visit and an offline one are isolated at once.
+    await page.goto(base + "?isolate=1");
+    await isolated(page, true);
+    await sharedSound(page, await bios("scsp-clock"), false);
+    await sharedSound(page, soundPollGuest(), true);
+    await context.setOffline(true);
+    const navigation = await page.goto(base);
+    assert(navigation.fromServiceWorker());
+    assert.equal(await page.evaluate(() => crossOriginIsolated), true);
+    await isolated(page, true);
+    await context.setOffline(false);
+    // A forced reload bypasses the service worker; the page returns.
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("Page.reload", { ignoreCache: true });
+    await isolated(page, true);
+    await cdp.detach();
+    await page.goto(base + "?isolate=0");
+    await isolated(page, false);
+    await page.goto(base);
+    await isolated(page, false);
+  } finally { await page.close(); }
+}
+
 export async function pwa(browser, base, mount, assets) {
   await wakeLockPlayback(browser, base);
   await saveStates(browser, base);
@@ -167,13 +335,32 @@ export async function pwa(browser, base, mount, assets) {
     const activeScript = await playing.evaluate(async () => (await fetch("./app.js")).text());
     assert.equal(activeScript, await readFile("web/app.js", "utf8"));
     assert.match(await playing.locator("#player-status").textContent(), /^Running/);
+    // The waiting release takes over once the browser has stopped the old
+    // one, some milliseconds after its last client closed. A navigation
+    // inside that gap is still answered by the old release. Watch the
+    // hand-over from a page outside the scope, which is no client of it.
+    const observer = await context.newPage();
+    await observer.goto(new URL("/", base).href);
+    await observer.evaluate(async scope => {
+      const { waiting } = await navigator.serviceWorker.getRegistration(scope);
+      window.activated = new Promise(resolve => {
+        const check = () => { if (waiting.state === "activated") resolve(); };
+        waiting.addEventListener("statechange", check);
+        check();
+      });
+    }, base);
     await pauseAndClose(playing);
+    await observer.evaluate(() => window.activated);
+    await observer.close();
 
     const updated = await bootOffline(context, base + "index.html", 3);
     assert.equal(await updated.evaluate(async () => (await import("./app.js")).updated), true);
     assert.notEqual(await shell(updated, base, assets), original);
     const names = await updated.evaluate(() => caches.keys());
     assert(other.every(name => names.includes(name)));
+    await pauseAndClose(updated);
+    await context.setOffline(false);
+    await isolation(context, base);
     assert.deepEqual(errors, []);
   } finally {
     await context.close();

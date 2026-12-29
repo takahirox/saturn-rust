@@ -990,3 +990,49 @@ change would have come to about 970 seconds. One run is one sample of runner
 speed. The groups other than the two changed ones still scale with the runner,
 so a `shared` runner about 2.3 times slower than the fastest seen would reach
 the limit again; the slowest seen so far was 1.9 times.
+
+## Failed attempts classified, and the update hand-over (2026-12-29, #476)
+
+The `Browser Pages` runs of 2026-12-23 to 2026-12-28 that failed or were run
+again were read from their logs: 26 runs, 37 failed attempts.
+
+| Cause | Failed attempts | State |
+| --- | ---: | --- |
+| A shard reached the 1,200-second limit | 20 | Fixed by the batched CD searches above (#405) |
+| Layout read before a pending scroll (`Clipped view-debug`) | 4 | Fixed in #376 |
+| `Static server did not start` | 3 | Fixed in #377 |
+| BIOS file chooser not intercepted in time | 2 | Fixed in #387 |
+| Update check of the offline player (`pwa`) | 2 | Fixed here |
+| Touch `orientation held` after the full-screen action | 1 | Open, not reproduced |
+| Not a flake: a new clippy lint on the unpinned toolchain, tests of branches in progress | 5 | |
+
+The time limit accounted for more than half and has not recurred: after #405
+the 36 shard executions of the next 18 runs took 548 to 961 seconds.
+
+The update check was the one cause still open. Both failures are the same
+assertion, `updated` undefined on the page opened after the last player of the
+old release was closed. The service worker has no `skipWaiting`: a waiting
+release takes over when the browser has stopped the old one, which happens
+some milliseconds after its last client closes, not at the close. A navigation
+inside that gap is answered by the old release at once, the new one stays
+waiting, and nothing earlier in the check can notice, because the page reports
+"Ready for offline use." for whichever release is active. Traced locally in
+Chromium, the old release went redundant 0 to 41 ms after `page.close()`
+returned. On a minimal site with the same worker policy a navigation issued 3
+to 11 ms after the close was served by the old release in 11 of 28 rounds, and
+in none of 28 when the navigation waited for the new release's `activated`
+state. The test's own order left 33 to 73 ms locally, which is why it passes
+almost always.
+
+`scripts/pwa.mjs` now watches the hand-over instead of assuming it: before
+closing the last player it opens a page of the same origin outside the
+worker's scope, which is no client of it, takes the registration's waiting
+worker there, and after the close waits for that worker's `activated` state
+before it navigates. The page under test is unchanged, no time is added (the
+navigation already waited about a second for the activation), and there is no
+retry.
+
+The single `orientation held` failure (a touch read back as released in the
+iteration after the full-screen action of `digital-input.mjs`) could not be
+reproduced: 30 of 30 local rotations delivered their resize before the next
+touch. It is left as it is.

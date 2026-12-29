@@ -151,6 +151,17 @@ the verified prefix locally and continues synchronously. Serve all Worker module
 alongside the other `web/` assets. Shared memory and cross-origin isolation headers
 are not required.
 
+They are used where the page is cross-origin isolated: the relaxed Sound link
+and the page's input reports then travel through `SharedArrayBuffer` queues
+(`web/shared-ring.js`) with the same results. A host that sends
+`Cross-Origin-Opener-Policy: same-origin` and
+`Cross-Origin-Embedder-Policy: require-corp` gets that directly. On a static
+host the service worker can add the headers to the shell's responses: opening
+the player with `?isolate=1` turns that on for the browser (the page reloads
+once, also after a forced reload, which bypasses the service worker),
+`?isolate=0` turns it off, and it is off by default
+([measurements](runtime-performance.md#shared-memory-on-an-isolated-page-476)).
+
 `build-web.sh` also enables `gpu`. Where the browser offers a graphics adapter
 that composes generated probe scenes exactly as the software renderer does, the
 video Worker composes fields on it through `wgpu` and draws them on a canvas of
