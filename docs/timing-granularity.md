@@ -218,24 +218,30 @@ load the saving is not a fixed share.
 
 ### In the browser
 
-Measured with the first version of the hold; not repeated after the
-correction, which changed no native figure beyond a pair's spread. The
-browser player from `main` and from the branch, at the same time on
+The browser player from `main` and from the branch, at the same time on
 the same route in Chrome (headless, the picture through the adapter, clock
-synchronisation off so that the routes reach their scenes), four windows of
-ten seconds, once. The Playback Worker's busy share of its time:
+synchronisation off so that the routes reach their scenes), three windows
+of ten seconds, once. The Playback Worker's busy share of its time:
 
 | Title | `main` | Both changes |
 | --- | --- | --- |
-| Virtua Fighter 2, fight | 59.7 % | 54.9 % |
-| Fighting Vipers | 83.9 % | 80.7 % |
-| Chaos Seed | 60.8 % | 59.7 % |
-| Machi | 12.9 % | 12.9 % |
+| Virtua Fighter 2, fight | 41.5 % | 38.9 % |
+| Fighting Vipers | 38.1 % | 35.2 % |
+| Chaos Seed | 40.2 % | 38.8 % |
+| Machi | 12.3 % | 12.1 % |
 
-The master SH-2 retired the same instructions a field in both. The machine
-was loaded by the native runs beside it, so the shares are high and a pair
-is all they compare; Fighting Vipers ran at 57.9 fields a second on `main`
-and 59.5 on the branch.
+Every window of the first three titles is lower on the branch than its
+partner on `main`; both ran at full speed. Virtua Fighter 2 again, two
+of each at the same time: 42.7 and 43.0 % on `main`, 39.6 and 39.5 % on
+the branch. The master SH-2's instructions in the sampled fields were
+equal between the two players in the other three titles. In Virtua
+Fighter 2 a run takes one of two sequences that part during the fight,
+whichever player it is: of the six runs, two of `main` and two of the
+branch took one, one of each the other. The route's inputs reach the
+browser player by the clock, a field apart from one run to the next. A pair is all the shares
+compare: the same measurement with the first version of the hold, beside
+native runs that loaded the machine, read 59.7 → 54.9 %, 83.9 → 80.7 %,
+60.8 → 59.7 % and 12.9 → 12.9 %.
 
 ### Not kept
 
