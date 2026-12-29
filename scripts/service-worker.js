@@ -14,8 +14,12 @@ const assets = new Map(Object.entries(SHELL).map(([path, integrity]) =>
 // before the choice changed still needs them on the Workers it starts, and
 // they cost a page that is not isolated nothing.
 const isolationOff = `saturn-rust:isolation-off:${scope}`;
+// The page sets this one itself when its isolated player could not start
+// (web/app.js). It lasts until the next release, which tries again.
+const isolationFailed = `saturn-rust:isolation-failed:${scope}`;
 // A browser that refuses its storage gets no headers.
-const setting = () => caches.has(isolationOff).then(off => !off, () => false);
+const setting = () => Promise.all([caches.has(isolationOff), caches.has(isolationFailed)])
+  .then(found => !found.includes(true), () => false);
 let isolated = setting();
 function isolate(response) {
   const headers = new Headers(response.headers);
@@ -49,13 +53,16 @@ self.addEventListener("install", event => {
 });
 
 self.addEventListener("activate", event => {
-  // The setting may have changed while this release waited.
-  isolated = setting();
   // Let existing players finish with their own release before retiring it.
-  // The last name is the opt-in of the release that had isolation off by default.
-  event.waitUntil(caches.keys().then(names => Promise.all(names
-    .filter(name => name.startsWith(prefix) && name !== cacheName || name === `saturn-rust:isolation:${scope}`)
-    .map(name => caches.delete(name)))));
+  // Also deleted: the opt-in of the release that had isolation off by
+  // default, and the note of a player that could not start isolated.
+  const retired = caches.keys().then(names => Promise.all(names
+    .filter(name => name.startsWith(prefix) && name !== cacheName
+      || name === `saturn-rust:isolation:${scope}` || name === isolationFailed)
+    .map(name => caches.delete(name))));
+  // The setting may have changed while this release waited.
+  isolated = retired.then(setting, setting);
+  event.waitUntil(retired);
 });
 
 self.addEventListener("fetch", event => {

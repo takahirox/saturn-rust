@@ -11179,16 +11179,31 @@ What a visitor sees:
   drag, with a dialog open, or once play has begun, it stays as it is,
   plays with messages as before, and the next visit is isolated. The
   same holds after a forced reload, which bypasses the service worker.
-- **A browser or a frame that cannot be isolated** (the reloaded page is
-  still not isolated) is remembered in `localStorage`, and its later
-  tabs do not reload; a page that finds itself isolated clears the
-  note. A page inside a frame, and a browser without
-  `crossOriginIsolated`, do not reload at all.
-- **A browser whose isolated player cannot start** turns isolation off
-  for itself and reloads once. If the player then starts, isolation
-  stays off until `?isolate=1`; if it fails again, isolation was not the
-  reason and the choice is taken back. This is the way back for the
-  engines listed below as not verified.
+- **A browser that cannot be isolated** (the reloaded page is still not
+  isolated) is remembered in `localStorage`, and its later tabs do not
+  reload; a page that finds itself isolated clears the note. With the
+  note set, `?isolate=1` takes effect at the visit after. A page inside
+  a frame, and a browser without `crossOriginIsolated`, do not reload
+  at all and write no note.
+- **A browser whose isolated player cannot start** notes that in a
+  cache of its own, `saturn-rust:isolation-failed:<scope>`, which turns
+  isolation off, and reloads once. If the player then starts, the note
+  stays until the next release activates, which tries isolation again,
+  or until `?isolate=1`; it is not the browser's own choice and
+  `?isolate=0` is not set. If the player fails again without isolation,
+  isolation was not the reason: the note is taken back and the failure
+  is shown. Where the server sends the headers itself the reload
+  changes nothing and the note is taken back the same way. The page
+  first waits for its own decision about the setting, so the two
+  reloads cannot follow each other. This is the way back for the
+  engines listed below as not verified; a start-up that hangs instead
+  of failing is not covered.
+- **A page its service worker does not control whose player cannot
+  start** reloads once, plainly. A forced reload is answered from the
+  network while the Workers it starts come from the service worker's
+  cache, which are two releases while an update waits: the review
+  reproduced `Unknown playback message` that way between the releases
+  before and after #482. The plain reload is answered by one release.
 - **A browser that refuses the service worker or its storage** is not
   isolated and plays with messages.
 
@@ -11211,11 +11226,18 @@ transport leave the link in use.
 - such a used page given `?isolate=0` to stay isolated with a player
   that starts, and its next visit not to be isolated;
 - a page whose Workers cannot be created while it is isolated to end
-  not isolated, with a player that starts and the choice recorded.
+  not isolated, with a player that starts, the note set and the
+  browser's own choice untouched;
+- a page whose Workers cannot be created at all to end with the failure
+  shown and no note;
+- a used page whose Workers cannot be created while its service worker
+  does not control it, after a forced reload, to end controlled and
+  isolated with a player that starts.
 
 Each of these fails with its part removed: the used-page condition, the
-headers on every other response, the fragment, the start without
-isolation. The save-state scenarios that run with the service worker
+headers on every other response, the fragment, the note read by the
+service worker, the note taken back, the plain reload of an
+uncontrolled page (seven mutations). The save-state scenarios that run with the service worker
 now run on the isolated page. Tests and probes that opened the player
 with a plain browser context raced the first visit's reload
 (`scripts/ci-runner.test.mjs` failed two runs in three); they block the
@@ -11225,7 +11247,9 @@ The independent review found the dead player after `?isolate=0` on a
 page that does not reload, the activations without a pointer or key
 event, the fragment, the reload of every new tab where isolation cannot
 be had, the choice lost to an older active worker, and the missing way
-back; it found no reload loop, no loss of stored data across an
+back, and in a second pass that the way back must not be the browser's
+permanent choice and must not race the page's own reload; it found no
+reload loop, no loss of stored data across an
 interrupted start-up (a saved session resumed on the same timeline in
 every round), and no break in the transition from the previous release.
 It injected three faults into the Sound link over three boots each (an
@@ -11242,7 +11266,7 @@ Sound, identical in each.
 | Engine | First visit | Shared paths |
 | --- | --- | --- |
 | Chromium 145 | one reload, isolated | identical, 9 and 602 to 609 returns of Sound |
-| WebKit 26 (Playwright's build) | one reload, isolated | identical, 9 and 602 |
+| WebKit 26 (Playwright's build) | one reload, isolated | identical, 9 and 602 to 609 |
 | Firefox 146 (Playwright's build) | one reload, isolated | identical, 9 and 602 |
 
 In those builds a Worker and a Worker it creates are both isolated and

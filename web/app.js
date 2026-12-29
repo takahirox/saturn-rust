@@ -27,9 +27,13 @@ for (const type of ["pointerdown", "mousedown", "touchstart", "click", "keydown"
 // Records this browser's choice, if one is given, and asks the active
 // worker what it now answers with. The page writes the choice itself as
 // well: the active worker may still be a release from before this setting.
-async function isolationSetting({ active, scope }, enabled) {
-  const off = `saturn-rust:isolation-off:${scope}`;
+// `failed` is the note of a player that could not start isolated; it turns
+// isolation off until the next release or until ?isolate=1.
+async function isolationSetting({ active, scope }, enabled, failed) {
+  const off = `saturn-rust:isolation-off:${scope}`, note = `saturn-rust:isolation-failed:${scope}`;
   if (enabled !== undefined) await (enabled ? caches.delete(off) : caches.open(off));
+  if (enabled || failed === false) await caches.delete(note);
+  else if (failed) await caches.open(note);
   return new Promise((resolve, reject) => {
     const { port1, port2 } = new MessageChannel();
     port1.onmessage = ({ data }) => resolve(data.isolated);
@@ -61,22 +65,33 @@ async function isolatePage() {
   } catch { /* The player works without isolation. */ }
   return false;
 }
-// An isolated page whose player cannot start turns isolation off for this
-// browser and reloads once. If the player then starts, isolation was the
-// reason and stays off until ?isolate=1; if it fails again it was not, and
-// the choice is taken back.
-async function startWithoutIsolation() {
-  const key = "saturn-rust:isolation-fallback";
+// A player that cannot start reloads its page once where that can help:
+// - A page its service worker does not control (a forced reload) can mix
+//   two releases, its own scripts from the network and its Workers' from
+//   the worker's cache. A plain reload is answered by one release.
+// - An isolated page turns isolation off for this browser first. If the
+//   player then starts, isolation was the reason and stays off until the
+//   next release or ?isolate=1; if it fails again it was not, and the note
+//   is taken back.
+const startRecovery = "saturn-rust:start-recovery";
+async function recoverStart() {
   try {
     const registration = await navigator.serviceWorker?.getRegistration();
     if (!registration?.active) return false;
-    if (globalThis.crossOriginIsolated && !sessionStorage.getItem(key)) {
-      sessionStorage.setItem(key, "1");
-      await isolationSetting(registration, false);
-      location.reload();
-      return true;
+    // The page may be about to reload for its setting anyway.
+    const pause = new Promise(resolve => setTimeout(resolve, 12000, false));
+    if (await Promise.race([offlinePlayer.then(() => isolationReload), pause])) return true;
+    const tried = sessionStorage.getItem(startRecovery);
+    if (tried) {
+      if (tried === "isolation") await isolationSetting(registration, undefined, false);
+      return false;
     }
-    if (!globalThis.crossOriginIsolated && sessionStorage.getItem(key)) await isolationSetting(registration, true);
+    const reason = !navigator.serviceWorker.controller ? "release" : globalThis.crossOriginIsolated ? "isolation" : null;
+    if (!reason) return false;
+    sessionStorage.setItem(startRecovery, reason);
+    if (reason === "isolation") await isolationSetting(registration, undefined, true);
+    location.reload();
+    return true;
   } catch { /* The failure is reported as it is. */ }
   return false;
 }
@@ -98,7 +113,7 @@ async function prepareOfflinePlayer() {
     status.textContent = "Offline setup unavailable.";
   }
 }
-prepareOfflinePlayer();
+const offlinePlayer = prepareOfflinePlayer();
 
 const hex = (value) => `0x${value.toString(16).toUpperCase().padStart(8, "0")}`;
 export let emulator;
@@ -2456,8 +2471,11 @@ try {
   $("fixture").disabled = false;
   $("backup-controls").disabled = false;
   render();
+  // The player started: a later failure in this tab is a new one.
+  try { sessionStorage.removeItem(startRecovery); } catch { /* No storage, no recovery either. */ }
 } catch (error) {
-  if (await startWithoutIsolation()) await new Promise(() => {});
+  // The error stays unsaid while the page reloads; it is shown if it does not.
+  if (await recoverStart()) await new Promise(resolve => setTimeout(resolve, 5000));
   $("error").textContent = `Could not load the Wasm module: ${error}. Build web/pkg and serve web/ over HTTP as described in README.`;
   $("status").textContent = "Initialization failed";
   $("player-status").textContent = "Initialization failed — emulator unavailable";

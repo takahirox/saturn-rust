@@ -156,8 +156,9 @@ and the page's input reports then travel through `SharedArrayBuffer` queues
 (`web/shared-ring.js`) with the same results. A host that sends
 `Cross-Origin-Opener-Policy: same-origin` and
 `Cross-Origin-Embedder-Policy: require-corp` gets that directly. On a static
-host the service worker adds the headers to the shell's responses unless the
-browser turned that off: `?isolate=0` turns it off and `?isolate=1` on again.
+host the service worker adds the headers to the shell's document unless the
+browser turned that off, and to the shell's other responses always:
+`?isolate=0` turns it off and `?isolate=1` on again.
 A page that is not in the state the setting asks for (a first visit, or a
 forced reload, which bypasses the service worker) reloads once while nobody
 has used it

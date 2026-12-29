@@ -318,11 +318,28 @@ async function isolation(context, base) {
       assert.equal(await used.evaluate(() => crossOriginIsolated), false);
       await used.goto(base + "?isolate=1");
       await ready(used);
+      assert.equal(await used.evaluate(async () => (await import("./app.js")).isolationReload), false);
       await used.reload();
       assert.equal(await used.evaluate(() => crossOriginIsolated), true);
+      // A forced reload answers the page from the network and its Workers
+      // from the service worker's cache, which can be two releases. A used
+      // page whose player then cannot start reloads once, plainly.
+      await used.addInitScript(() => {
+        if (navigator.serviceWorker.controller) return;
+        window.Worker = class { constructor() { throw new Error("No Worker on a page without its service worker"); } };
+      });
+      const forced = await context.newCDPSession(used);
+      await Promise.all([used.waitForEvent("framenavigated"), forced.send("Page.reload", { ignoreCache: true })]);
+      await forced.detach();
+      await isolated(used, true);
+      assert.equal(await used.evaluate(() => [Boolean(navigator.serviceWorker.controller), window.usedOnce].join()), "true,true");
+      assert.doesNotMatch(await used.locator("#player-status").textContent(), /failed/);
     } finally { await used.close(); }
-    // An isolated page whose player cannot start turns isolation off and
-    // starts without it; ?isolate=1 turns it on again.
+    // An isolated page whose player cannot start notes that, which turns
+    // isolation off, and starts without it. The note is not the browser's
+    // own choice: ?isolate=1 removes it, and so does the next release.
+    const notes = target => target.evaluate(scope => Promise.all(["off", "failed"]
+      .map(name => caches.has(`saturn-rust:isolation-${name}:${scope}`))), base);
     const failing = await context.newPage();
     try {
       await failing.addInitScript(() => {
@@ -332,9 +349,23 @@ async function isolation(context, base) {
       await failing.goto(base);
       await isolated(failing, false);
       assert.doesNotMatch(await failing.locator("#player-status").textContent(), /failed/);
-      assert.equal(await failing.evaluate(scope => caches.has(`saturn-rust:isolation-off:${scope}`), base), true);
+      assert.deepEqual(await notes(failing), [false, true]);
     } finally { await failing.close(); }
     await page.goto(base + "?isolate=1");
+    await isolated(page, true);
+    assert.deepEqual(await notes(page), [false, false]);
+    // A player that cannot start either way takes the note back and says so.
+    const broken = await context.newPage();
+    try {
+      await broken.addInitScript(() => {
+        window.Worker = class { constructor() { throw new Error("No Worker at all"); } };
+      });
+      await broken.goto(base);
+      await broken.waitForFunction(() => document.getElementById("player-status").textContent.startsWith("Initialization failed"));
+      assert.deepEqual(await notes(broken), [false, false]);
+      assert.equal(await broken.evaluate(() => crossOriginIsolated), false);
+    } finally { await broken.close(); }
+    await page.goto(base);
     await isolated(page, true);
     await cdp.detach();
   } finally { await page.close(); }
