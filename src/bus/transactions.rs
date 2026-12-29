@@ -2747,14 +2747,17 @@ impl Bus {
             let clocks = self.onchip[i].plan_dmac_unit(&plan, source, destination, claim);
             // At a tie devices advance first. Lean playback takes the unit
             // whole all the same and keeps the bus until its last beat,
-            // unless a displayed bank could make one of its writes wait.
+            // unless a displayed bank could make one of its writes wait:
+            // the unit must end inside the blanking interval the span began
+            // in, where no write to the bank waits and no raster edge that
+            // the unit crosses can end the interval.
             // A refresh requested meanwhile is served after the unit; with
             // a second request inside the same unit the two would be one.
             let held = clocks >= limit - elapsed;
             if held
                 && !(self.lean_units
                     && self.fast_running
-                    && self.raster.vram_unwaited(slots, u32::MAX)
+                    && self.raster.vram_unwaited(slots, elapsed + clocks)
                     && u64::from(clocks) <= UNIT_HOLD_LIMIT
                     && self.onchip[0]
                         .refresh_period()
@@ -7714,10 +7717,12 @@ mod settled_dmac_grant_tests {
     }
 
     /// A write to a displayed bank can wait for its access timing or for
-    /// blanking. Lean playback then holds no unit across a device edge and
-    /// equals the single beats.
+    /// blanking. Lean playback holds a unit across a device edge there only
+    /// where the unit ends inside the blanking interval it began in, where
+    /// no write waits. While it holds one it is at most that unit ahead of
+    /// the single beats, and it equals them whenever it holds none.
     #[test]
-    fn lean_whole_units_leave_a_displayed_bank_to_its_access_timings() {
+    fn lean_whole_units_hold_a_displayed_bank_only_inside_blanking() {
         use crate::devices::VDP2;
         for cycles in [[0x0000, 0x0000], [0x0E0E, 0x00EE]] {
             let make = |single| {
@@ -7751,6 +7756,10 @@ mod settled_dmac_grant_tests {
                 bus
             };
             let (mut candidate, mut reference) = (make(false), make(true));
+            let slots = candidate.vdp2.cpu_access_slots(VRAM + 0x100);
+            assert_ne!(slots, 255, "{cycles:x?}");
+            let count = |bus: &Bus| bus.onchip[0].read32(DMAC + 8).unwrap();
+            let (mut holds, mut displayed) = (0, 0);
             for step in 0..6000 {
                 let clocks = [1, 4, 11, 32, 128, 2, 7, 256][step % 8];
                 for bus in [&mut candidate, &mut reference] {
@@ -7758,7 +7767,40 @@ mod settled_dmac_grant_tests {
                 }
                 assert_eq!(candidate.main_clocks, reference.main_clocks);
                 assert_eq!(candidate.raster.counters(), reference.raster.counters());
-                assert!(candidate.transactions.active == reference.transactions.active);
+                let busy = count(&reference) != 0;
+                displayed += u32::from(busy && !candidate.raster.vram_unwaited(slots, 1));
+                if let Some(Active {
+                    owner: Owner::DmacUnit(_),
+                    completes,
+                    ..
+                }) = candidate.transactions.active
+                {
+                    holds += 1;
+                    // The rest of the unit lies in the blanking interval:
+                    // none of the beats it stands for would wait.
+                    let left = completes.wrapping_sub(candidate.main_clocks) as u32;
+                    assert!(candidate.raster.vram_unwaited(slots, left), "{step}");
+                    // The unit is complete but for its time. The single
+                    // beats are inside it: TCR counts its four longwords.
+                    assert!(count(&candidate) <= count(&reference), "{step}");
+                    assert!(count(&candidate) + 4 >= count(&reference), "{step}");
+                    assert!(
+                        *candidate.transactions.journals[2].borrow() == Journal::default(),
+                        "{step}"
+                    );
+                    assert!(
+                        candidate.vdp2.vram[..0x1000]
+                            .iter()
+                            .zip(&reference.vdp2.vram[..0x1000])
+                            .all(|(ours, theirs)| ours == theirs || *theirs == 0),
+                        "{step}"
+                    );
+                    continue;
+                }
+                assert!(
+                    candidate.transactions.active == reference.transactions.active,
+                    "{step}"
+                );
                 assert!(
                     *candidate.transactions.journals[2].borrow()
                         == *reference.transactions.journals[2].borrow()
@@ -7771,8 +7813,12 @@ mod settled_dmac_grant_tests {
                 }
                 assert!(candidate.vdp2.vram[..0x1000] == reference.vdp2.vram[..0x1000]);
             }
+            assert_eq!(count(&candidate), 0);
             assert_eq!(candidate.read32(VRAM + 0x100 + 511 * 4), Ok(0x2400_01ff));
-            // Whole units are still taken where the span lies in blanking.
+            // The block began on a displayed line and went on in blanking:
+            // both the single beats and the held units were exercised.
+            assert!(displayed > 0, "{cycles:x?}");
+            assert!(holds > 0, "{cycles:x?}");
             assert!(candidate.transactions.dmac_units > 0, "{cycles:x?}");
         }
     }
