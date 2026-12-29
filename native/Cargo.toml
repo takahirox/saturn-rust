@@ -1,0 +1,20 @@
+[package]
+name = "saturn-native"
+version = "0.1.0"
+edition = "2024"
+description = "A desktop player with the browser player's thread layout"
+publish = false
+
+[dependencies]
+saturn-rust = { path = "..", features = ["gpu", "sound-worker"] }
+winit = "0.30"
+cpal = "0.18"
+pollster = "0.4"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
+# Its own lock file and target directory: the library's browser build and CI
+# do not resolve a window or an audio library.
+[workspace]
