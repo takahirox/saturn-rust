@@ -4,12 +4,15 @@ use super::Vdp2;
 pub(super) struct AccessCache {
     commands: Option<[[u8; 16]; 4]>,
     characters: [u8; 400],
+    /// `cpu_access_slots` of each half of VRAM.
+    cpu_slots: [Option<u8>; 2],
 }
 impl Default for AccessCache {
     fn default() -> Self {
         Self {
             commands: None,
             characters: [0; 400],
+            cpu_slots: [None; 2],
         }
     }
 }
@@ -183,11 +186,23 @@ impl Vdp2 {
     }
     /// Each bit grants one access timing. On split VRAM both halves share
     /// the CPU port: a slot in only the addressed half cannot grant a cycle.
+    ///
+    /// The answer depends on the registers alone and is kept until one is
+    /// written: a title that fills VRAM asks once for every access.
     pub(crate) fn cpu_access_slots(&self, address: u32) -> u8 {
+        let half = (address as usize >> 18) & 1;
+        if let Some(slots) = self.access_cache.borrow().cpu_slots[half] {
+            return slots;
+        }
+        let slots = self.compute_cpu_access_slots(half);
+        self.access_cache.borrow_mut().cpu_slots[half] = Some(slots);
+        slots
+    }
+    fn compute_cpu_access_slots(&self, half: usize) -> u8 {
         if self.word(0) & 0x8000 == 0 {
             return 255;
         }
-        let side = ((address as usize >> 18) & 1) * 2;
+        let side = half * 2;
         let split = self.word(0xE) & (0x100 << (side / 2)) != 0;
         let banks = if split { 2 } else { 1 };
         if (side..side + banks).any(|bank| self.rotation_bank(bank)) {
