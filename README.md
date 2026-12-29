@@ -147,13 +147,13 @@ the picture on that adapter, which frees most of the renderer's processor time.
 Otherwise it composes in software as before; add `?video=software` to the
 address to choose that yourself.
 
-Opening the player once with `?isolate=1` lets its threads share memory in
-this browser from then on: the page reloads itself once, a field that is being
-computed then takes your input as it arrives, and sound passes between the
-threads through shared queues. `?isolate=0` turns it off again. It is off
-unless you turn it on. A browser that still runs a release from before this
-setting takes it once that release has been replaced: close the player's tabs
-and open it with `?isolate=1` again.
+The player's threads share memory: a field that is being computed takes your
+input as it arrives, and sound passes between the threads through shared
+queues. That needs a page the browser isolates from other sites, which the
+offline player arranges. On a first visit the page therefore reloads itself
+once when the offline player is ready, unless you have already begun to use
+it: then it stays as it is and the next visit is isolated. Opening the player
+with `?isolate=0` turns this off for the browser, and `?isolate=1` on again.
 
 **Debug** reveals CPU registers, Step, bounded Run, Reset machine and frame
 advance. **Advanced** contains Save management and audio diagnostics.

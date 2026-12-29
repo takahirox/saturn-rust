@@ -7,12 +7,19 @@ const assets = new Map(Object.entries(SHELL).map(([path, integrity]) =>
   [new URL(path, scope).href, integrity]));
 
 // Shared memory needs a cross-origin isolated page, which a static host
-// cannot declare. While this browser's setting is on, every response of the
-// shell carries the headers that do. The setting outlives a release: it is
-// the presence of a cache outside the shell's prefix.
-const isolation = `saturn-rust:isolation:${scope}`;
-// A browser that refuses its storage is one with the setting off.
-const setting = () => caches.has(isolation).catch(() => false);
+// cannot declare. Unless this browser turned it off, the shell's document
+// carries the headers that do. That choice outlives a release: it is the
+// presence of a cache outside the shell's prefix. Every other response of
+// the shell carries them whatever the choice: a page that was isolated
+// before the choice changed still needs them on the Workers it starts, and
+// they cost a page that is not isolated nothing.
+const isolationOff = `saturn-rust:isolation-off:${scope}`;
+// The page sets this one itself when its isolated player could not start
+// (web/app.js). It lasts until the next release, which tries again.
+const isolationFailed = `saturn-rust:isolation-failed:${scope}`;
+// A browser that refuses its storage gets no headers.
+const setting = () => Promise.all([caches.has(isolationOff), caches.has(isolationFailed)])
+  .then(found => !found.includes(true), () => false);
 let isolated = setting();
 function isolate(response) {
   const headers = new Headers(response.headers);
@@ -26,7 +33,7 @@ self.addEventListener("message", event => {
   event.waitUntil((async () => {
     const { enabled } = event.data;
     if (typeof enabled === "boolean") {
-      await (enabled ? caches.open(isolation) : caches.delete(isolation));
+      await (enabled ? caches.delete(isolationOff) : caches.open(isolationOff));
     }
     // Another worker of this scope may have changed it.
     isolated = setting();
@@ -46,25 +53,29 @@ self.addEventListener("install", event => {
 });
 
 self.addEventListener("activate", event => {
-  // The setting may have changed while this release waited.
-  isolated = setting();
   // Let existing players finish with their own release before retiring it.
-  event.waitUntil(caches.keys().then(names => Promise.all(names
-    .filter(name => name.startsWith(prefix) && name !== cacheName)
-    .map(name => caches.delete(name)))));
+  // Also deleted: the opt-in of the release that had isolation off by
+  // default, and the note of a player that could not start isolated.
+  const retired = caches.keys().then(names => Promise.all(names
+    .filter(name => name.startsWith(prefix) && name !== cacheName
+      || name === `saturn-rust:isolation:${scope}` || name === isolationFailed)
+    .map(name => caches.delete(name))));
+  // The setting may have changed while this release waited.
+  isolated = retired.then(setting, setting);
+  event.waitUntil(retired);
 });
 
 self.addEventListener("fetch", event => {
   if (event.request.method !== "GET") return;
-  const url = new URL(event.request.url);
-  if (event.request.mode === "navigate") {
-    // Keep the query in the document URL (e.g. ?timing=exact).
-    url.search = "";
+  const url = new URL(event.request.url), page = event.request.mode === "navigate";
+  if (page) {
+    // Keep the query and the fragment in the document URL (e.g. ?timing=exact).
+    url.search = url.hash = "";
     if (url.href !== scope && url.href !== entry) return;
     url.href = entry;
   }
   if (!assets.has(url.href)) return;
   event.respondWith(caches.match(url.href, { cacheName })
     .then(response => response ?? fetch(releaseRequest(url.href)))
-    .then(async response => await isolated ? isolate(response) : response));
+    .then(async response => !page || await isolated ? isolate(response) : response));
 });

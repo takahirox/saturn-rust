@@ -156,11 +156,16 @@ and the page's input reports then travel through `SharedArrayBuffer` queues
 (`web/shared-ring.js`) with the same results. A host that sends
 `Cross-Origin-Opener-Policy: same-origin` and
 `Cross-Origin-Embedder-Policy: require-corp` gets that directly. On a static
-host the service worker can add the headers to the shell's responses: opening
-the player with `?isolate=1` turns that on for the browser (the page reloads
-once, also after a forced reload, which bypasses the service worker),
-`?isolate=0` turns it off, and it is off by default
-([measurements](runtime-performance.md#shared-memory-on-an-isolated-page-476)).
+host the service worker adds the headers to the shell's document unless the
+browser turned that off, and to the shell's other responses always:
+`?isolate=0` turns it off and `?isolate=1` on again.
+A page that is not in the state the setting asks for (a first visit, or a
+forced reload, which bypasses the service worker) reloads once while nobody
+has used it
+([measurements](runtime-performance.md#shared-memory-on-an-isolated-page-476),
+[the default](runtime-performance.md#isolation-by-default-479)).
+`scripts/benchmark-player.mjs` serves an isolated page as well;
+`--not-isolated` measures the message paths.
 
 `build-web.sh` also enables `gpu`. Where the browser offers a graphics adapter
 that composes generated probe scenes exactly as the software renderer does, the

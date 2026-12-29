@@ -18,6 +18,9 @@ const {values} = parseArgs({options:{
   unpaced:{type:"boolean",default:false},throttle:{type:"string",default:"1"},gpu:{type:"boolean",default:false},"expect-sound-worker":{type:"boolean",default:false},
   // "timed" keeps the SH-2 cache and bus models the player drops by default.
   cpu:{type:"string"}, states:{type:"boolean",default:false}, "scsp-checkpoints":{type:"boolean"},
+  // The page is cross-origin isolated as the deployed player is by default;
+  // this measures the message paths of a page that is not.
+  "not-isolated":{type:"boolean",default:false},
 }});
 const scspCheckpoints = values["scsp-checkpoints"];
 if (scspCheckpoints) {
@@ -122,6 +125,11 @@ if (typeof WorkerGlobalScope !== "undefined" && self instanceof WorkerGlobalScop
 const server = createServer((req, res) => {
   const name = new URL(req.url, "http://localhost").pathname;
   const file = name === "/" ? "/index.html" : name;
+  if (!values["not-isolated"]) {
+    res.setHeader("Cross-Origin-Opener-Policy", "same-origin");
+    res.setHeader("Cross-Origin-Embedder-Policy", "require-corp");
+    res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
+  }
   if (req.method !== "GET" || !assets.has(file)) { res.writeHead(404).end(); return; }
   res.setHeader("Content-Type", file.endsWith(".wasm") ? "application/wasm" : file.endsWith(".css") ? "text/css" : file.endsWith(".html") ? "text/html" : "text/javascript");
   res.end(assets.get(file));
@@ -338,7 +346,7 @@ try {
     assert.equal(final.display.status, "", "CRT must render instead of falling back");
     assert(windows.every(window => window.gpuDraws >= window.fields && window.uploads === window.fields), "every field must be uploaded and drawn");
   }
-  const result = { label,normalProductionUi:true,paced:!values.unpaced,cpuThrottle:throttle,throttledPages:throttled.size,localBiosProvided:Boolean(values.bios),localMediaProvided:Boolean(values.disc),AudioWorklet:true,notStrictPrivateStateDifferential:true,
+  const result = { label,crossOriginIsolated:await page.evaluate(() => crossOriginIsolated),normalProductionUi:true,paced:!values.unpaced,cpuThrottle:throttle,throttledPages:throttled.size,localBiosProvided:Boolean(values.bios),localMediaProvided:Boolean(values.disc),AudioWorklet:true,notStrictPrivateStateDifferential:true,
     browser:browser.version(),displayFilter:values["display-filter"] ?? "default",hashes,warmup,fixedFields,inputEvents:events.length,windows,final,errors,
     combinedFps:windows.reduce((sum,w)=>sum+w.fields,0)*1000/windows.reduce((sum,w)=>sum+w.elapsed,0) };
   console.log(JSON.stringify(result,null,2));

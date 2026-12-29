@@ -6,6 +6,8 @@ const WAITS = 50;
 const clock = (lo, hi) => BigInt(lo) | BigInt(hi) << 32n;
 const utf8 = new TextDecoder();
 class TransportError extends Error {}
+// The shared link itself did not carry an entry in time.
+class LinkError extends TransportError {}
 export const SOUND_TRANSPORT_METHODS = new Set([
   "sound_worker_field_eligible", "export_sound_delta", "restore_remote_sound_delta",
   "remote_sound_projection_range", "accept_remote_sound_projection", "extend_remote_sound_projection",
@@ -35,7 +37,7 @@ export class SoundClient {
     // With shared memory the relaxed link is two queues and Main waits for
     // the owner without leaving the field (shared-ring.js).
     this.link = null;
-    if (this.machine.advance_remote_sound_field && sharedMemoryAvailable()) {
+    if (this.machine.advance_remote_sound_field && sharedMemoryAvailable() && !this.linkFailed) {
       this.link = openLink(createLink());
       worker.postMessage({ type: "remote-shared", sab: this.link.sab });
     }
@@ -89,6 +91,9 @@ export class SoundClient {
     } else this.failRemote(new TransportError(data.message ?? "Unexpected remote Sound reply"));
   }
   failRemote(error) {
+    // A link that did not carry its entries is not tried again: the next
+    // boot uses messages.
+    if (error instanceof LinkError) this.linkFailed = true;
     if (this.remoteFailure) return;
     this.remoteFailure = error;
     const waiter = this.remoteWaiter;
@@ -111,7 +116,7 @@ export class SoundClient {
   // suspended page does not fail the link.
   enqueue(kind, a, b, ...parts) {
     for (let waits = 0; !this.link.toOwner.push(kind, a, b, ...parts);) {
-      if (waits === WAITS) throw new TransportError("Remote Sound queue is full");
+      if (waits === WAITS) throw new LinkError("Remote Sound queue is full");
       if (this.link.toOwner.waitForRoom(100) === "timed-out") waits++;
     }
   }
@@ -148,7 +153,7 @@ export class SoundClient {
       }
       toMain.release();
       if (job === null) return;
-      if (waits === WAITS) throw new TransportError("Remote Sound owner did not answer");
+      if (waits === WAITS) throw new LinkError("Remote Sound owner did not answer");
       if (toMain.wait(seen, 100) === "timed-out") waits++;
     }
   }
@@ -261,7 +266,7 @@ export class SoundClient {
       this.machine.take_remote_sound_messages();
       if (!this.disabled && this.worker) {
         // Entries of the old transfers must not reach the new ones.
-        if (this.link) this.link = openLink(createLink());
+        if (this.link) this.link = this.linkFailed ? null : openLink(createLink());
         this.worker.postMessage({ type: "remote-reset", sab: this.link?.sab });
         this.remoteFailure = null;
       }

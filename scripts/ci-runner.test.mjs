@@ -89,7 +89,9 @@ test("shared versus fresh contexts retain complete guest clock, DMAC, Canvas and
     browser = await chromium.launch(process.env.BROWSER_CHANNEL ? { channel: process.env.BROWSER_CHANNEL } : {});
     const errors = [], contexts = [];
     const fresh = async () => {
-      const context = await browser.newContext(); contexts.push(context);
+      // The player's first visit with its service worker reloads itself once;
+      // as in the suite, only the PWA scenario installs the shell.
+      const context = await browser.newContext({ serviceWorkers: "block" }); contexts.push(context);
       const page = await context.newPage();
       page.on("pageerror", error => errors.push(error.message));
       instrumentPage(page, { compact: true, record: () => {} });
