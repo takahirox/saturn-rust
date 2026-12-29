@@ -1,6 +1,8 @@
 // Main consumes a verified Sound prefix while its exclusive Worker computes
 // ahead. Every shared input and completed field returns canonical Sound state.
-import { LINK, createLink, openLink, sharedMemoryAvailable } from "./shared-ring.js";
+import { LINK, createLink, openLink, sharedMemoryAvailable, split } from "./shared-ring.js";
+// Whole 100 ms waits for the owner on the shared link before Main gives up.
+const WAITS = 50;
 const clock = (lo, hi) => BigInt(lo) | BigInt(hi) << 32n;
 const utf8 = new TextDecoder();
 class TransportError extends Error {}
@@ -98,16 +100,19 @@ export class SoundClient {
   postRemoteRecords() {
     const records = this.machine.take_remote_sound_messages();
     if (!records.length || !this.worker) return;
-    if (this.link) this.enqueue(LINK.RECORDS, 0, 0, records);
-    else this.worker.postMessage({ type: "remote-records", records }, [records.buffer]);
+    if (this.link) {
+      const pieces = split(records, this.link.toOwner.limit);
+      pieces.forEach((piece, index) => this.enqueue(index + 1 < pieces.length ? LINK.PART : LINK.RECORDS, 0, 0, piece));
+    } else this.worker.postMessage({ type: "remote-records", records }, [records.buffer]);
   }
   // The shared link. The owner serves its queue from "remote-serve" until
   // the END entry; Main's entries wait in the queue until then.
+  // A wait counts towards its limit only when it ran its whole time, so a
+  // suspended page does not fail the link.
   enqueue(kind, a, b, ...parts) {
-    const started = performance.now();
-    while (!this.link.toOwner.push(kind, a, b, ...parts)) {
-      if (performance.now() - started > 5000) throw new TransportError("Remote Sound queue is full");
-      this.link.toOwner.waitForRoom(100);
+    for (let waits = 0; !this.link.toOwner.push(kind, a, b, ...parts);) {
+      if (waits === WAITS) throw new TransportError("Remote Sound queue is full");
+      if (this.link.toOwner.waitForRoom(100) === "timed-out") waits++;
     }
   }
   served(work) {
@@ -120,8 +125,8 @@ export class SoundClient {
   }
   // The owner's output so far; with `job`, wait for that return and apply it.
   receiveShared(job = null) {
-    const m = this.machine, { sab, toMain } = this.link, started = performance.now();
-    for (;;) {
+    const m = this.machine, { sab, toMain } = this.link;
+    for (let waits = 0;;) {
       const seen = toMain.bell();
       let entry;
       while ((entry = toMain.pop())) {
@@ -143,8 +148,8 @@ export class SoundClient {
       }
       toMain.release();
       if (job === null) return;
-      if (performance.now() - started > 5000) throw new TransportError("Remote Sound owner did not answer");
-      toMain.wait(seen, 100);
+      if (waits === WAITS) throw new TransportError("Remote Sound owner did not answer");
+      if (toMain.wait(seen, 100) === "timed-out") waits++;
     }
   }
   takeSharedSound(at) {

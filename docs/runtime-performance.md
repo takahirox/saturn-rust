@@ -10967,17 +10967,26 @@ sleep on. Three of them are used where `crossOriginIsolated` is true:
   with `Atomics.wait` and so computes a relaxed field without leaving
   it. The Rust interface (`advance_remote_sound_field`,
   `RemoteSoundOwner`) is unchanged, and so are the records, the
-  returned packets and what each side computes. A queue that stays
-  full, an owner that reports an error or does not answer within five
-  seconds end the link as a transport failure does: Main recomputes
-  from its own log and keeps Sound.
+  returned packets and what each side computes. An entry is never
+  split and may fill at most half its queue, which is what an empty
+  queue can take wherever its head stands; a batch of records over
+  that (a hand-off of all of sound RAM is 530 KB against the 1 MiB
+  queue) travels in pieces that the owner joins. A queue that stays
+  full, an owner that reports an error or does not answer through
+  fifty whole waits of 100 ms end the link as a transport failure
+  does: Main recomputes from its own log and keeps Sound until the
+  next boot or state load. Only waits that ran their whole time count,
+  so a suspended page does not end the link.
 - **Input reports.** The page queues each report as it posts it. The
   Playback Worker reads the queue at the start of a field and at each
   of the field's yields, eleven or more a field, and applies what it
   finds. Each report carries a serial number and is applied once, in
-  order, from whichever of the two routes delivers it first; a report
-  of an epoch the Worker has not reached is left to its message, as
-  before, and a full queue leaves its reports to their messages.
+  order, from whichever of the two routes delivers it first. The queue
+  delivers a report only as the direct successor of the last one seen
+  by either route. A report the full queue could not hold, or one of
+  an epoch the Worker has not reached, is therefore left to its
+  message, as before, and so is every report after it until that
+  message has arrived.
 
 Without isolation none of this is used and the threads exchange
 messages as before; no path was removed.
@@ -11095,21 +11104,35 @@ loses as well, and 1,258 and 346 to 1,098 on the shared link, which
 delivers sooner. The pictures of that route have the same digest on
 both links. That loss is `main`'s and is recorded as #478.
 
-Twelve faults were injected one at a time: a record batch lost, a PCM
-reply dropped, the PCM of a return dropped, a return asked for one
-slice early, a returned state not restored, an owner's error not
-reported, the queue's wrap marker ignored, the end entry not sent, a
-report applied by both routes (each fence removed in turn), the yields
-not reading the queue, and an owner that does not run ahead. Eleven
-fail a test. Several of them end in Main's local
-recomputation, with correct results, and are caught by the count of
-returns without one. The twelfth, the owner that does not run ahead, is
-a difference of speed only. The fence between epochs of the input
-queue has no observable effect in the browser test and is covered by
-the unit test. `scripts/shared-ring.test.mjs` checks the
-queue against a model through 240,000 random operations at four sizes,
-across two threads with replies, and the input routes for order, single
-application, epochs and a full queue.
+Fourteen faults were injected one at a time into the browser
+comparison: a record batch lost, a PCM reply dropped, the PCM of a
+return dropped, a return asked for one slice early, a returned state
+not restored, an owner's error not reported, the queue's wrap marker
+ignored, the end entry not sent, a report applied by both routes (each
+fence removed in turn), the yields not reading the queue, a piece of a
+split batch dropped, the pieces joined out of order (both with every
+batch forced into pieces of 61 bytes, which by itself changes
+nothing, also on the Virtua Fighter 2 route), and an owner that does
+not run ahead. Thirteen fail. Several of them end in Main's local
+recomputation, with correct results, and are caught by the counts the
+test takes. The fourteenth, the owner that does not run ahead, is a
+difference of speed only. `scripts/shared-ring.test.mjs` checks the
+queue against a model through 240,000 random operations at four sizes
+and across two threads with replies, an entry of the limit at every
+head position, a split batch, and the input routes for order, single
+application, epochs, a report the queue missed and a full queue. Six
+more faults injected there each fail a test: the queue applying past a
+missed report, the epoch not checked, a message of another epoch not
+counted, the handed-over serial ignored, a limit over half the queue,
+and a writer that sleeps through a release.
+
+The independent review of this change found the three defects those
+last tests cover, all on the shared paths and none changing a result:
+a batch of records over half the queue could be refused for ever on an
+empty queue (the review reproduced it with a hand-off of all of sound
+RAM: a 5 s stall, then local Sound for the rest of the boot), a report could be
+applied not at all after the input queue had been full, and a writer
+could sleep 100 ms through the release it waited for.
 
 The same test covers the setting: off on a first visit, on with
 `?isolate=1` after one reload, still on without the parameter and

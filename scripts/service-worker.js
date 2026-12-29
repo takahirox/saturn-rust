@@ -11,7 +11,9 @@ const assets = new Map(Object.entries(SHELL).map(([path, integrity]) =>
 // shell carries the headers that do. The setting outlives a release: it is
 // the presence of a cache outside the shell's prefix.
 const isolation = `saturn-rust:isolation:${scope}`;
-let isolated = caches.has(isolation);
+// A browser that refuses its storage is one with the setting off.
+const setting = () => caches.has(isolation).catch(() => false);
+let isolated = setting();
 function isolate(response) {
   const headers = new Headers(response.headers);
   headers.set("Cross-Origin-Opener-Policy", "same-origin");
@@ -25,8 +27,9 @@ self.addEventListener("message", event => {
     const { enabled } = event.data;
     if (typeof enabled === "boolean") {
       await (enabled ? caches.open(isolation) : caches.delete(isolation));
-      isolated = Promise.resolve(enabled);
     }
+    // Another worker of this scope may have changed it.
+    isolated = setting();
     event.ports[0]?.postMessage({ isolated: await isolated });
   })());
 });
@@ -43,6 +46,8 @@ self.addEventListener("install", event => {
 });
 
 self.addEventListener("activate", event => {
+  // The setting may have changed while this release waited.
+  isolated = setting();
   // Let existing players finish with their own release before retiring it.
   event.waitUntil(caches.keys().then(names => Promise.all(names
     .filter(name => name.startsWith(prefix) && name !== cacheName)

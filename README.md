@@ -150,8 +150,10 @@ address to choose that yourself.
 Opening the player once with `?isolate=1` lets its threads share memory in
 this browser from then on: the page reloads itself once, a field that is being
 computed then takes your input as it arrives, and sound passes between the
-threads without messages. `?isolate=0` turns it off again. It is off unless
-you turn it on.
+threads through shared queues. `?isolate=0` turns it off again. It is off
+unless you turn it on. A browser that still runs a release from before this
+setting takes it once that release has been replaced: close the player's tabs
+and open it with `?isolate=1` again.
 
 **Debug** reveals CPU registers, Step, bounded Run, Reset machine and frame
 advance. **Advanced** contains Save management and audio diagnostics.

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Worker } from "node:worker_threads";
-import { SharedRing, LINK, createLink, openLink, InputSender, InputReceiver } from "../web/shared-ring.js";
+import { SharedRing, LINK, createLink, openLink, split, join, InputSender, InputReceiver } from "../web/shared-ring.js";
 
 // xorshift32: the same sequence on every run.
 function random(seed) {
@@ -19,7 +19,7 @@ test("entries come out whole and in order around the end of the buffer", () => {
     for (let step = 0; step < 60000; step++) {
       const action = next() % 8;
       if (action < 4) {
-        const length = next() % (size >> 1), kind = next() % 7, a = next(), b = next();
+        const length = next() % (writer.limit + 1), kind = next() % 7, a = next(), b = next();
         const first = Uint8Array.from({ length: next() % (length + 1) }, () => next() & 255);
         const second = Uint16Array.from({ length: (length - first.length) >> 1 }, () => next() & 0xFFFF);
         if (writer.push(kind, a, b, first, second)) {
@@ -40,10 +40,49 @@ test("entries come out whole and in order around the end of the buffer", () => {
   }
 });
 
-test("an entry the queue can never hold is refused and the queue stays usable", () => {
+test("an entry up to the limit fits an empty queue wherever its head stands", () => {
+  for (const size of [64, 136, 1024]) {
+    const sab = new SharedArrayBuffer(size);
+    const writer = new SharedRing(sab, 0, size), reader = new SharedRing(sab, 0, size);
+    assert.equal(writer.limit, ((size - 16) >> 1) - 16);
+    const largest = new Uint8Array(writer.limit).fill(9);
+    // Walk the head through every position with eight-byte entries.
+    for (let step = 0; step < size; step++) {
+      assert.equal(writer.push(7, step, 0, largest), true, `${size} at ${step}`);
+      const entry = reader.pop();
+      assert.deepEqual([entry.kind, entry.a, entry.length], [7, step, writer.limit]);
+      reader.release();
+      assert.equal(writer.push(1, 0, 0, new Uint8Array(1)), true);
+      assert.equal(reader.pop().length, 1);
+      reader.release();
+    }
+  }
+});
+
+test("a batch over the limit travels in pieces", () => {
+  const sab = new SharedArrayBuffer(1024);
+  const writer = new SharedRing(sab, 0, 1024), reader = new SharedRing(sab, 0, 1024);
+  const next = random(3);
+  for (const length of [0, 1, writer.limit - 1, writer.limit, writer.limit + 1, 3 * writer.limit, 20000]) {
+    const batch = Uint8Array.from({ length }, () => next() & 255), pieces = split(batch, writer.limit), got = [];
+    assert.equal(pieces.length, Math.max(1, Math.ceil(length / writer.limit)));
+    if (pieces.length === 1) assert.equal(pieces[0], batch);
+    pieces.forEach((piece, index) => {
+      assert.equal(writer.push(index + 1 < pieces.length ? LINK.PART : LINK.RECORDS, 0, 0, piece), true);
+      // The reader frees a piece before the next one needs its room.
+      const entry = reader.pop();
+      assert.equal(entry.kind, index + 1 < pieces.length ? LINK.PART : LINK.RECORDS);
+      got.push(new Uint8Array(sab, entry.offset, entry.length).slice());
+      reader.release();
+    });
+    assert.deepEqual(join(got), batch);
+  }
+});
+
+test("an entry over the limit is an error and the queue stays usable", () => {
   const sab = new SharedArrayBuffer(256);
   const writer = new SharedRing(sab, 0, 256), reader = new SharedRing(sab, 0, 256);
-  assert.equal(writer.push(1, 0, 0, new Uint8Array(240)), false);
+  assert.throws(() => writer.push(1, 0, 0, new Uint8Array(writer.limit + 1)), RangeError);
   assert.equal(reader.pop(), null);
   assert.equal(writer.push(1, 2, 3, new Uint8Array([4, 5, 6])), true);
   const entry = reader.pop();
@@ -62,6 +101,8 @@ test("popped entries stay intact until released", () => {
   assert.deepEqual(bytes(reader, first), Array(40).fill(1));
   assert.deepEqual(bytes(reader, second), Array(24).fill(2));
   reader.release();
+  // The release came after the refused push: the writer must not sleep on it.
+  assert.equal(writer.waitForRoom(2000), "not-equal");
   assert.equal(writer.push(3, 0, 0, new Uint8Array(40).fill(3)), true);
   assert.deepEqual(bytes(reader, reader.pop()), Array(40).fill(3));
 });
@@ -80,7 +121,10 @@ test("a link carries both directions between two threads", async () => {
         while ((entry = link.toOwner.pop())) {
           worked = true; done++;
           const reply = new Uint8Array(workerData.sab, entry.offset, entry.length).slice().reverse();
-          while (!link.toMain.push(entry.kind, entry.b, entry.a, reply)) link.toMain.waitForRoom(10);
+          for (let waits = 0; !link.toMain.push(entry.kind, entry.b, entry.a, reply); waits++) {
+            if (waits === 3000) throw new Error("No room for a reply");
+            link.toMain.waitForRoom(10);
+          }
         }
         link.toOwner.release();
         if (!worked) link.toOwner.wait(seen, 1000);
@@ -104,7 +148,10 @@ test("a link carries both directions between two threads", async () => {
       const data = Array.from({ length: next() % 3000 }, () => next() & 255);
       const item = { kind: 1 + next() % 3, a: next(), b: next(), data };
       // A full queue either way empties as both sides keep reading.
-      while (!link.toOwner.push(item.kind, item.a, item.b, Uint8Array.from(data))) { receive(); link.toOwner.waitForRoom(10); waits++; }
+      for (const started = Date.now(); !link.toOwner.push(item.kind, item.a, item.b, Uint8Array.from(data)); waits++) {
+        assert(Date.now() - started < 30000, "The other thread must make room");
+        receive(); link.toOwner.waitForRoom(10);
+      }
       sent.push(item);
       if (i % 64 === 0) { receive(); await null; }
     }
@@ -177,6 +224,57 @@ test("a report of another epoch is left to its message", () => {
   receiver.message(stale, 3, apply);
   assert.deepEqual(applied, [2]);
   assert.deepEqual(receiver.stats, { shared: 0, inField: 0, messages: 1 });
+  // Its message was seen all the same: the queue delivers the next report.
+  sender.report(3, { buttons: 4 });
+  receiver.take(3, apply, true);
+  assert.deepEqual(applied, [2, 4]);
+});
+
+test("a report the queue missed keeps the reports after it for their messages", () => {
+  const { sender, receiver, applied, apply } = inputs();
+  // The receiver reads nothing while the queue fills: the last reports
+  // travel by message only.
+  const messages = Array.from({ length: 400 }, (_, buttons) => sender.report(1, { buttons, port2Buttons: 0 }));
+  receiver.take(1, apply, true);
+  const queued = applied.length;
+  assert(queued > 50 && queued < 400, String(queued));
+  // The queue has room again, and a field in progress reads it before the
+  // messages of the reports it missed arrive.
+  const later = [400, 401].map(buttons => sender.report(1, { buttons, port2Buttons: 0 }));
+  receiver.take(1, apply, true);
+  assert.equal(applied.length, queued);
+  for (const message of [...messages, ...later]) receiver.message(message, 1, apply);
+  assert.deepEqual(applied, Array.from({ length: 402 }, (_, buttons) => buttons));
+  // The queue delivers again once the messages have caught up.
+  sender.report(1, { buttons: 402 });
+  receiver.take(1, apply, true);
+  assert.equal(applied.at(-1), 402);
+  assert.deepEqual(receiver.stats, { shared: queued + 1, inField: queued + 1, messages: 402 - queued });
+});
+
+test("a report for a reset this side has not reached is not lost to a field of the old machine", () => {
+  const { sender, receiver, applied, apply } = inputs();
+  const early = sender.report(2, { buttons: 1 });
+  const next = sender.report(2, { buttons: 2 });
+  // A field of the old machine reads the queue, then the reset happens,
+  // then the messages arrive.
+  receiver.take(1, apply, true);
+  receiver.message(early, 2, apply);
+  receiver.take(2, apply, true);
+  receiver.message(next, 2, apply);
+  assert.deepEqual(applied, [1, 2]);
+});
+
+test("a receiver made later starts from the sender's serial", () => {
+  const sender = new InputSender(true), applied = [], apply = input => applied.push(input.buttons);
+  const first = new InputReceiver();
+  first.message(sender.report(1, { buttons: 1 }), 1, apply);
+  const { inputs: sab, inputSerial } = sender.handOver();
+  const receiver = new InputReceiver(sab, inputSerial);
+  sender.report(1, { buttons: 2 });
+  receiver.take(1, apply, true);
+  assert.deepEqual(applied, [1, 2]);
+  assert.deepEqual(receiver.stats, { shared: 1, inField: 1, messages: 0 });
 });
 
 test("a full queue leaves reports to their messages", () => {

@@ -1,6 +1,6 @@
 // One-way queue of whole entries in shared memory, for one writer thread
 // and one reader thread. An entry is never split: the reader gets a view
-// of the shared bytes, valid until its next call.
+// of the shared bytes, valid until it releases the entry.
 const HEAD = 0, TAIL = 1, BELL = 2, HEADER = 16, WRAP = 0xFFFFFFFF;
 export class SharedRing {
   // `sab` holds the queue from `offset` for `bytes` bytes; both multiples of 8.
@@ -11,16 +11,21 @@ export class SharedRing {
     this.base = offset + HEADER;
     this.size = bytes - HEADER;
     this.head = Atomics.load(this.state, HEAD);
-    this.tail = Atomics.load(this.state, TAIL);
+    this.tail = this.freed = Atomics.load(this.state, TAIL);
+    // The most bytes one entry may carry. A whole entry up to half the
+    // buffer fits an empty queue wherever its head stands; a larger one
+    // could be refused for ever, so its sender splits it.
+    this.limit = (this.size >> 1) - 16;
   }
   // Writer. Appends `kind`, two words and the bytes of `parts` (typed arrays)
-  // as one entry. False when the queue has no room for it.
+  // as one entry. False when the queue has no room for it yet; an entry
+  // over the limit is an error.
   push(kind, a, b, ...parts) {
     let length = 0;
     for (const part of parts) length += part.byteLength;
+    if (length > this.limit) throw new RangeError("Entry exceeds its queue's limit");
     const need = 16 + ((length + 7) & ~7);
-    if (need > this.size - 8) return false;
-    const tail = Atomics.load(this.state, TAIL);
+    const tail = this.freed = Atomics.load(this.state, TAIL);
     let head = this.head;
     const room = from => (tail > from ? tail - from : this.size - from + tail) - 8;
     if (this.size - head < need) {
@@ -62,8 +67,9 @@ export class SharedRing {
     Atomics.store(this.state, TAIL, this.tail);
     Atomics.notify(this.state, TAIL);
   }
-  // Writer. Sleeps until the reader has freed entries, or `ms` have passed.
-  waitForRoom(ms) { return Atomics.wait(this.state, TAIL, Atomics.load(this.state, TAIL), ms); }
+  // Writer. Sleeps until the reader has freed entries since the push that
+  // found no room, or `ms` have passed.
+  waitForRoom(ms) { return Atomics.wait(this.state, TAIL, this.freed, ms); }
   // Reader. Sleeps until the writer has appended since `seen`, a value of
   // bell(), or `ms` have passed.
   bell() { return Atomics.load(this.state, BELL); }
@@ -76,7 +82,10 @@ export class SharedRing {
 // progress at its yields, so one that arrives before the guest collects its
 // pads in that field is seen there, not a field later. Each report travels
 // both ways with a serial number and is applied once, in order, from
-// whichever arrives first; a full queue leaves a report to its message.
+// whichever arrives first. The queue delivers a report only as the direct
+// successor of the last one seen: a report the queue could not hold, or one
+// of an epoch this side has not reached, waits for its message, and so does
+// every report after it until then.
 const INPUTS = 1 << 14, encoder = new TextEncoder(), decoder = new TextDecoder();
 export const inputsAvailable = () => globalThis.crossOriginIsolated === true && typeof SharedArrayBuffer === "function";
 export class InputSender {
@@ -85,28 +94,33 @@ export class InputSender {
     this.sab = shared ? new SharedArrayBuffer(INPUTS) : undefined;
     this.ring = shared ? new SharedRing(this.sab, 0, INPUTS) : null;
   }
+  // What the receiver is made from: the queue and the last serial sent.
+  handOver() { return { inputs: this.sab, inputSerial: this.serial }; }
   // The message to post for `input`, after queueing it.
   report(epoch, input) {
     const serial = ++this.serial;
-    this.ring?.push(1, epoch, serial, encoder.encode(JSON.stringify(input)));
+    if (this.ring) {
+      const bytes = encoder.encode(JSON.stringify(input));
+      if (bytes.length <= this.ring.limit) this.ring.push(1, epoch, serial, bytes);
+    }
     return { type: "input", epoch, serial, input };
   }
 }
 export class InputReceiver {
-  constructor(sab) {
+  // `serial` is the sender's when it handed over `sab`.
+  constructor(sab, serial = 0) {
     this.ring = sab ? new SharedRing(sab, 0, INPUTS) : null;
-    this.serial = 0;
+    this.serial = serial;
     this.stats = { shared: 0, inField: 0, messages: 0 };
   }
-  // The queued reports of `epoch` not applied yet, in order; `inField` when
-  // a field in progress asks. A report of an epoch this side has not reached
-  // is left to its message, as before.
+  // The queued reports of `epoch` that follow the last one seen, in order;
+  // `inField` when a field in progress asks.
   take(epoch, apply, inField = false) {
     if (!this.ring) return;
     let entry, taken = false;
     while ((entry = this.ring.pop())) {
       taken = true;
-      if (entry.a !== epoch || entry.b <= this.serial) continue;
+      if (entry.b !== this.serial + 1 || entry.a !== epoch) continue;
       const input = JSON.parse(decoder.decode(new Uint8Array(this.ring.sab, entry.offset, entry.length).slice()));
       this.serial = entry.b; this.stats.shared++;
       if (inField) this.stats.inField++;
@@ -116,8 +130,9 @@ export class InputReceiver {
   }
   // A report's message, unless the queue already delivered it.
   message(data, epoch, apply) {
-    if (data.epoch !== epoch || data.serial <= this.serial) return;
+    if (data.serial <= this.serial) return;
     if (data.serial) this.serial = data.serial;
+    if (data.epoch !== epoch) return;
     this.stats.messages++;
     apply(data.input);
   }
@@ -125,8 +140,24 @@ export class InputReceiver {
 
 // The Sound link of relaxed playback (sound-client.js, sound-worker.js):
 // Main's records and requests one way, the owner's output and state back.
+// PART is the beginning of a batch of records too large for one entry.
 export const LINK = { toOwner: 1 << 20, toMain: 1 << 22,
-  RECORDS: 1, FINISH: 2, END: 3, PCM: 1, STATE: 2, ERROR: 3 };
+  RECORDS: 1, FINISH: 2, END: 3, PART: 4, PCM: 1, STATE: 2, ERROR: 3 };
+// A batch of bytes as pieces no longer than `limit`, and back.
+export function split(bytes, limit) {
+  const pieces = [];
+  let at = 0;
+  for (; bytes.length - at > limit; at += limit) pieces.push(bytes.subarray(at, at + limit));
+  pieces.push(at ? bytes.subarray(at) : bytes);
+  return pieces;
+}
+export function join(pieces) {
+  let length = 0, at = 0;
+  for (const piece of pieces) length += piece.length;
+  const bytes = new Uint8Array(length);
+  for (const piece of pieces) { bytes.set(piece, at); at += piece.length; }
+  return bytes;
+}
 export const sharedMemoryAvailable = () => globalThis.crossOriginIsolated === true
   && typeof SharedArrayBuffer === "function" && typeof Atomics?.wait === "function";
 export const createLink = () => new SharedArrayBuffer(LINK.toOwner + LINK.toMain);

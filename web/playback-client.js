@@ -104,13 +104,13 @@ export class PlaybackClient {
       // without it.
       try {
         if (!displayCanvas) throw null;
-        this.worker.postMessage({ type: "presentation", port: channel.port2, canvas: displayCanvas, persistSaves, inputs: this.inputs.sab },
+        this.worker.postMessage({ type: "presentation", port: channel.port2, canvas: displayCanvas, persistSaves, ...this.inputs.handOver() },
           [channel.port2, displayCanvas]);
       } catch (error) {
         if (error) onDisplay({ state: "unavailable", reason: String(error?.message ?? error) });
-        this.worker.postMessage({ type: "presentation", port: channel.port2, persistSaves, inputs: this.inputs.sab }, [channel.port2]);
+        this.worker.postMessage({ type: "presentation", port: channel.port2, persistSaves, ...this.inputs.handOver() }, [channel.port2]);
       }
-    } else this.worker.postMessage({ type: "presentation", persistSaves, inputs: this.inputs.sab });
+    } else this.worker.postMessage({ type: "presentation", persistSaves, ...this.inputs.handOver() });
   }
   fail(error, notify = true) {
     if (this.error) return;

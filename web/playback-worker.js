@@ -313,7 +313,7 @@ function snapshot() {
     audioGenerated: machine.audio_generated(), audioDropped: machine.audio_dropped(),
     width: lastSize[0], height: lastSize[1], pendingFrames: pending.size, pendingRenderFrames: video.pending.size, peakPendingFrames,
     coreHashes: machine.loop_state_hashes ? [...machine.loop_state_hashes()] : null,
-    soundTransport: { ...sound.stats, disabled: sound.disabled, shared: Boolean(sound.link),
+    soundTransport: { ...sound.stats, disabled: sound.disabled, shared: Boolean(sound.link && !sound.remoteFailure),
       remote: machine.remote_sound_stats ? [...machine.remote_sound_stats()] : null },
     inputTransport: { ...inputs.stats },
   };
@@ -542,7 +542,7 @@ async function dispatch(data) {
 }
 self.onmessage = ({ data }) => {
   if (data.type === "presentation") {
-    inputs = new InputReceiver(data.inputs);
+    inputs = new InputReceiver(data.inputs, data.inputSerial);
     resolvePresentation({ port: data.port, canvas: data.canvas, persistSaves: data.persistSaves });
     return;
   }

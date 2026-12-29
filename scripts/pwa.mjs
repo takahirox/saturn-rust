@@ -219,8 +219,9 @@ async function sharedSound(page, rom, polls) {
         for (let i = 0; i < 8; i++) { await timed(client.advance(8, { inspect: false })); compare(await timed(client.inspect())); }
         const from = fields;
         await timed(client.play({ paced: false }));
-        while (fields < from + 96) {
+        for (const started = performance.now(); fields < from + 96;) {
           if (failure) throw failure;
+          if (performance.now() - started > 15000) throw new Error("The player stopped producing fields");
           client.setInput({ buttons: 0, port2Buttons: 0 }); reports++;
           await new Promise(resolve => setTimeout(resolve, 1));
         }
@@ -343,14 +344,18 @@ export async function pwa(browser, base, mount, assets) {
     await observer.goto(new URL("/", base).href);
     await observer.evaluate(async scope => {
       const { waiting } = await navigator.serviceWorker.getRegistration(scope);
-      window.activated = new Promise(resolve => {
-        const check = () => { if (waiting.state === "activated") resolve(); };
+      window.activated = new Promise((resolve, reject) => {
+        const check = () => {
+          if (waiting.state === "activated") resolve();
+          else if (waiting.state === "redundant") reject(new Error("The waiting release was discarded"));
+        };
         waiting.addEventListener("statechange", check);
         check();
       });
     }, base);
     await pauseAndClose(playing);
-    await observer.evaluate(() => window.activated);
+    await observer.evaluate(() => Promise.race([window.activated,
+      new Promise((_, reject) => setTimeout(() => reject(new Error("The waiting release did not take over")), 30000))]));
     await observer.close();
 
     const updated = await bootOffline(context, base + "index.html", 3);

@@ -1,6 +1,6 @@
 // Exclusive original-Rust Sound owner. Each MessageChannel task computes a bounded prefix.
 import init, { SoundDeltaOwner, RemoteSoundOwner } from "./pkg/saturn_rust.js";
-import { LINK, openLink } from "./shared-ring.js";
+import { LINK, openLink, join } from "./shared-ring.js";
 const clock = words => BigInt(words[0]) | BigInt(words[1]) << 32n;
 const pumpChannel = new MessageChannel();
 let actor = null, owned = false, job = 0, end = 0n, first = true, finished = false;
@@ -47,9 +47,18 @@ let link = null, broken = false;
 const AHEAD_CHUNK = 16;
 const text = new TextEncoder();
 function refuse(error) {
-  broken = true;
+  broken = true; parts = [];
   link.toMain.push(LINK.ERROR, 0, 0, text.encode(String(error?.message ?? error).slice(0, 1024)));
 }
+// Main empties its queue at every yield of its field and while it waits.
+function reply(kind, a, b, ...data) {
+  for (let waits = 0; !link.toMain.push(kind, a, b, ...data);) {
+    if (waits === 50) throw new Error("Remote Sound output queue is full");
+    if (link.toMain.waitForRoom(100) === "timed-out") waits++;
+  }
+}
+// The beginning of a batch that came in several entries.
+let parts = [];
 function serve() {
   let ahead = false;
   for (;;) {
@@ -60,23 +69,24 @@ function serve() {
       if (entry.kind === LINK.END) { link.toOwner.release(); if (!broken) runAhead(); return; }
       if (broken) { if (entry.kind === LINK.FINISH) refuse("Remote Sound owner failed"); continue; }
       try {
-        if (entry.kind === LINK.RECORDS) {
-          remote.receive(new Uint8Array(link.sab, entry.offset, entry.length));
+        if (entry.kind === LINK.PART) {
+          // Free it at once: the rest of the batch needs the room.
+          parts.push(new Uint8Array(link.sab, entry.offset, entry.length).slice());
+          link.toOwner.release();
+        } else if (entry.kind === LINK.RECORDS) {
+          const records = new Uint8Array(link.sab, entry.offset, entry.length);
+          remote.receive(parts.length ? join([...parts.splice(0), records]) : records);
           const pcm = remote.take_pcm();
           if (pcm.length) {
             const interval = remote.interval();
-            // Main empties this queue at every yield of its field.
-            for (let waits = 0; !link.toMain.push(LINK.PCM, Number(interval & 0xFFFFFFFFn), Number(interval >> 32n), pcm); waits++) {
-              if (waits === 50) throw new Error("Remote Sound output queue is full");
-              link.toMain.waitForRoom(100);
-            }
+            reply(LINK.PCM, Number(interval & 0xFFFFFFFFn), Number(interval >> 32n), pcm);
           }
           ahead = true;
         } else {
           const at = BigInt(entry.a) | BigInt(entry.b) << 32n;
           const job = new Uint32Array(link.sab, entry.offset, 1)[0];
           const packet = remote.finish(at), pcm = remote.take_pcm();
-          if (!link.toMain.push(LINK.STATE, job, pcm.byteLength, pcm, packet)) throw new Error("Remote Sound state exceeds its queue");
+          reply(LINK.STATE, job, pcm.byteLength, pcm, packet);
         }
       } catch (error) { refuse(error); }
     }
@@ -91,7 +101,7 @@ function serve() {
 }
 function relaxed(data) {
   try {
-    if (data.type==="remote-shared") { link = openLink(data.sab); broken = false; return; }
+    if (data.type==="remote-shared") { link = openLink(data.sab); broken = false; parts = []; return; }
     if (data.type==="remote-serve") { serve(); return; }
     if (data.type==="remote-records") {
       remote.receive(data.records);
@@ -106,7 +116,7 @@ function relaxed(data) {
       self.postMessage({type:"remote-state",job:data.job,pcmReplies,pcm,packet},[pcm.buffer,packet.buffer]);
     } else {
       remote.free(); remote=new RemoteSoundOwner(); pcmReplies=0;
-      if (data.sab) { link = openLink(data.sab); broken = false; }
+      if (data.sab) { link = openLink(data.sab); broken = false; parts = []; }
     }
   } catch(error) { self.postMessage({type:"remote-error",message:String(error?.message??error).slice(0,1024)}); }
 }
