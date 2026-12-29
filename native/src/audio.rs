@@ -17,6 +17,10 @@ const CAPACITY: usize = 1 << 14;
 /// Frames queued before playout starts, and the depth playout holds: 54 ms,
 /// half of the browser player's reserve.
 pub const RESERVE: usize = 2400;
+/// A queue this deep is cut back to the reserve at once: after a stall the
+/// board makes up its fields, and the rate change alone would leave the
+/// sound late for seconds per field.
+const TRIM: usize = RESERVE + 4 * 735;
 /// The largest rate change, as a fraction.
 const NUDGE: f64 = 0.005;
 
@@ -26,7 +30,10 @@ pub struct Queue {
     read: AtomicUsize,
     write: AtomicUsize,
     pub underruns: AtomicU64,
+    /// Frames refused because the queue was full.
     pub dropped: AtomicU64,
+    /// Frames skipped to bring a deep queue back to the reserve.
+    pub trimmed: AtomicU64,
 }
 
 impl Queue {
@@ -37,6 +44,7 @@ impl Queue {
             write: AtomicUsize::new(0),
             underruns: AtomicU64::new(0),
             dropped: AtomicU64::new(0),
+            trimmed: AtomicU64::new(0),
         })
     }
 
@@ -94,6 +102,15 @@ impl Output {
             .build_output_stream(
                 config,
                 move |output: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                    let deep = source.frames();
+                    if deep > TRIM {
+                        let read = source.read.load(Relaxed);
+                        source
+                            .read
+                            .store(read.wrapping_add(deep - RESERVE), Release);
+                        source.trimmed.fetch_add((deep - RESERVE) as u64, Relaxed);
+                        level = RESERVE as f64;
+                    }
                     level += (source.frames() as f64 - level) * 0.05;
                     let nudge =
                         ((level - RESERVE as f64) / RESERVE as f64 * 0.02).clamp(-NUDGE, NUDGE);
@@ -114,12 +131,20 @@ impl Output {
                         }
                         let read = source.read.load(Relaxed);
                         let (a, b) = (source.frame(read), source.frame(read.wrapping_add(1)));
-                        for (sample, (a, b)) in frame.iter_mut().zip(a.into_iter().zip(b)) {
-                            *sample = (a + (b - a) * phase as f32) * volume;
+                        let at = phase as f32;
+                        let stereo = [a[0] + (b[0] - a[0]) * at, a[1] + (b[1] - a[1]) * at];
+                        if let [mono] = frame {
+                            *mono = (stereo[0] + stereo[1]) * 0.5 * volume;
+                        } else {
+                            // Further channels stay silent.
+                            for (sample, value) in frame.iter_mut().zip(stereo) {
+                                *sample = value * volume;
+                            }
                         }
                         phase += step;
                         let whole = (phase as usize).min(queued - 1);
-                        phase -= whole as f64;
+                        // Never beyond the last queued frame.
+                        phase = (phase - whole as f64).min(1.0);
                         source.read.store(read.wrapping_add(whole), Release);
                     }
                 },

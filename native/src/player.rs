@@ -15,7 +15,7 @@ use saturn_rust::{
 use std::{
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering::Relaxed},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed},
         mpsc::{self, Receiver, Sender, TryRecvError},
     },
     thread,
@@ -69,11 +69,15 @@ pub struct Options {
     pub immediate: bool,
     /// Ask the scheduler for deadline timing on the board thread.
     pub deadlines: bool,
-    /// Where the console's backup memory and clock are kept.
-    pub save: Option<std::path::PathBuf>,
+    /// Where the console's backup memory and clock are kept, and when the
+    /// file that was restored had been written.
+    pub save: Option<(std::path::PathBuf, u64)>,
+    /// Keep every field's times for the report.
+    pub report: bool,
 }
 
-const SAVE_MAGIC: &[u8; 8] = b"SATSAVE1";
+const SAVE_MAGIC: &[u8; 8] = b"SATSAVE2";
+const FNV_START: u64 = 0xCBF2_9CE4_8422_2325;
 
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
@@ -83,34 +87,48 @@ fn now_ms() -> u64 {
 
 /// Install a save file's backup memory and clock in a machine that has not
 /// been reset yet, as the browser player does with its stored console.
-pub fn restore(machine: &mut Machine, path: &std::path::Path) -> Result<(), String> {
+/// Returns the time the file was written, which a later one is not before.
+pub fn restore(machine: &mut Machine, path: &std::path::Path) -> Result<u64, String> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
         Err(error) => return Err(error.to_string()),
     };
     let battery = saturn_rust::smpc::BATTERY_SNAPSHOT_SIZE;
-    if bytes.len() < 16 + battery || &bytes[..8] != SAVE_MAGIC {
-        return Err(format!(
-            "{} is not a save file of this player",
-            path.display()
-        ));
+    let refuse = || format!("{} is not a save file of this player", path.display());
+    if bytes.len() < 24 + battery || &bytes[..8] != SAVE_MAGIC {
+        return Err(refuse());
+    }
+    let (bytes, sum) = bytes.split_at(bytes.len() - 8);
+    let mut hash = FNV_START;
+    fnv(&mut hash, bytes);
+    if sum != hash.to_le_bytes() {
+        return Err(refuse());
     }
     let anchor = u64::from_le_bytes(bytes[8..16].try_into().unwrap());
-    machine.restore_smpc_battery(&bytes[16..16 + battery], now_ms().saturating_sub(anchor))?;
     machine
         .import_backup_ram(&bytes[16 + battery..])
-        .map_err(|error| format!("{error:?}"))
+        .map_err(|error| format!("{error:?}"))?;
+    machine.restore_smpc_battery(&bytes[16..16 + battery], now_ms().saturating_sub(anchor))?;
+    Ok(anchor)
 }
 
 /// The whole file is written beside the old one and then takes its name.
-fn store(machine: &Machine, path: &std::path::Path) -> Result<(), String> {
+/// The host clock stepping back does not take the console's back.
+fn store(machine: &Machine, path: &std::path::Path, anchor: &mut u64) -> Result<(), String> {
+    use std::io::Write as _;
+    *anchor = now_ms().max(*anchor);
     let mut bytes = SAVE_MAGIC.to_vec();
-    bytes.extend_from_slice(&now_ms().to_le_bytes());
+    bytes.extend_from_slice(&anchor.to_le_bytes());
     bytes.extend_from_slice(&machine.export_smpc_battery());
     bytes.extend_from_slice(machine.backup_ram());
-    let partial = path.with_extension("partial");
-    std::fs::write(&partial, bytes)
+    let mut hash = FNV_START;
+    fnv(&mut hash, &bytes);
+    bytes.extend_from_slice(&hash.to_le_bytes());
+    let mut partial = path.as_os_str().to_owned();
+    partial.push(".partial");
+    std::fs::File::create(&partial)
+        .and_then(|mut file| file.write_all(&bytes).and_then(|()| file.sync_all()))
         .and_then(|()| std::fs::rename(&partial, path))
         .map_err(|error| format!("{}: {error}", path.display()))
 }
@@ -174,18 +192,25 @@ fn foreground() {
 /// Ask for timers and wake-ups that are not coalesced with others': the
 /// scheduler's class for work with deadlines. `computation` of every
 /// `period` is what the thread says it needs.
-fn deadlines(period: Duration, computation: Duration) {
+/// `None` returns the thread to ordinary time sharing: a thread that
+/// computes without pause, as unpaced playback does, has no deadlines.
+fn deadlines(timing: Option<(Duration, Duration)>) {
     #[cfg(target_os = "macos")]
     {
         unsafe extern "C" {
+            static mach_task_self_: u32;
             fn mach_thread_self() -> u32;
+            fn mach_port_deallocate(task: u32, name: u32) -> i32;
             fn mach_timebase_info(info: *mut [u32; 2]) -> i32;
             fn thread_policy_set(thread: u32, flavor: u32, policy: *const u32, count: u32) -> i32;
         }
+        const THREAD_STANDARD_POLICY: u32 = 1;
         const THREAD_TIME_CONSTRAINT_POLICY: u32 = 2;
         let mut base = [0u32; 2];
         // SAFETY: `base` is a `mach_timebase_info_data_t`; the policy is the
-        // four words of a `thread_time_constraint_policy_data_t`.
+        // four words of a `thread_time_constraint_policy_data_t`, or none
+        // for the standard policy. `mach_thread_self` adds a reference to
+        // the thread's port, which is given back.
         unsafe {
             if mach_timebase_info(&mut base) != 0 || base[0] == 0 {
                 return;
@@ -193,18 +218,27 @@ fn deadlines(period: Duration, computation: Duration) {
             let ticks = |time: Duration| {
                 (time.as_nanos() as u64 * u64::from(base[1]) / u64::from(base[0])) as u32
             };
-            let policy = [ticks(period), ticks(computation), ticks(period), 1];
-            thread_policy_set(
-                mach_thread_self(),
-                THREAD_TIME_CONSTRAINT_POLICY,
-                policy.as_ptr(),
-                4,
-            );
+            let thread = mach_thread_self();
+            match timing {
+                Some((period, computation)) => {
+                    let policy = [ticks(period), ticks(computation), ticks(period), 1];
+                    thread_policy_set(thread, THREAD_TIME_CONSTRAINT_POLICY, policy.as_ptr(), 4);
+                }
+                None => {
+                    thread_policy_set(thread, THREAD_STANDARD_POLICY, [0u32; 1].as_ptr(), 0);
+                }
+            }
+            mach_port_deallocate(mach_task_self_, thread);
         }
     }
     #[cfg(not(target_os = "macos"))]
-    let _ = (period, computation);
+    let _ = timing;
 }
+
+/// A field's period, and the half of it the scheduler grants at the least
+/// (`mach/thread_policy.h`: a smaller computation is raised to that).
+const DEADLINES: Option<(Duration, Duration)> =
+    Some((Duration::from_micros(16_700), Duration::from_micros(8_350)));
 
 enum ToOwner {
     Records(Vec<u8>),
@@ -265,6 +299,9 @@ pub struct VideoField {
     produced: Instant,
 }
 
+/// Fields the video thread may have before it: the board waits beyond.
+const MAX_PENDING_FIELDS: usize = 2;
+
 /// What the video thread shows its frames on.
 pub struct Display {
     pub instance: wgpu::Instance,
@@ -290,6 +327,7 @@ fn video_thread(
     meter: Arc<Meter>,
     log: Arc<Mutex<VideoLog>>,
     measuring: Arc<AtomicBool>,
+    pending: Arc<AtomicUsize>,
 ) {
     foreground();
     let fail = |message: String| log.lock().unwrap().error = Some(message);
@@ -318,6 +356,7 @@ fn video_thread(
         // Fields that arrived together: all are composed, the last is shown.
         let mut batch = vec![first];
         batch.extend(fields.try_iter());
+        pending.fetch_sub(batch.len(), Relaxed);
         let mut undeveloped = None;
         for field in &batch {
             for chunk in &field.chunks {
@@ -328,6 +367,9 @@ fn video_thread(
             while let Some(captured) = renderer.take_captured_field() {
                 let composed = compositor.compose(&captured);
                 undeveloped = composed.then_some(captured.fresh);
+                if !measuring.load(Relaxed) {
+                    continue;
+                }
                 let mut log = log.lock().unwrap();
                 for row in &captured.rows {
                     match row & 3 {
@@ -340,7 +382,7 @@ fn video_thread(
         }
         let slot =
             undeveloped.and_then(|fresh| screen.develop(&compositor, fresh, renderer.frames()));
-        let shown = Instant::now();
+        let mut waited = Duration::ZERO;
         if let (Some(slot), Some(surface), Some(format), Some(frame)) =
             (slot, &display.surface, format, screen.size())
         {
@@ -366,8 +408,13 @@ fn video_thread(
                 );
                 configured = size;
             }
+            // Taking the next texture is where the display's refresh is
+            // waited for, which is not work; drawing on it is.
+            let taking = Instant::now();
+            let texture = surface.get_current_texture();
+            waited = taking.elapsed();
             if let wgpu::CurrentSurfaceTexture::Success(texture)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(texture) = surface.get_current_texture()
+            | wgpu::CurrentSurfaceTexture::Suboptimal(texture) = texture
             {
                 let view = texture.texture.create_view(&Default::default());
                 screen.show(&compositor, slot, &view, format, size, gpu::Filter::Clean);
@@ -380,16 +427,28 @@ fn video_thread(
         if let Some(error) = compositor.error() {
             return fail(error);
         }
-        // Waiting for the display's refresh is not work.
-        meter.add(shown - start);
+        meter.add((end - start).saturating_sub(waited));
         if measuring.load(Relaxed) {
             let mut log = log.lock().unwrap();
-            log.show += (end - shown).as_nanos() as u64;
-            log.shown.push(end);
-            log.latency
-                .push((end - batch.last().unwrap().produced).as_nanos() as u64);
+            log.show += waited.as_nanos() as u64;
+            if options.report {
+                log.shown.push(end);
+                log.latency
+                    .push((end - batch.last().unwrap().produced).as_nanos() as u64);
+            }
         }
     }
+}
+
+/// Why the owner's thread ended: its own words if it left any.
+fn owner_failure(answers: &Receiver<FromOwner>) -> String {
+    answers
+        .try_iter()
+        .find_map(|answer| match answer {
+            FromOwner::Failed(error) => Some(error),
+            _ => None,
+        })
+        .unwrap_or_else(|| "The sound owner stopped".to_string())
 }
 
 fn fnv(hash: &mut u64, bytes: &[u8]) {
@@ -417,13 +476,12 @@ pub fn run(
     sound: Option<Arc<audio::Queue>>,
 ) -> Result<Report, String> {
     foreground();
-    if options.deadlines && options.paced {
-        deadlines(Duration::from_micros(16_700), Duration::from_micros(4_000));
-    }
+    let mut timed = false;
     let owner_meter = Arc::new(Meter::default());
     let video_meter = Arc::new(Meter::default());
     let video_log = Arc::new(Mutex::new(VideoLog::default()));
     let measuring = Arc::new(AtomicBool::new(false));
+    let pending = Arc::new(AtomicUsize::new(0));
     let mut inline = RemoteOwner::default();
     let link = (options.owner == Owner::Thread).then(|| {
         let (to_owner, records) = mpsc::channel();
@@ -437,22 +495,25 @@ pub fn run(
     });
     if options.owner != Owner::Local {
         machine.set_remote_sound(true);
-        // The browser player's settings (web/sound-client.js).
+        // The library's own settings, which the browser player uses too.
         machine.configure_remote_sound(16384, 32768);
     }
     let video = display
         .filter(|_| options.video != Video::None)
         .map(|display| {
             let (to_video, fields) = mpsc::channel();
-            let (options, meter, log, measuring) = (
+            let (options, meter, log, measuring, pending) = (
                 options.clone(),
                 video_meter.clone(),
                 video_log.clone(),
                 measuring.clone(),
+                pending.clone(),
             );
             let thread = thread::Builder::new()
                 .name("video".into())
-                .spawn(move || video_thread(fields, display, options, meter, log, measuring))
+                .spawn(move || {
+                    video_thread(fields, display, options, meter, log, measuring, pending)
+                })
                 .unwrap();
             (to_video, thread)
         });
@@ -462,23 +523,32 @@ pub fn run(
     let mut reference = options.digest.then(Renderer::default);
     let mut route = options.route.iter().copied().peekable();
     let mut routed = None;
-    let (mut video_digest, mut sound_digest, mut sound_frames) =
-        (0xCBF2_9CE4_8422_2325u64, 0xCBF2_9CE4_8422_2325u64, 0u64);
+    let (mut video_digest, mut sound_digest, mut sound_frames) = (FNV_START, FNV_START, 0u64);
     let mut due = Instant::now();
+    let mut was_paced = options.paced;
     let mut previous_completion = due;
     // The measured window.
     let (mut work, mut hold, mut holds, mut cpu, mut spun) = (0u64, 0u64, 0u64, 0u64, 0u64);
     let mut starts = Vec::new();
     let mut window = None;
     let mut instructions = Vec::new();
+    let (mut measured, mut total) = (0u64, (0u64, 0u64));
     let mut field = 0u64;
     let mut failure = None;
     let mut saved = (machine.backup_revision(), machine.smpc_battery_revision());
+    let mut anchor = options.save.as_ref().map_or(0, |(_, written)| *written);
     'fields: loop {
         if controls.quit.load(Relaxed) || options.fields == Some(field) {
             break;
         }
-        if video_log.lock().unwrap().error.is_some() {
+        if video_log.lock().is_ok_and(|log| log.error.is_some()) {
+            break;
+        }
+        if video
+            .as_ref()
+            .is_some_and(|(_, thread)| thread.is_finished())
+        {
+            failure = Some("The video thread stopped".to_string());
             break;
         }
         if controls.paused.load(Relaxed) {
@@ -487,6 +557,24 @@ pub fn run(
             continue;
         }
         let paced = options.paced && !controls.fast.load(Relaxed);
+        if paced != was_paced {
+            // A change of pace starts a new phase, as the browser player's
+            // loop does: unpaced fields are not owed any waiting.
+            was_paced = paced;
+            due = Instant::now();
+        }
+        if options.deadlines && paced != timed {
+            timed = paced;
+            deadlines(DEADLINES.filter(|_| paced));
+        }
+        // The picture is not produced faster than it is taken: the browser
+        // player waits the same way at two fields.
+        while pending.load(Relaxed) > MAX_PENDING_FIELDS && !controls.quit.load(Relaxed) {
+            if video_log.lock().is_ok_and(|log| log.error.is_some()) {
+                break;
+            }
+            thread::sleep(Duration::from_micros(250));
+        }
         if paced {
             let spin_from = due.checked_sub(options.spin).unwrap_or(due);
             let now = Instant::now();
@@ -537,7 +625,7 @@ pub fn run(
                 };
                 let records = machine.take_remote_sound_messages();
                 if !records.is_empty() && to_owner.send(ToOwner::Records(records)).is_err() {
-                    break Err("The sound owner stopped".into());
+                    break Err(owner_failure(from_owner));
                 }
                 let mut failed = None;
                 for answer in from_owner.try_iter() {
@@ -560,7 +648,7 @@ pub fn run(
                             break Err("A held read without remote Sound".into());
                         };
                         if to_owner.send(ToOwner::Finish(at)).is_err() {
-                            break Err("The sound owner stopped".into());
+                            break Err(owner_failure(from_owner));
                         }
                         let waiting = Instant::now();
                         let state = loop {
@@ -622,10 +710,16 @@ pub fn run(
             sound_frames += pcm.len() as u64 / 2;
         }
         if let Some((to_video, _)) = &video {
-            let _ = to_video.send(VideoField {
+            pending.fetch_add(1, Relaxed);
+            let sent = to_video.send(VideoField {
                 chunks,
                 produced: Instant::now(),
             });
+            if sent.is_err() {
+                // Its own message, if it left one, is reported below.
+                failure = Some("The video thread stopped".to_string());
+                break 'fields;
+            }
         }
         if let (Some(queue), true) = (&sound, paced) {
             queue.push(&pcm);
@@ -636,11 +730,16 @@ pub fn run(
             work += (now - start).as_nanos() as u64;
             hold += held.as_nanos() as u64;
             cpu += thread_cpu() - cpu_start;
-            starts.push(start);
-            instructions.push((
+            measured += 1;
+            let retired = (
                 machine.cpu_state().instructions - before.0,
                 machine.slave_state().instructions - before.1,
-            ));
+            );
+            total = (total.0 + retired.0, total.1 + retired.1);
+            if options.report {
+                starts.push(start);
+                instructions.push(retired);
+            }
         }
         // The browser player's rule (web/playback-worker.js): bounded
         // catch-up after expensive fields, a new phase after a long gap.
@@ -653,19 +752,19 @@ pub fn run(
         previous_completion = now;
         field += 1;
         // About once a second, outside the measured work.
-        if let (Some(path), 0) = (&options.save, field % 60) {
+        if let (Some((path, _)), 0) = (&options.save, field % 60) {
             let revisions = (machine.backup_revision(), machine.smpc_battery_revision());
             if revisions != saved {
-                match store(&machine, path) {
+                match store(&machine, path, &mut anchor) {
                     Ok(()) => saved = revisions,
                     Err(error) => eprintln!("save: {error}"),
                 }
             }
         }
     }
-    if let Some(path) = &options.save {
+    if let Some((path, _)) = &options.save {
         // Also records how far the console's clock has come.
-        if let Err(error) = store(&machine, path) {
+        if let Err(error) = store(&machine, path, &mut anchor) {
             eprintln!("save: {error}");
         }
     }
@@ -706,7 +805,7 @@ pub fn run(
         );
     }
     if let Some((began, owner_start, video_start, stats_start, underruns)) = window {
-        let n = starts.len().max(1) as f64;
+        let n = measured.max(1) as f64;
         let each = |nanoseconds: u64| nanoseconds as f64 / 1e6 / n;
         let mut gaps: Vec<u64> = starts
             .windows(2)
@@ -728,8 +827,7 @@ pub fn run(
             .rev()
             .map(|(master, slave)| format!("[{master},{slave}]"))
             .collect();
-        let master: u64 = instructions.iter().map(|(master, _)| master).sum();
-        let slave: u64 = instructions.iter().map(|(_, slave)| slave).sum();
+        let (master, slave) = total;
         report += &format!(
             ",\"window\":{{\"fields\":{},\"seconds\":{:.3},\"fps\":{:.2},\
              \"board\":{{\"work\":{:.3},\"hold\":{:.3},\"cpu\":{:.3},\"spin\":{:.3},\"holds\":{:.2}}},\
@@ -740,10 +838,11 @@ pub fn run(
              \"latency\":{{\"p50\":{:.3},\"p95\":{:.3},\"max\":{:.3}}},\
              \"instructions\":{{\"master\":{:.0},\"slave\":{:.0},\"last\":[{}]}},\
              \"remote\":{{\"handoffs\":{},\"returns\":{},\"replays\":{}}},\
-             \"lines\":{{\"adapter\":{},\"software\":{}}},\"underruns\":{}}}",
-            starts.len(),
+             \"lines\":{{\"adapter\":{},\"software\":{}}},\"underruns\":{},\
+             \"trimmed\":{},\"refused\":{}}}",
+            measured,
             (end - began).as_secs_f64(),
-            starts.len() as f64 / (end - began).as_secs_f64(),
+            measured as f64 / (end - began).as_secs_f64(),
             each(work),
             each(hold),
             each(cpu),
@@ -779,6 +878,14 @@ pub fn run(
                 .map(|queue| queue.underruns.load(Relaxed))
                 .unwrap_or(0)
                 - underruns,
+            sound
+                .as_ref()
+                .map(|queue| queue.trimmed.load(Relaxed))
+                .unwrap_or(0),
+            sound
+                .as_ref()
+                .map(|queue| queue.dropped.load(Relaxed))
+                .unwrap_or(0),
         );
     }
     report.push('}');

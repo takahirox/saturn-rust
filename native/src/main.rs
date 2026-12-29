@@ -53,10 +53,13 @@ use winit::{
 type Failure = Box<dyn std::error::Error>;
 
 fn media(path: &str) -> Result<Media, Failure> {
-    if path.ends_with(".chd") {
+    let kind = Path::new(path)
+        .extension()
+        .map(|kind| kind.to_string_lossy().to_ascii_lowercase());
+    if kind.as_deref() == Some("chd") {
         return Ok(Media::chd_owned(fs::read(path)?)?);
     }
-    if !path.ends_with(".cue") {
+    if kind.as_deref() != Some("cue") {
         return Ok(Media::iso_owned(fs::read(path)?)?);
     }
     let cue = fs::read_to_string(path)?;
@@ -153,7 +156,11 @@ impl ApplicationHandler for App {
                 self.controls.quit.store(true, Relaxed);
                 event_loop.exit();
             }
-            WindowEvent::Focused(false) => self.controls.buttons.store(0, Relaxed),
+            WindowEvent::Focused(false) => {
+                // Key releases do not arrive while another window has them.
+                self.controls.buttons.store(0, Relaxed);
+                self.controls.fast.store(false, Relaxed);
+            }
             WindowEvent::KeyboardInput { event, .. } => {
                 let PhysicalKey::Code(key) = event.physical_key else {
                     return;
@@ -193,6 +200,7 @@ fn main() -> Result<(), Failure> {
         immediate: false,
         deadlines: true,
         save: None,
+        report: false,
     };
     let (mut lean, mut mute, mut report, mut volume) = (true, false, None, 1.0f32);
     while let Some(argument) = arguments.next() {
@@ -207,11 +215,16 @@ fn main() -> Result<(), Failure> {
             "--immediate" => options.immediate = true,
             "--no-deadlines" => options.deadlines = false,
             "--mute" => mute = true,
-            "--volume" => volume = value()?.parse()?,
+            "--volume" => {
+                volume = value()?.parse()?;
+                if !(0.0..=1.0).contains(&volume) {
+                    return Err("--volume takes 0 to 1".into());
+                }
+            }
             "--spin" => options.spin = Duration::from_micros(value()?.parse()?),
             "--hold-spin" => options.hold_spin = Duration::from_micros(value()?.parse()?),
             "--report" => report = Some(value()?),
-            "--save" => options.save = Some(value()?.into()),
+            "--save" => options.save = Some((value()?.into(), 0)),
             "--owner" => {
                 options.owner = match value()?.as_str() {
                     "thread" => Owner::Thread,
@@ -241,9 +254,11 @@ fn main() -> Result<(), Failure> {
     if !machine.enable_video_transport(true) {
         return Err("The video transport needs a new machine".into());
     }
-    if let Some(path) = &options.save {
-        player::restore(&mut machine, path)?;
+    if let Some((path, written)) = &mut options.save {
+        *written = player::restore(&mut machine, path)?;
     }
+    // Per-field times are kept for a run of a set length only.
+    options.report = options.fields.is_some();
     machine.mount_media(media(disc)?);
     machine
         .reset(Boot::ExternalBios(&fs::read(bios)?))

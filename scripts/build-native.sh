@@ -13,22 +13,25 @@
 # must not be committed.
 set -eu
 cd "$(dirname "$0")/../native"
-flags="-C llvm-args=--inline-threshold=1000"
+# CARGO_ENCODED_RUSTFLAGS separates flags with the unit separator, so a
+# checkout path with a space in it stays one flag.
+sep=$(printf '\037')
+flags="-C${sep}llvm-args=--inline-threshold=1000"
 if [ "${1-}" = --train ]; then
   [ "$#" -ge 3 ] || { echo "usage: $0 --train <bios> <disc> [<route> [<fields>]]" >&2; exit 2; }
   bios=$2 disc=$3 route=${4-} fields=${5-6000}
+  merge="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin/llvm-profdata"
+  [ -x "$merge" ] || { echo "llvm-profdata is not in this toolchain (rustup component add llvm-tools)" >&2; exit 1; }
   counts="$PWD/target/train"
   rm -rf "$counts"
   mkdir -p "$counts"
-  RUSTFLAGS="$flags -Cprofile-generate=$counts/raw" CARGO_TARGET_DIR=target/instrumented \
-    cargo build --locked --release
+  CARGO_ENCODED_RUSTFLAGS="$flags${sep}-Cprofile-generate=$counts/raw" \
+    CARGO_TARGET_DIR=target/instrumented cargo build --locked --release
   rm -rf "$counts/raw"
   LLVM_PROFILE_FILE="$counts/raw/player.profraw" target/instrumented/release/saturn-native \
     "$bios" "$disc" ${route:+--route "$route"} --fields "$fields" --unpaced --video offscreen > /dev/null
-  merge="$(rustc --print sysroot)/lib/rustlib/$(rustc -vV | sed -n 's/^host: //p')/bin/llvm-profdata"
-  [ -x "$merge" ] || { echo "llvm-profdata is not in this toolchain (rustup component add llvm-tools)" >&2; exit 1; }
   "$merge" merge -o "$counts/player.profdata" "$counts/raw"
-  flags="$flags -Cprofile-use=$counts/player.profdata"
+  flags="$flags${sep}-Cprofile-use=$counts/player.profdata"
 fi
-RUSTFLAGS="$flags" cargo build --locked --release
+CARGO_ENCODED_RUSTFLAGS="$flags" cargo build --locked --release
 echo "native/target/release/saturn-native"

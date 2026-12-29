@@ -45,7 +45,8 @@ Keys are the browser player's: arrows, Z X C (A B C), A S D (X Y Z), Q W
 (L R), Enter (Start). Space pauses; Tab held runs unpaced. Without
 `--save` nothing is stored and the console starts at the BIOS clock screen
 every time. The file holds the internal backup memory and the SMPC clock
-with the time it was written, and is replaced as a whole.
+with the time it was written and a checksum, and is replaced as a whole.
+A file that is not one, or is damaged, stops the start and is left alone.
 
 `sh scripts/build-native.sh --train <bios> <disc> [<route> [<fields>]]`
 builds with branch counts from a run on local media (below). The counts
@@ -69,8 +70,12 @@ field without its wait for the owner.
 | Half the browser's sound reserve (2,400 frames, 54 ms) | no underrun in seven 30 s windows but one (Shining Force III, one) | yes |
 | Handing resident scenes to the timed tier without generated code (a library switch, tried and removed) | no title faster, Panzer Dragoon 2.18 → 2.46 ms | no |
 
-The foreground scheduling class (`QOS_CLASS_USER_INTERACTIVE`) is set on
-the three threads and was not measured apart.
+The foreground scheduling class (`QOS_CLASS_USER_INTERACTIVE`) is asked
+for on the three threads and was not measured apart; on the board thread
+the deadline class replaces it while playback is paced. The deadline
+class is dropped while Tab is held or with `--unpaced`: a thread that
+computes without pause has no deadlines. The period asked for is a
+field's and the computation half of it, the least the scheduler grants.
 
 ## Against the browser player
 
@@ -86,8 +91,25 @@ CPU time of every process of the player (Chrome with its GPU and utility
 processes; the native program with its driver threads) over the same
 seconds, from `ps`.
 
-The scenes are the same ones: the master SH-2 retires the same number of
-instructions a field in both (last column).
+What the two sides do not share, and the figures do not correct for:
+
+- The browser runs resident scenes on code its Wasm tier generates; the
+  native player has no such tier and interprets every scene lean.
+- The native video figure of this table stops before the surface's
+  presentation (about 0.1 ms a field), which the browser's includes. The
+  player's report has counted it since.
+- Chrome ran headless, so its GPU process's work is counted and no
+  display path of the system; the native window is composited by the
+  system's window server, which is not counted.
+- The native build had branch counts from Chaos Seed, one of the seven.
+- Each cell is one run of 1,800 fields; the spread between runs was not
+  measured, and differences of 0.1 ms are within it.
+- `--no-clock-sync` (below) and the process sampling are in the local
+  bench, not in the repository's.
+
+The scenes are the same or close: the master SH-2 retires a similar
+number of instructions a field in both (last column; Fighting Vipers and
+Code R differ by 5–8 %).
 
 | Title | Board, browser → native | Sound owner | Video | Process | Master instructions a field |
 | --- | --- | --- | --- | --- | --- |
@@ -115,23 +137,23 @@ on each route (board, ms a field):
 | Code R | 2.22 | 2.17 | 1.92 |
 | Machi | 1.48 | 1.41 | 1.23 |
 
-A plain native build is therefore about as fast as the browser's Wasm on
-the board (6.16 against 6.81 in Virtua Fighter 2, 5.62 against 6.53 in
-Chaos Seed, 5.42 against 6.28 in Fighting Vipers): most of the board's
-gain is the build, and the browser build already has the inlining
-threshold and its own branch counts. The process figure is where the
-browser itself shows.
+This table is unpaced and the one above paced (the paced board is slower:
+caches are colder between fields), so the two do not subtract. Read
+loosely, a plain native build is 10–15 % below the browser's Wasm on the
+board in Virtua Fighter 2, Fighting Vipers, Shining Force III and Chaos
+Seed and 25–40 % below it in Panzer Dragoon, Code R and Machi; the
+inlining threshold and the counts, which the browser build has too, add
+the rest. The process figure is where the browser itself shows.
 
 The native board is 17–39 % cheaper and the whole player 32–49 %. The
-profile-guided build was trained on Chaos Seed only; the other six titles
-are not in its counts.
+profile-guided build was trained on Chaos Seed only: its −38 % is the
+trained title's, and the other six are not in its counts.
 
 Timing. The native board starts its fields 16.72–16.73 ms apart at the
-99th percentile in every title; the browser's presented pictures are
-19–27 ms apart at the 95th. The two are not the same measurement (the
-native pictures reach the display's queue 17–23 ms apart at the 95th,
-which is the display's refresh meeting a 59.8 Hz source), so this says
-that the native pace is exact, not by how much the browser's is not.
+99th percentile in every title. Like for like, pictures reach the
+display's queue 17–23 ms apart at the 95th percentile natively and
+19–27 ms in the browser; both are the display's refresh meeting a 59.8 Hz
+source, and the largest gaps were not compared.
 From a field's production to its presentation call the browser takes
 0.2 ms and the native player 0.3–1.1 ms at the median; the native figure
 includes its composition, the browser's is taken after it.
@@ -198,7 +220,14 @@ has it on `main`; it is not changed here.
 - The picture a person sees: frames were compared as digests, and the
   adapter's composition against the software renderer was established for
   #470, not again here.
-- Long sessions, sleep and wake, a display or sound device that changes.
+- Long sessions, sleep and wake, a display or sound device that changes,
+  real key input, a window that loses focus or is covered.
+- Sound after a stall. A queue deeper than the reserve by four fields is
+  cut back to it at once (the clock change of a boot stalls the board
+  140–155 ms and does this); how that sounds was not listened to.
+- An owner or adapter that fails ends the run with its message; the
+  browser player's fallbacks (Sound back inside the board, the software
+  picture) are not here.
 - Whether the gain holds on a phone-class CPU. It is the same Rust code
   without the Wasm compiler and the browser's processes; nothing here
   says how a slower core divides its time.
