@@ -11023,8 +11023,13 @@ transport cannot shorten. Slowed tenfold, where the player no longer
 keeps up, five pairs ran at 55.98 → 55.07, 56.86 → 57.42, 56.75 → 57.09,
 54.82 → 55.42 and 57.69 → 58.46 fields a second, and three more with
 both shared paths and an input report every 16.7 ms at 56.10 → 56.65,
-57.00 → 58.53 and 56.97 → 58.08: about 1% more fields where every
-field counts. So the link alone is not a speed-up worth its own change.
+57.00 → 58.53 and 56.97 → 58.08, and three with a report every 7.3 ms
+at 57.19 → 57.93, 55.76 → 55.84 and 56.24 → 56.17: about 1% more
+fields where every field counts. (Two earlier pairs under the sevenfold
+slowdown ran 3 to 4% fewer fields on the shared side, 44.2 → 42.9 and
+43.7 → 41.9, at a moment when both sides took 22.5 ms a field against
+12.5 in every other run of that setting; the eleven saturated pairs
+above did not repeat it.) So the link alone is not a speed-up worth its own change.
 It is adopted for what it allows: a field that no longer leaves its
 thread can only take input from shared memory, and with both paths the
 player is not slower anywhere it was measured.
