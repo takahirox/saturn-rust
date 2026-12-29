@@ -16,33 +16,68 @@ const $ = (id) => document.getElementById(id);
 // visit is answered before the service worker exists, a page that asked for
 // a change was loaded before it, and a forced reload bypasses the service
 // worker, so a page that is not in the state the setting asks for reloads
-// once. It does so only while nobody has used it: after a pointer, key, file
-// or drop event, or once play has begun, it stays as it is and the next visit
-// is in that state. Without isolation the threads exchange messages.
+// once. It does so only while nobody has used it: after an event of a
+// pointer, a key, a control or a drag, with a dialog open, or once play has
+// begun, it stays as it is, which works either way, and the next visit is in
+// that state. Without isolation the threads exchange messages.
 let pageUsed = false;
-for (const type of ["pointerdown", "keydown", "change", "drop"]) {
+for (const type of ["pointerdown", "mousedown", "touchstart", "click", "keydown", "input", "change", "dragenter", "dragover", "drop"]) {
   window.addEventListener(type, () => { pageUsed = true; }, { capture: true, once: true, passive: true });
+}
+// Records this browser's choice, if one is given, and asks the active
+// worker what it now answers with. The page writes the choice itself as
+// well: the active worker may still be a release from before this setting.
+async function isolationSetting({ active, scope }, enabled) {
+  const off = `saturn-rust:isolation-off:${scope}`;
+  if (enabled !== undefined) await (enabled ? caches.delete(off) : caches.open(off));
+  return new Promise((resolve, reject) => {
+    const { port1, port2 } = new MessageChannel();
+    port1.onmessage = ({ data }) => resolve(data.isolated);
+    setTimeout(() => reject(new Error("No isolation reply")), 10000);
+    active.postMessage({ type: "isolation", enabled }, [port2]);
+  });
 }
 // Whether the page is reloading itself for it.
 export let isolationReload;
 async function isolatePage() {
-  const key = "saturn-rust:isolation-reload";
+  // The first marks a tab that has reloaded, the second a browser whose
+  // reloaded page was still not isolated: its later tabs do not try.
+  const key = "saturn-rust:isolation-reload", unavailable = "saturn-rust:isolation-unavailable";
   try {
     const wanted = { 1: true, 0: false }[new URLSearchParams(location.search).get("isolate")];
-    const { active } = await navigator.serviceWorker.ready;
-    const { isolated } = await new Promise((resolve, reject) => {
-      const { port1, port2 } = new MessageChannel();
-      port1.onmessage = ({ data }) => resolve(data);
-      setTimeout(() => reject(new Error("No isolation reply")), 10000);
-      active.postMessage({ type: "isolation", enabled: wanted }, [port2]);
-    });
-    if (isolated === globalThis.crossOriginIsolated) sessionStorage.removeItem(key);
-    else if (!pageUsed && !sessionStarted && !sessionStorage.getItem(key) && (isolated || wanted === false)) {
+    const isolated = await isolationSetting(await navigator.serviceWorker.ready, wanted);
+    if (isolated === globalThis.crossOriginIsolated) {
+      sessionStorage.removeItem(key);
+      if (isolated) localStorage.removeItem(unavailable);
+    } else if (sessionStorage.getItem(key)) {
+      if (isolated) { localStorage.setItem(unavailable, "1"); sessionStorage.removeItem(key); }
+    } else if (typeof globalThis.crossOriginIsolated === "boolean" && top === window
+        && !(isolated && localStorage.getItem(unavailable))
+        && !pageUsed && !sessionStarted && !document.querySelector("dialog[open]") && (isolated || wanted === false)) {
       sessionStorage.setItem(key, "1");
       location.reload();
       return true;
     }
   } catch { /* The player works without isolation. */ }
+  return false;
+}
+// An isolated page whose player cannot start turns isolation off for this
+// browser and reloads once. If the player then starts, isolation was the
+// reason and stays off until ?isolate=1; if it fails again it was not, and
+// the choice is taken back.
+async function startWithoutIsolation() {
+  const key = "saturn-rust:isolation-fallback";
+  try {
+    const registration = await navigator.serviceWorker?.getRegistration();
+    if (!registration?.active) return false;
+    if (globalThis.crossOriginIsolated && !sessionStorage.getItem(key)) {
+      sessionStorage.setItem(key, "1");
+      await isolationSetting(registration, false);
+      location.reload();
+      return true;
+    }
+    if (!globalThis.crossOriginIsolated && sessionStorage.getItem(key)) await isolationSetting(registration, true);
+  } catch { /* The failure is reported as it is. */ }
   return false;
 }
 async function prepareOfflinePlayer() {
@@ -2422,6 +2457,7 @@ try {
   $("backup-controls").disabled = false;
   render();
 } catch (error) {
+  if (await startWithoutIsolation()) await new Promise(() => {});
   $("error").textContent = `Could not load the Wasm module: ${error}. Build web/pkg and serve web/ over HTTP as described in README.`;
   $("status").textContent = "Initialization failed";
   $("player-status").textContent = "Initialization failed — emulator unavailable";

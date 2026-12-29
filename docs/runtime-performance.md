@@ -11151,10 +11151,20 @@ on for everyone is a separate decision and not part of this change.
 
 #476 left isolation off unless a browser turned it on. The project owner
 decided on 2026-12-29 that it is to be the default. The service worker
-now adds the headers unless this browser turned them off: the choice is
-the presence of a cache `saturn-rust:isolation-off:<scope>`, set by
-`?isolate=0` and removed by `?isolate=1`. The opt-in cache of the one
-release that had it the other way round is deleted on activation.
+now adds the headers to the shell's document unless this browser turned
+them off: the choice is the presence of a cache
+`saturn-rust:isolation-off:<scope>`, set by `?isolate=0` and removed by
+`?isolate=1`. The page writes that cache itself before it asks the
+active worker, so the choice also holds when the active worker is still
+a release from before the setting. The opt-in cache of the one release
+that had it the other way round is deleted on activation.
+
+Every other response of the shell carries the headers whatever the
+choice. A page that was isolated before the choice changed (it was in
+use and did not reload, or another tab turned isolation off) still
+needs them on the Workers it starts: without them an isolated page's
+Video and Sound Workers are blocked and the player does not start. They
+cost a page that is not isolated nothing.
 
 What a visitor sees:
 
@@ -11164,26 +11174,65 @@ What a visitor sees:
 - **A first visit** is answered by the network, before the service
   worker exists. When the offline player is ready the page reloads
   itself once into the isolated page. It does so only while nobody has
-  used it: after a pointer, key, file or drop event on the page, or once
-  play has begun, it stays as it is, plays with messages as before, and
-  the next visit is isolated. The same holds after a forced reload,
-  which bypasses the service worker.
+  used it: after an event of a pointer, a key, a control (`click`,
+  `input`, `change`, which is what assistive technology delivers) or a
+  drag, with a dialog open, or once play has begun, it stays as it is,
+  plays with messages as before, and the next visit is isolated. The
+  same holds after a forced reload, which bypasses the service worker.
+- **A browser or a frame that cannot be isolated** (the reloaded page is
+  still not isolated) is remembered in `localStorage`, and its later
+  tabs do not reload; a page that finds itself isolated clears the
+  note. A page inside a frame, and a browser without
+  `crossOriginIsolated`, do not reload at all.
+- **A browser whose isolated player cannot start** turns isolation off
+  for itself and reloads once. If the player then starts, isolation
+  stays off until `?isolate=1`; if it fails again, isolation was not the
+  reason and the choice is taken back. This is the way back for the
+  engines listed below as not verified.
 - **A browser that refuses the service worker or its storage** is not
   isolated and plays with messages.
 
-A shared Sound link that failed (#476: a queue that stays full, an owner
-that does not answer) is not opened again by that page; the next boot
-uses the message link, where before it would have tried the queues
-again.
+A shared Sound link that did not carry its entries in time (#476: a
+queue that stays full, an owner that does not answer) is not opened
+again by that page; the next boot uses the message link, where before
+it would have tried the queues again. Other failures of Sound's
+transport leave the link in use.
 
-`scripts/pwa.mjs` now expects the first visit to become isolated, both
-guests identical on the shared paths of that default page, isolation
-offline and after a forced reload, `?isolate=0` off and still off
-without the parameter, `?isolate=1` on again, and a page that received
-an event before it could ask for its setting not to reload, and to be
-isolated at its next visit. With the used-page condition removed that
-last part fails. The save-state scenarios that run with the service
-worker now run on the isolated page.
+`scripts/pwa.mjs` now expects:
+
+- the first visit to become isolated, and both guests to be identical
+  on the shared paths of that default page;
+- isolation offline, at an address with a fragment, and after a forced
+  reload;
+- `?isolate=0` off and still off without the parameter, `?isolate=1` on
+  again;
+- a page that received an event before it could ask for its setting not
+  to reload, and to be isolated at its next visit;
+- such a used page given `?isolate=0` to stay isolated with a player
+  that starts, and its next visit not to be isolated;
+- a page whose Workers cannot be created while it is isolated to end
+  not isolated, with a player that starts and the choice recorded.
+
+Each of these fails with its part removed: the used-page condition, the
+headers on every other response, the fragment, the start without
+isolation. The save-state scenarios that run with the service worker
+now run on the isolated page. Tests and probes that opened the player
+with a plain browser context raced the first visit's reload
+(`scripts/ci-runner.test.mjs` failed two runs in three); they block the
+service worker now, as the suite's contexts do.
+
+The independent review found the dead player after `?isolate=0` on a
+page that does not reload, the activations without a pointer or key
+event, the fragment, the reload of every new tab where isolation cannot
+be had, the choice lost to an older active worker, and the missing way
+back; it found no reload loop, no loss of stored data across an
+interrupted start-up (a saved session resumed on the same timeline in
+every round), and no break in the transition from the previous release.
+It injected three faults into the Sound link over three boots each (an
+owner that does not answer, one that sleeps seven seconds, one that
+throws): the failing boot stayed identical to local Sound after its
+stall, and the next boots were identical on the message link. Since
+then only the first two end the link for the page.
 
 The real player through its own service worker (no headers from the
 server) was tried locally in three engines: one reload into isolation,
@@ -11192,22 +11241,23 @@ Sound, identical in each.
 
 | Engine | First visit | Shared paths |
 | --- | --- | --- |
-| Chromium 145 | one reload, isolated | identical, 9 and 602 returns of Sound |
+| Chromium 145 | one reload, isolated | identical, 9 and 602 to 609 returns of Sound |
 | WebKit 26 (Playwright's build) | one reload, isolated | identical, 9 and 602 |
-| Firefox 146 (Playwright's build), `?video=software` | one reload, isolated | identical, 9 and 602 |
+| Firefox 146 (Playwright's build) | one reload, isolated | identical, 9 and 602 |
 
 In those builds a Worker and a Worker it creates are both isolated and
 exchange a `SharedArrayBuffer` when their scripts come from the service
-worker with the headers. Firefox needed `?video=software`: without it
-that build fails to start the player with "The object could not be
-cloned", isolated or not and also on the release before #476, so that
-failure belongs to the display hand-over of #471 and is recorded
-separately. WebKit once logged two aborted Worker script loads of the
-page that was reloading; the reloaded page's player was complete.
+worker with the headers. Firefox did not start the player at all when
+this was first tried, isolated or not; that was the display canvas's
+hand-over, fixed separately (#481). WebKit once logged two aborted
+Worker script loads of the page that was reloading; the reloaded page's
+player was complete.
 
 Not verified: a phone, Safari itself (the WebKit build is not Safari's
 process model, and WebKit bug 322883 about nested module Workers behind
-a service worker stays open), and an installed copy on iOS, which keeps
-its own storage and so makes its own first visit. The speed and input
-measurements are those of #476; they were not repeated for this change,
-which alters no path of the isolated or of the plain page.
+a service worker stays open), an installed copy on iOS, which keeps its
+own storage and so makes its own first visit, in-app browsers, and
+assistive technology itself (the review used `element.click()` and
+synthetic drag events). The speed and input measurements are those of
+#476; they were not repeated for this change, which alters no path of
+the isolated or of the plain page.

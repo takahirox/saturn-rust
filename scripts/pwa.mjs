@@ -256,6 +256,11 @@ async function isolation(context, base) {
     assert.equal(await page.evaluate(() => crossOriginIsolated), true);
     await isolated(page, true);
     assert.equal(await reloads(), false);
+    // So does an address with a fragment.
+    assert((await page.goto(base + "index.html#x")).fromServiceWorker());
+    assert.equal(await page.evaluate(() => crossOriginIsolated), true);
+    await page.goto(base);
+    await isolated(page, true);
     await sharedSound(page, await bios("scsp-clock"), false);
     await sharedSound(page, soundPollGuest(), true);
     await context.setOffline(true);
@@ -266,7 +271,7 @@ async function isolation(context, base) {
     await context.setOffline(false);
     // A forced reload bypasses the service worker; the page returns.
     const cdp = await context.newCDPSession(page);
-    await cdp.send("Page.reload", { ignoreCache: true });
+    await Promise.all([page.waitForEvent("framenavigated"), cdp.send("Page.reload", { ignoreCache: true })]);
     await isolated(page, true);
     // This browser can turn it off, and that holds without the parameter.
     await page.goto(base + "?isolate=0");
@@ -292,7 +297,7 @@ async function isolation(context, base) {
       });
       await used.goto(base);
       const session = await context.newCDPSession(used);
-      await session.send("Page.reload", { ignoreCache: true });
+      await Promise.all([used.waitForEvent("framenavigated"), session.send("Page.reload", { ignoreCache: true })]);
       await session.detach();
       await ready(used);
       assert.equal(await used.evaluate(async () => (await import("./app.js")).isolationReload), false);
@@ -300,7 +305,37 @@ async function isolation(context, base) {
       // Its next visit is isolated.
       await used.reload();
       assert.equal(await used.evaluate(() => crossOriginIsolated), true);
+      // Turned off on a used page, the page stays isolated and its player
+      // still starts: the Workers it creates keep their headers. Its next
+      // visit is not isolated.
+      await used.goto(base + "?isolate=0");
+      await ready(used);
+      assert.equal(await used.evaluate(async () => (await import("./app.js")).isolationReload), false);
+      assert.equal(await used.evaluate(() => crossOriginIsolated), true);
+      assert.doesNotMatch(await used.locator("#player-status").textContent(), /failed/);
+      await used.goto(base);
+      await ready(used);
+      assert.equal(await used.evaluate(() => crossOriginIsolated), false);
+      await used.goto(base + "?isolate=1");
+      await ready(used);
+      await used.reload();
+      assert.equal(await used.evaluate(() => crossOriginIsolated), true);
     } finally { await used.close(); }
+    // An isolated page whose player cannot start turns isolation off and
+    // starts without it; ?isolate=1 turns it on again.
+    const failing = await context.newPage();
+    try {
+      await failing.addInitScript(() => {
+        if (!crossOriginIsolated) return;
+        window.Worker = class { constructor() { throw new Error("No Worker on an isolated page"); } };
+      });
+      await failing.goto(base);
+      await isolated(failing, false);
+      assert.doesNotMatch(await failing.locator("#player-status").textContent(), /failed/);
+      assert.equal(await failing.evaluate(scope => caches.has(`saturn-rust:isolation-off:${scope}`), base), true);
+    } finally { await failing.close(); }
+    await page.goto(base + "?isolate=1");
+    await isolated(page, true);
     await cdp.detach();
   } finally { await page.close(); }
 }

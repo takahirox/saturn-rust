@@ -7,9 +7,12 @@ const assets = new Map(Object.entries(SHELL).map(([path, integrity]) =>
   [new URL(path, scope).href, integrity]));
 
 // Shared memory needs a cross-origin isolated page, which a static host
-// cannot declare. Unless this browser turned it off, every response of the
-// shell carries the headers that do. That choice outlives a release: it is
-// the presence of a cache outside the shell's prefix.
+// cannot declare. Unless this browser turned it off, the shell's document
+// carries the headers that do. That choice outlives a release: it is the
+// presence of a cache outside the shell's prefix. Every other response of
+// the shell carries them whatever the choice: a page that was isolated
+// before the choice changed still needs them on the Workers it starts, and
+// they cost a page that is not isolated nothing.
 const isolationOff = `saturn-rust:isolation-off:${scope}`;
 // A browser that refuses its storage gets no headers.
 const setting = () => caches.has(isolationOff).then(off => !off, () => false);
@@ -57,15 +60,15 @@ self.addEventListener("activate", event => {
 
 self.addEventListener("fetch", event => {
   if (event.request.method !== "GET") return;
-  const url = new URL(event.request.url);
-  if (event.request.mode === "navigate") {
-    // Keep the query in the document URL (e.g. ?timing=exact).
-    url.search = "";
+  const url = new URL(event.request.url), page = event.request.mode === "navigate";
+  if (page) {
+    // Keep the query and the fragment in the document URL (e.g. ?timing=exact).
+    url.search = url.hash = "";
     if (url.href !== scope && url.href !== entry) return;
     url.href = entry;
   }
   if (!assets.has(url.href)) return;
   event.respondWith(caches.match(url.href, { cacheName })
     .then(response => response ?? fetch(releaseRequest(url.href)))
-    .then(async response => await isolated ? isolate(response) : response));
+    .then(async response => !page || await isolated ? isolate(response) : response));
 });
