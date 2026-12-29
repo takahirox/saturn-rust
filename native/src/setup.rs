@@ -1,0 +1,209 @@
+//! The player's options and the machine they ask for: the desktop's command
+//! line, and the same words read from a file on Android.
+//!
+//! ```text
+//! <bios> <disc.cue|disc.chd|disc.iso> [options]
+//! ```
+//!
+//! `--save <file>` keeps the console's backup memory and clock in that file;
+//! without it nothing is stored and the console starts new every time.
+//!
+//! Options for measurements:
+//!
+//! ```text
+//! --route <file>        lines of "<field> <hex button mask>", replacing the keyboard
+//! --fields <n>          stop after n fields and print a report
+//! --measure-from <n>    the report's window starts at field n
+//! --unpaced             as fast as the board runs
+//! --owner thread|inline|local
+//! --video window|offscreen|none
+//! --digest              digest every field's video commands and sound
+//! --spin <microseconds> spin this long before each field's deadline (default 0)
+//! --no-deadlines        leave the board thread in the ordinary scheduling class
+//! --hold-spin <microseconds> spin this long for the owner's answer (default 50)
+//! --timed               the timed SH-2 tier instead of the lean one
+//! --immediate           present without waiting for the display's refresh
+//! --mute                no sound device
+//! --volume <0..1>       scale the sound; 0 keeps the device open and silent
+//! --report <file>       write the report there instead of standard output
+//! ```
+//!
+//! Scheduling requests for Android and Linux, each off unless asked for
+//! (`scheduling.rs`):
+//!
+//! ```text
+//! --nice <n>            the board thread's nice value
+//! --nice-helpers <n>    the sound owner's and the video thread's
+//! --pin prime|big|<cpu,cpu,...>          the cores the board thread may run on
+//! --pin-helpers prime|big|<cpu,cpu,...>  the sound owner's and the video thread's
+//! --hint <milliseconds> a performance hint session for the board thread with
+//!                       this target for a field's work (Android 13 and later)
+//! ```
+use crate::player::{self, Options, Owner, Video};
+use saturn_rust::{Boot, Machine, media::Media};
+use std::{fs, path::Path, time::Duration};
+
+pub type Failure = Box<dyn std::error::Error>;
+
+/// What the words asked for.
+pub struct Command {
+    pub bios: String,
+    pub disc: String,
+    pub options: Options,
+    /// The lean SH-2 tier, the browser player's default.
+    pub lean: bool,
+    pub mute: bool,
+    pub volume: f32,
+    pub report: Option<String>,
+}
+
+fn media(path: &str) -> Result<Media, Failure> {
+    let kind = Path::new(path)
+        .extension()
+        .map(|kind| kind.to_string_lossy().to_ascii_lowercase());
+    if kind.as_deref() == Some("chd") {
+        return Ok(Media::chd_owned(fs::read(path)?)?);
+    }
+    if kind.as_deref() != Some("cue") {
+        return Ok(Media::iso_owned(fs::read(path)?)?);
+    }
+    let cue = fs::read_to_string(path)?;
+    let names: Vec<&str> = cue
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("FILE \""))
+        .filter_map(|rest| rest.split('"').next())
+        .collect();
+    let directory = Path::new(path).parent().unwrap_or(Path::new("."));
+    let (mut bytes, mut ranges) = (Vec::new(), Vec::new());
+    for name in names {
+        let file = fs::read(directory.join(name))?;
+        ranges.push((name, bytes.len()..bytes.len() + file.len()));
+        bytes.extend_from_slice(&file);
+    }
+    Ok(Media::cue_owned(&cue, &ranges, bytes)?)
+}
+
+fn route(path: &str) -> Result<Vec<(u64, u16)>, Failure> {
+    let mut route = Vec::new();
+    for line in fs::read_to_string(path)?.lines() {
+        let mut words = line.split_whitespace();
+        if let (Some(field), Some(mask)) = (words.next(), words.next()) {
+            route.push((field.parse()?, u16::from_str_radix(mask, 16)?));
+        }
+    }
+    Ok(route)
+}
+
+/// Read the words after the program's name. The route's file is read here;
+/// the BIOS and the disc are read by [`Command::machine`].
+pub fn parse(mut arguments: impl Iterator<Item = String>) -> Result<Command, Failure> {
+    let mut paths = Vec::new();
+    let mut options = Options {
+        owner: Owner::Thread,
+        video: Video::Window,
+        paced: true,
+        fields: None,
+        measure_from: 0,
+        route: Vec::new(),
+        digest: false,
+        spin: Duration::ZERO,
+        hold_spin: Duration::from_micros(50),
+        immediate: false,
+        deadlines: true,
+        save: None,
+        report: false,
+        scheduling: Default::default(),
+    };
+    let (mut lean, mut mute, mut report, mut volume) = (true, false, None, 1.0f32);
+    while let Some(argument) = arguments.next() {
+        let mut value = || arguments.next().ok_or(format!("{argument} needs a value"));
+        match argument.as_str() {
+            "--route" => options.route = route(&value()?)?,
+            "--fields" => options.fields = Some(value()?.parse()?),
+            "--measure-from" => options.measure_from = value()?.parse()?,
+            "--unpaced" => options.paced = false,
+            "--digest" => options.digest = true,
+            "--timed" => lean = false,
+            "--immediate" => options.immediate = true,
+            "--no-deadlines" => options.deadlines = false,
+            "--mute" => mute = true,
+            "--volume" => {
+                volume = value()?.parse()?;
+                if !(0.0..=1.0).contains(&volume) {
+                    return Err("--volume takes 0 to 1".into());
+                }
+            }
+            "--spin" => options.spin = Duration::from_micros(value()?.parse()?),
+            "--hold-spin" => options.hold_spin = Duration::from_micros(value()?.parse()?),
+            "--report" => report = Some(value()?),
+            "--save" => options.save = Some((value()?.into(), 0)),
+            "--owner" => {
+                options.owner = match value()?.as_str() {
+                    "thread" => Owner::Thread,
+                    "inline" => Owner::Inline,
+                    "local" => Owner::Local,
+                    other => return Err(format!("Unknown owner {other}").into()),
+                }
+            }
+            "--video" => {
+                options.video = match value()?.as_str() {
+                    "window" => Video::Window,
+                    "offscreen" => Video::Offscreen,
+                    "none" => Video::None,
+                    other => return Err(format!("Unknown video {other}").into()),
+                }
+            }
+            "--nice" => options.scheduling.nice = Some(value()?.parse()?),
+            "--nice-helpers" => options.scheduling.nice_helpers = Some(value()?.parse()?),
+            "--pin" => options.scheduling.pin = Some(value()?.parse()?),
+            "--pin-helpers" => options.scheduling.pin_helpers = Some(value()?.parse()?),
+            "--hint" => {
+                let target: f64 = value()?.parse()?;
+                if !(0.1..=1000.0).contains(&target) {
+                    return Err("--hint takes 0.1 to 1000 milliseconds".into());
+                }
+                options.scheduling.hint = Some(Duration::from_secs_f64(target / 1e3));
+            }
+            _ if argument.starts_with("--") => {
+                return Err(format!("Unknown option {argument}").into());
+            }
+            _ => paths.push(argument),
+        }
+    }
+    let Ok([bios, disc]) = <[String; 2]>::try_from(paths) else {
+        return Err("Usage: saturn-native <bios> <disc.cue|disc.chd|disc.iso> [options]".into());
+    };
+    // Per-field times are kept for a run of a set length only.
+    options.report = options.fields.is_some();
+    Ok(Command {
+        bios,
+        disc,
+        options,
+        lean,
+        mute,
+        volume,
+        report,
+    })
+}
+
+impl Command {
+    /// The machine with the disc in it, started on the BIOS, set up as the
+    /// browser player sets its own up. A save file is restored into it.
+    pub fn machine(&mut self) -> Result<Machine, Failure> {
+        let mut machine = Machine::new();
+        if !machine.enable_video_transport(true) {
+            return Err("The video transport needs a new machine".into());
+        }
+        if let Some((path, written)) = &mut self.options.save {
+            *written = player::restore(&mut machine, path)?;
+        }
+        machine.mount_media(media(&self.disc)?);
+        machine
+            .reset(Boot::ExternalBios(&fs::read(&self.bios)?))
+            .map_err(|error| format!("{error:?}"))?;
+        // The browser player's defaults: relaxed timing, the lean SH-2 tier.
+        machine.set_fast_mode(true);
+        machine.set_lean_cpu(self.lean);
+        Ok(machine)
+    }
+}
