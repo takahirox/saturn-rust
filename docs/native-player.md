@@ -193,6 +193,53 @@ its Workers (the phone proxy of earlier records) runs:
 Shining Force III and Chaos Seed are below full speed there, which the
 runs that stopped at the BIOS screen had hidden.
 
+## Against another emulator
+
+The same routes were replayed in Ymir v0.3.3, a fast native Saturn
+emulator, through a local headless harness around its core (not committed;
+it loads the same BIOS and disc, feeds the same route and counts nothing
+itself). The figure is processor time of the whole process, every thread,
+per field over a window of 1,800 fields: a run to the window's end minus a
+run that stops at its start. Nothing is paced. The four programs of one
+title ran at the same time on the loaded machine, once.
+
+| Title | Ymir, its threads | Ymir, one thread | This emulator, software picture, one thread | This player |
+| --- | --- | --- | --- | --- |
+| Virtua Fighter 2, fight | 8.12 | 7.44 | 14.72 | 7.85 |
+| Fighting Vipers | 7.33 | 6.67 | 12.36 | 6.54 |
+| Panzer Dragoon | 5.21 | 4.19 | 9.19 | 4.07 |
+| Shining Force III | 6.72 | 5.47 | 11.91 | 6.34 |
+| Chaos Seed | 5.13 | 3.35 | 9.07 | 7.48 |
+| Code R | 6.20 | 5.12 | 7.68 | 3.61 |
+
+Milliseconds of processor time per field. Ymir's own configuration draws
+VDP1 and VDP2 on threads of their own, which costs more processor time in
+total than its single thread and finishes sooner.
+
+What the table says and does not say:
+
+- With the picture composed in software on both sides, Ymir needs 0.5 to
+  0.8 of this emulator's processor time (0.37 in Chaos Seed, 0.67 in Code
+  R).
+- This player, which leaves composition to the graphics adapter, is level
+  with Ymir's default configuration in five titles and 1.5 times heavier in
+  Chaos Seed. The adapter's work is not processor time and is not in the
+  table; Ymir composes on the processor. The two columns therefore do not
+  compare like with like: they say what each program asks of the processor
+  as it ships.
+- The rest of the machine is where this emulator is heavier. In the
+  Virtua Fighter 2 fight a profile of the board puts about 45 % in the two
+  SH-2s, 20 % in the bus arbiter that carries DMA beat by beat and 19 % in
+  VDP1's drawing.
+- The scenes are close, not equal. Both emulators run the same inputs, and
+  timing differences move a fight apart: VDP1 commands per field were 498
+  and 521 (Virtua Fighter 2), 510 and 406 (Fighting Vipers), 205 and 182
+  (Panzer Dragoon), 372 and 372 (Shining Force III), 6 and 6 (Chaos Seed),
+  82 and 83 (Code R), Ymir first. Machi is left out: its route reached
+  different screens (34 and 5 commands).
+- Single runs on a machine that other work was loading. A difference of a
+  few per cent between two columns is not a finding.
+
 ## Identity
 
 With `--digest` the board thread digests the pictures a software renderer
