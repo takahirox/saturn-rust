@@ -85,6 +85,21 @@ also owns a canvas (`OffscreenCanvas`) and a `VideoDisplay`
 WebGPU, without an adapter, or one that cannot transfer the canvas to a
 Worker.
 
+The canvas passes two hand-overs, from the page to the Playback Worker and
+from there to the Video Worker it created, each in a message of its own
+ahead of the presentation port (#481). Firefox (146, with WebGPU) takes the
+first and refuses the second with `NotSupportedError`, and the refused
+message has by then detached its other transferables. While canvas and port
+travelled together, the fallback posted a detached port, failed with
+`DataCloneError: The object could not be cloned`, and the player did not
+start in that browser at all. A scenario of `scripts/gpu-display.mjs`
+refuses the nested transfer in Chromium the same way: the player starts,
+reports the display unavailable with the browser's reason and shows the
+software renderer's pictures; with canvas and port in one message again
+the page never becomes ready. Playwright's Firefox 146 build starts the
+player with this change and did not before; a released Firefox was not
+tried.
+
 ## Evidence
 
 ### The same pictures
