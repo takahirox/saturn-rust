@@ -247,13 +247,15 @@ async function sharedSound(page, rom, polls) {
 
 async function isolation(context, base) {
   const page = await context.newPage();
+  const reloads = () => page.evaluate(async () => (await import("./app.js")).isolationReload);
   try {
-    await page.goto(base);
-    await isolated(page, false);
-    // The setting turns the headers on for this browser and survives the
-    // parameter: a later visit and an offline one are isolated at once.
-    await page.goto(base + "?isolate=1");
+    // The service worker answers a visit with the headers from its first
+    // response on, also offline.
+    const first = await page.goto(base);
+    assert(first.fromServiceWorker());
+    assert.equal(await page.evaluate(() => crossOriginIsolated), true);
     await isolated(page, true);
+    assert.equal(await reloads(), false);
     await sharedSound(page, await bios("scsp-clock"), false);
     await sharedSound(page, soundPollGuest(), true);
     await context.setOffline(true);
@@ -266,11 +268,40 @@ async function isolation(context, base) {
     const cdp = await context.newCDPSession(page);
     await cdp.send("Page.reload", { ignoreCache: true });
     await isolated(page, true);
-    await cdp.detach();
+    // This browser can turn it off, and that holds without the parameter.
     await page.goto(base + "?isolate=0");
     await isolated(page, false);
     await page.goto(base);
     await isolated(page, false);
+    assert.equal(await reloads(), false);
+    await page.goto(base + "?isolate=1");
+    await isolated(page, true);
+    // A page somebody has used stays as it is. This one is used as soon as
+    // it listens: an event arrives before the page can ask for its setting.
+    const used = await context.newPage();
+    try {
+      await used.addInitScript(() => {
+        const add = EventTarget.prototype.addEventListener;
+        EventTarget.prototype.addEventListener = function (type, ...rest) {
+          add.call(this, type, ...rest);
+          if (this === window && type === "change" && !window.usedOnce) {
+            window.usedOnce = true;
+            window.dispatchEvent(new Event("change"));
+          }
+        };
+      });
+      await used.goto(base);
+      const session = await context.newCDPSession(used);
+      await session.send("Page.reload", { ignoreCache: true });
+      await session.detach();
+      await ready(used);
+      assert.equal(await used.evaluate(async () => (await import("./app.js")).isolationReload), false);
+      assert.equal(await used.evaluate(() => [crossOriginIsolated, window.usedOnce].join()), "false,true");
+      // Its next visit is isolated.
+      await used.reload();
+      assert.equal(await used.evaluate(() => crossOriginIsolated), true);
+    } finally { await used.close(); }
+    await cdp.detach();
   } finally { await page.close(); }
 }
 
@@ -288,7 +319,8 @@ export async function pwa(browser, base, mount, assets) {
   try {
     const online = await context.newPage();
     await online.goto(base);
-    await ready(online);
+    // The first visit reloads itself once into the isolated page.
+    await isolated(online, true);
     assert.equal(await online.evaluate(async () => (await navigator.serviceWorker.ready).scope), base);
     await installation(online, base);
     await online.locator("#more").click();

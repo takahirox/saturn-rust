@@ -353,6 +353,8 @@ async function rtcResume(browser, base) {
       assert.equal(await page.locator("#disc-selection").textContent(), "star-collector.iso");
     };
     await page.goto(base);
+    // The first visit reloads itself once into the isolated page.
+    await page.waitForFunction(() => crossOriginIsolated);
     await ready();
     await page.locator("#disc").setInputFiles("web/star-collector.iso");
     await waitForLoadedDisc(page);
@@ -544,6 +546,8 @@ export async function saveStates(browser, base) {
   const requests = () => page.evaluate(() => window.persistenceRequests);
   try {
     await page.goto(base);
+    // The first visit reloads itself once into the isolated page.
+    await page.waitForFunction(() => crossOriginIsolated);
     await ready();
     await page.locator("#disc").setInputFiles("web/star-collector.iso");
     await waitForLoadedDisc(page);

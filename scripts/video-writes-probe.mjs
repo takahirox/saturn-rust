@@ -21,7 +21,8 @@ try {
     });
   });
   browser=await chromium.launch({headless:true});
-  const page=await browser.newPage();
+  // Without the service worker: its first visit reloads the page once.
+  const page=await browser.newPage({serviceWorkers:"block"});
   await page.goto(`http://127.0.0.1:${port}/saturn-rust/`);
   await page.waitForFunction(()=>document.getElementById('status').textContent==='Ready');
   await page.locator('#view-debug').click();

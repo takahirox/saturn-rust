@@ -7,12 +7,12 @@ const assets = new Map(Object.entries(SHELL).map(([path, integrity]) =>
   [new URL(path, scope).href, integrity]));
 
 // Shared memory needs a cross-origin isolated page, which a static host
-// cannot declare. While this browser's setting is on, every response of the
-// shell carries the headers that do. The setting outlives a release: it is
+// cannot declare. Unless this browser turned it off, every response of the
+// shell carries the headers that do. That choice outlives a release: it is
 // the presence of a cache outside the shell's prefix.
-const isolation = `saturn-rust:isolation:${scope}`;
-// A browser that refuses its storage is one with the setting off.
-const setting = () => caches.has(isolation).catch(() => false);
+const isolationOff = `saturn-rust:isolation-off:${scope}`;
+// A browser that refuses its storage gets no headers.
+const setting = () => caches.has(isolationOff).then(off => !off, () => false);
 let isolated = setting();
 function isolate(response) {
   const headers = new Headers(response.headers);
@@ -26,7 +26,7 @@ self.addEventListener("message", event => {
   event.waitUntil((async () => {
     const { enabled } = event.data;
     if (typeof enabled === "boolean") {
-      await (enabled ? caches.open(isolation) : caches.delete(isolation));
+      await (enabled ? caches.delete(isolationOff) : caches.open(isolationOff));
     }
     // Another worker of this scope may have changed it.
     isolated = setting();
@@ -49,8 +49,9 @@ self.addEventListener("activate", event => {
   // The setting may have changed while this release waited.
   isolated = setting();
   // Let existing players finish with their own release before retiring it.
+  // The last name is the opt-in of the release that had isolation off by default.
   event.waitUntil(caches.keys().then(names => Promise.all(names
-    .filter(name => name.startsWith(prefix) && name !== cacheName)
+    .filter(name => name.startsWith(prefix) && name !== cacheName || name === `saturn-rust:isolation:${scope}`)
     .map(name => caches.delete(name)))));
 });
 

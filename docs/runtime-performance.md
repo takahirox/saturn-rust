@@ -11146,3 +11146,68 @@ Workers behind a service worker today, with or without this setting
 with the setting on. An installed copy on iOS keeps its own storage,
 so the setting has to be turned on from inside it. Turning the setting
 on for everyone is a separate decision and not part of this change.
+
+## Isolation by default (#479)
+
+#476 left isolation off unless a browser turned it on. The project owner
+decided on 2026-12-29 that it is to be the default. The service worker
+now adds the headers unless this browser turned them off: the choice is
+the presence of a cache `saturn-rust:isolation-off:<scope>`, set by
+`?isolate=0` and removed by `?isolate=1`. The opt-in cache of the one
+release that had it the other way round is deleted on activation.
+
+What a visitor sees:
+
+- **A browser that already runs a release** gets the new one as before,
+  once its tabs have closed, and is isolated from that visit's first
+  response. Nothing reloads.
+- **A first visit** is answered by the network, before the service
+  worker exists. When the offline player is ready the page reloads
+  itself once into the isolated page. It does so only while nobody has
+  used it: after a pointer, key, file or drop event on the page, or once
+  play has begun, it stays as it is, plays with messages as before, and
+  the next visit is isolated. The same holds after a forced reload,
+  which bypasses the service worker.
+- **A browser that refuses the service worker or its storage** is not
+  isolated and plays with messages.
+
+A shared Sound link that failed (#476: a queue that stays full, an owner
+that does not answer) is not opened again by that page; the next boot
+uses the message link, where before it would have tried the queues
+again.
+
+`scripts/pwa.mjs` now expects the first visit to become isolated, both
+guests identical on the shared paths of that default page, isolation
+offline and after a forced reload, `?isolate=0` off and still off
+without the parameter, `?isolate=1` on again, and a page that received
+an event before it could ask for its setting not to reload, and to be
+isolated at its next visit. With the used-page condition removed that
+last part fails. The save-state scenarios that run with the service
+worker now run on the isolated page.
+
+The real player through its own service worker (no headers from the
+server) was tried locally in three engines: one reload into isolation,
+then the comparison of the two guests on the shared paths against local
+Sound, identical in each.
+
+| Engine | First visit | Shared paths |
+| --- | --- | --- |
+| Chromium 145 | one reload, isolated | identical, 9 and 602 returns of Sound |
+| WebKit 26 (Playwright's build) | one reload, isolated | identical, 9 and 602 |
+| Firefox 146 (Playwright's build), `?video=software` | one reload, isolated | identical, 9 and 602 |
+
+In those builds a Worker and a Worker it creates are both isolated and
+exchange a `SharedArrayBuffer` when their scripts come from the service
+worker with the headers. Firefox needed `?video=software`: without it
+that build fails to start the player with "The object could not be
+cloned", isolated or not and also on the release before #476, so that
+failure belongs to the display hand-over of #471 and is recorded
+separately. WebKit once logged two aborted Worker script loads of the
+page that was reloading; the reloaded page's player was complete.
+
+Not verified: a phone, Safari itself (the WebKit build is not Safari's
+process model, and WebKit bug 322883 about nested module Workers behind
+a service worker stays open), and an installed copy on iOS, which keeps
+its own storage and so makes its own first visit. The speed and input
+measurements are those of #476; they were not repeated for this change,
+which alters no path of the isolated or of the plain page.

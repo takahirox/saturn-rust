@@ -11,12 +11,20 @@ import { WorkerEmulator } from "./worker-emulator.js";
 const $ = (id) => document.getElementById(id);
 
 // Shared memory between the player's threads needs a cross-origin isolated
-// page. The service worker adds the headers for it while this browser's
-// setting is on: ?isolate=1 turns it on, ?isolate=0 off. The page that asked
-// was loaded before the change, and a forced reload bypasses the service
+// page. The service worker adds the headers for it unless this browser
+// turned that off: ?isolate=0 turns it off, ?isolate=1 on again. A first
+// visit is answered before the service worker exists, a page that asked for
+// a change was loaded before it, and a forced reload bypasses the service
 // worker, so a page that is not in the state the setting asks for reloads
-// once, unless play has begun: then the next visit is in that state.
-// Without isolation the threads exchange messages as before.
+// once. It does so only while nobody has used it: after a pointer, key, file
+// or drop event, or once play has begun, it stays as it is and the next visit
+// is in that state. Without isolation the threads exchange messages.
+let pageUsed = false;
+for (const type of ["pointerdown", "keydown", "change", "drop"]) {
+  window.addEventListener(type, () => { pageUsed = true; }, { capture: true, once: true, passive: true });
+}
+// Whether the page is reloading itself for it.
+export let isolationReload;
 async function isolatePage() {
   const key = "saturn-rust:isolation-reload";
   try {
@@ -29,11 +37,13 @@ async function isolatePage() {
       active.postMessage({ type: "isolation", enabled: wanted }, [port2]);
     });
     if (isolated === globalThis.crossOriginIsolated) sessionStorage.removeItem(key);
-    else if (!sessionStarted && !sessionStorage.getItem(key) && (isolated || wanted === false)) {
+    else if (!pageUsed && !sessionStarted && !sessionStorage.getItem(key) && (isolated || wanted === false)) {
       sessionStorage.setItem(key, "1");
       location.reload();
+      return true;
     }
   } catch { /* The player works without isolation. */ }
+  return false;
 }
 async function prepareOfflinePlayer() {
   const status = $("offline-status");
@@ -41,7 +51,7 @@ async function prepareOfflinePlayer() {
     if (!navigator.serviceWorker) return;
     status.textContent = "Preparing the offline player…";
     const registration = await navigator.serviceWorker.register("./service-worker.js", { scope: "./" });
-    isolatePage();
+    isolationReload = isolatePage();
     const worker = registration.active ?? registration.waiting ?? registration.installing;
     const update = () => {
       if (worker.state === "activated") status.textContent = "Ready for offline use.";

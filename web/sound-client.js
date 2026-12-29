@@ -35,7 +35,7 @@ export class SoundClient {
     // With shared memory the relaxed link is two queues and Main waits for
     // the owner without leaving the field (shared-ring.js).
     this.link = null;
-    if (this.machine.advance_remote_sound_field && sharedMemoryAvailable()) {
+    if (this.machine.advance_remote_sound_field && sharedMemoryAvailable() && !this.linkFailed) {
       this.link = openLink(createLink());
       worker.postMessage({ type: "remote-shared", sab: this.link.sab });
     }
@@ -91,6 +91,8 @@ export class SoundClient {
   failRemote(error) {
     if (this.remoteFailure) return;
     this.remoteFailure = error;
+    // A link that failed once is not tried again: the next boot uses messages.
+    if (this.link) this.linkFailed = true;
     const waiter = this.remoteWaiter;
     this.remoteWaiter = null; waiter?.reject(error);
   }
@@ -261,7 +263,7 @@ export class SoundClient {
       this.machine.take_remote_sound_messages();
       if (!this.disabled && this.worker) {
         // Entries of the old transfers must not reach the new ones.
-        if (this.link) this.link = openLink(createLink());
+        if (this.link) this.link = this.linkFailed ? null : openLink(createLink());
         this.worker.postMessage({ type: "remote-reset", sab: this.link?.sab });
         this.remoteFailure = null;
       }
