@@ -115,13 +115,22 @@ function fromPage({ data }) {
   }
 }
 
+// The display's canvas arrives ahead of the presentation port.
+let offeredCanvas = null;
 self.onmessage = ({ data }) => {
   chain = chain.then(async () => {
+    if (data.type === "display-canvas") {
+      if (presentationPort || offeredCanvas) throw new Error("Unexpected display canvas");
+      offeredCanvas = data.canvas;
+      return;
+    }
     if (data.type === "presentation-port") {
       if (presentationPort || nextFrame !== 0 || !data.port) throw new Error("Unexpected presentation port");
       presentationPort = data.port;
       presentationPort.onmessage = fromPage;
-      if (data.canvas) void startDisplay(data.canvas);
+      const canvas = offeredCanvas;
+      offeredCanvas = null;
+      if (canvas) void startDisplay(canvas);
       else if (data.canvasError) displayStatus("unavailable", data.canvasError);
       return;
     }

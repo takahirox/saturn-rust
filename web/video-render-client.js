@@ -28,15 +28,16 @@ export class VideoRenderClient {
     this.worker = new Worker(new URL("./video-worker.js", import.meta.url), { type: "module" });
     if (presentationPort) {
       // The renderer composes on the canvas's GPU where it can; see
-      // video-worker.js.
-      try {
-        if (!displayCanvas) throw null;
-        this.worker.postMessage({ type: "presentation-port", port: presentationPort, canvas: displayCanvas },
-          [presentationPort, displayCanvas]);
-      } catch (error) {
-        this.worker.postMessage({ type: "presentation-port", port: presentationPort,
-          canvasError: error ? String(error?.message ?? error) : undefined }, [presentationPort]);
+      // video-worker.js. The canvas travels in a message of its own, ahead
+      // of the port: a browser that refuses to pass it on (Firefox, from a
+      // Worker onward) has by then detached what the refused message listed
+      // before it.
+      let canvasError;
+      if (displayCanvas) {
+        try { this.worker.postMessage({ type: "display-canvas", canvas: displayCanvas }, [displayCanvas]); }
+        catch (error) { canvasError = String(error?.message ?? error); }
       }
+      this.worker.postMessage({ type: "presentation-port", port: presentationPort, canvasError }, [presentationPort]);
     }
     this.worker.onerror = event => this.fail(new Error(event.message || "Video Worker failed"));
     this.worker.onmessage = ({ data }) => {
