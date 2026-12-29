@@ -88,17 +88,27 @@ Worker.
 The canvas passes two hand-overs, from the page to the Playback Worker and
 from there to the Video Worker it created, each in a message of its own
 ahead of the presentation port (#481). Firefox (146, with WebGPU) takes the
-first and refuses the second with `NotSupportedError`, and the refused
-message has by then detached its other transferables. While canvas and port
-travelled together, the fallback posted a detached port, failed with
+first and refuses the second with `NotSupportedError`: it does not let a
+Worker transfer an element's `OffscreenCanvas` onward, to the Worker it
+created or back to the page. The refused message has by then detached the
+transferables listed before the canvas, here the port. While canvas and
+port travelled together, the fallback posted a detached port, failed with
 `DataCloneError: The object could not be cloned`, and the player did not
-start in that browser at all. A scenario of `scripts/gpu-display.mjs`
-refuses the nested transfer in Chromium the same way: the player starts,
-reports the display unavailable with the browser's reason and shows the
-software renderer's pictures; with canvas and port in one message again
-the page never becomes ready. Playwright's Firefox 146 build starts the
-player with this change and did not before; a released Firefox was not
-tried.
+start in that browser at all. `scripts/gpu-display.mjs` refuses the
+transfer in Chromium the same way at each hand-over. Refused at the second,
+the player starts, reports the display unavailable with the browser's
+reason and shows the software renderer's pictures through a whole session;
+refused at the first, it starts and reports the same. With canvas and port
+in one message again the page never becomes ready. Playwright's Firefox 146
+build starts the player with this change and did not before; a released
+Firefox was not tried.
+
+The independent review of #481 measured that Firefox does accept the
+canvas from the page over the presentation port, straight to the Video
+Worker, and that the renderer's device request then fails there
+(`requestDevice: Limit 'maxStorageBuffersInVertexStage' not recognized`).
+A single direct hand-over would therefore not give Firefox the display
+today; it is left as it is.
 
 ## Evidence
 
@@ -223,10 +233,11 @@ Native, per field, replaying recorded video streams:
   three: a guess, not a measurement. #288 stays open.
 - **The slowdown is not a phone.** It scales Wasm time on each thread and
   leaves the adapter at desktop speed.
-- **Other browsers.** Firefox 146 (Playwright build) refused to transfer
-  the canvas to a Worker; the player now continues in software there, and
-  that path was run. WebKit was not run. Neither is verified with the
-  display on.
+- **Other browsers.** Firefox 146 (Playwright build) refuses the canvas's
+  second hand-over (#481, above); the player continues in software there,
+  and that path was run. A WebKit 26 build has no `navigator.gpu`: the page
+  keeps its canvas and the player starts in software. Neither is verified
+  with the display on.
 - **CI compares on a software adapter.** The native job installs Mesa's
   software Vulkan driver and requires the generated-scene comparison to
   run (120 scenes). The browser checks on the hosted runners have no

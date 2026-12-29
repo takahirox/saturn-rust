@@ -119,7 +119,11 @@ function fromPage({ data }) {
 let offeredCanvas = null;
 self.onmessage = ({ data }) => {
   chain = chain.then(async () => {
-    if (data.type === "display-canvas") { offeredCanvas = data.canvas; return; }
+    if (data.type === "display-canvas") {
+      if (presentationPort || offeredCanvas) throw new Error("Unexpected display canvas");
+      offeredCanvas = data.canvas;
+      return;
+    }
     if (data.type === "presentation-port") {
       if (presentationPort || nextFrame !== 0 || !data.port) throw new Error("Unexpected presentation port");
       presentationPort = data.port;

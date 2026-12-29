@@ -6,17 +6,17 @@
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 
-// Firefox refuses to pass an OffscreenCanvas on from a Worker to the Worker
-// it created, and the refused message has by then detached its other
-// transferables. The same refusal for every Worker created by a script this
-// is put in front of.
-const refuseNestedCanvas = `{
+// Firefox does not let a Worker transfer an element's OffscreenCanvas
+// onward, and the refused message has by then detached the transferables
+// listed before the canvas. The same refusal, of every canvas and with every
+// port detached, for the Workers created by a script this is put in front of.
+const refuseCanvas = `{
   const post = Worker.prototype.postMessage;
   Worker.prototype.postMessage = function (message, transfer) {
     const list = Array.isArray(transfer) ? transfer : transfer?.transfer ?? [];
     if (list.some(item => item instanceof OffscreenCanvas)) {
       for (const item of list) if (item instanceof MessagePort) structuredClone(item, { transfer: [item] });
-      throw new DOMException("Cannot transfer OffscreenCanvas to a nested Worker", "NotSupportedError");
+      throw new DOMException("Cannot transfer this OffscreenCanvas", "NotSupportedError");
     }
     return post.call(this, message, transfer);
   };
@@ -249,14 +249,30 @@ export async function gpuDisplay(browser, url, rom) {
   const refused = await run("", undefined, context => context.route("**/playback-worker.js", async route => {
     const response = await route.fetch();
     refusals++;
-    await route.fulfill({ response, body: refuseNestedCanvas + await response.text() });
+    await route.fulfill({ response, body: refuseCanvas + await response.text() });
   }));
   assert.equal(refusals, 1, "The Playback Worker ran with the refusal");
   assert.deepEqual([refused.display.taken, refused.display.state], [true, "unavailable"]);
-  assert.match(refused.display.reason, /nested Worker/);
+  assert.match(refused.display.reason, /Cannot transfer this OffscreenCanvas/);
   assert.equal(refused.played.display + refused.playedAtEnd.display, 0);
   assert(refused.played.pixels >= 20 && !refused.visibleWhilePlaying && refused.hiddenAtRest);
   assert.deepEqual(pictures(refused), pictures(software));
+
+  // Refused already between the page and the Playback Worker, the player
+  // starts the same way.
+  const context = await browser.newContext();
+  try {
+    const page = await context.newPage(), errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    await page.addInitScript(refuseCanvas);
+    await page.goto(url);
+    await ready(page);
+    assert.deepEqual(await page.evaluate(async () => {
+      const { gpuDisplay } = await import("./app.js");
+      return [gpuDisplay.taken, gpuDisplay.state, gpuDisplay.reason];
+    }), [true, "unavailable", "Cannot transfer this OffscreenCanvas"]);
+    assert.deepEqual(errors, []);
+  } finally { await context.close(); }
 
   if (display.display.state === "ready") {
     assert(display.activeWhileStepping, "The adapter composed the stepped fields");

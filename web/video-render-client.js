@@ -30,8 +30,8 @@ export class VideoRenderClient {
       // The renderer composes on the canvas's GPU where it can; see
       // video-worker.js. The canvas travels in a message of its own, ahead
       // of the port: a browser that refuses to pass it on (Firefox, from a
-      // Worker to the Worker it created) also detaches whatever else the
-      // refused message was to transfer.
+      // Worker onward) has by then detached what the refused message listed
+      // before it.
       let canvasError;
       if (displayCanvas) {
         try { this.worker.postMessage({ type: "display-canvas", canvas: displayCanvas }, [displayCanvas]); }
