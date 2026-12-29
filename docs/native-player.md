@@ -346,9 +346,13 @@ It needs, and installs nothing of: the Rust target `aarch64-linux-android`,
 an Android SDK with an NDK, build tools and a platform, a JDK (for
 `apksigner`), `zip`, and Android's debug key. The comment at the top of the
 script names the variables that choose them. The package here was built
-with NDK 26.1.10909125, build tools 36.0.0 and platform `android-36`. It
-loads on Android 11 (API 30) and later, on arm64 only, and is signed with
-the debug key.
+with NDK 26.1.10909125, build tools 36.0.0 and platform `android-36`.
+Build tools before 35 cannot align the library for 16 KiB pages, and the
+script stops there. The package targets the platform's API level, of which
+only 36 was run; it loads on Android 11 (API 30) and later, on arm64 only,
+and is signed with the debug key. The library is built with `--lib`: a
+bare `cargo build` for the Android target fails at the desktop binary,
+which has no window library there.
 
 ### Use
 
@@ -356,7 +360,9 @@ There is no command line. The options are read from `args.txt` in the
 package's external files directory, in the desktop's syntax (`setup.rs`
 lists them); a word with spaces is put in double quotes, and file names
 are taken from that directory. The report goes to `report.json` there, or
-where `--report` says. A run that fails writes `{"error": "..."}` instead.
+where `--report` says. A run that fails writes `{"error": "..."}` to the
+same file instead, and a file of that name from an earlier run is removed
+when the run starts.
 The directory exists once the package has been started once.
 
 ```sh
@@ -383,8 +389,9 @@ org.saturnrust.player` ends a run without a report.
 Input, when no `--route` is given:
 
 - A keyboard's keys as on the desktop.
-- A pad's keys: the direction keys, A B C X Y Z, L1, R1, Start. A pad
-  whose directions arrive as an axis is not read.
+- A pad's keys: the direction keys, A B C X Y Z, L1, R1, Start. A pad's
+  axes are not read. A direction axis is left to the system, which turns
+  it into direction keys where no program takes it; that was not tried.
 - Touch, with nothing drawn. The window is cut in three across. The left
   third is the direction pad: a finger presses the directions it lies in
   from that third's centre, beyond a sixth of the third's width, so corners
@@ -410,10 +417,12 @@ and the boot route of the measurements above.
 | A window on the emulator's software Vulkan (SwiftShader, `-gpu swiftshader_indirect`) | the adapter passes the eight generated scenes; 272,098 lines composed on the adapter and 7,048 by the software renderer in fields 600–1800; frames reach the surface |
 | The same on the emulator's host Vulkan (MoltenVK 1.4.0 on the Mac's GPU, `-gpu host`) | refused: the compositor's fragment shader does not compile there (below) |
 | The surface's shape | buffers of 533 by 224 for a 320 by 224 frame in a 2,400 by 1,080 window, stretched over the window by the system: the frame is 1,441 by 1,080 on the display |
-| Home, then back to the activity | the board, the owner and the video thread use no CPU while away; a new surface is made; frames reach it again; the run goes on |
+| Home, then back to the activity | the board, the owner and the video thread show 0 % of a core while away (the board wakes twenty times a second to look); a new surface is made; frames reach it again; the run goes on |
+| Home with `--save` | the save file, removed by hand during the run, is there again when the activity has gone out of sight |
 | A second run in the process of the first | runs |
 | Back | the run ends and the report is written |
-| Keys and single touches sent with `adb shell input` | every zone and key gave its button in the log |
+| Keys and single touches sent with `adb shell input` | every zone and key gave its button in the log. Touch needs the window: with `--video none` only keys are read |
+| A run that fails, with `--report <name>` and an older file of that name | the older file goes when the run starts and the error is written under that name |
 | `--save` | the file is written and a second run restores it |
 
 The host Vulkan's refusal is the emulator's translation, not the library's
@@ -452,6 +461,12 @@ what it had then. The macOS calls of the desktop player (the foreground
 class, the deadline class) do nothing on Android; the hint session is the
 nearest thing Android has to the second.
 
+A thread begins with the cores and the nice value of the thread that made
+it. The board therefore makes the owner and the video thread first and
+applies its own requests after: `--pin` and `--nice` are the board's alone,
+and the two others keep what the activity's thread had unless their own
+options say otherwise.
+
 ### Not verified
 
 - Anything about a phone: speed, heat and how the system slows the cores
@@ -468,6 +483,13 @@ nearest thing Android has to the second.
   another program's sound arriving, a sound device that changes
   (headphones), the system ending the process while it is away.
 - Profile-guided builds (`--train`) for Android.
+- What is left when the system ends the process out of sight. Going out of
+  sight writes the save file at once; the console's clock, which runs on
+  emulated time, is behind by the time spent away afterwards, as after a
+  pause on the desktop.
+- A run ended while the disc is still being read: the activity's thread
+  waits for the board, which reads the whole disc first (10 to 35 seconds
+  on the emulator), and the system may call that unresponsive.
 - After every run the log has a few lines `Ignoring spurious JVM callback
   after last activity reference was dropped!` from the glue: the activity
   is closed by returning from `android_main`, and its last events arrive

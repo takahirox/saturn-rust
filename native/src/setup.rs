@@ -171,7 +171,7 @@ pub fn parse(mut arguments: impl Iterator<Item = String>) -> Result<Command, Fai
         }
     }
     let Ok([bios, disc]) = <[String; 2]>::try_from(paths) else {
-        return Err("Usage: <bios> <disc.cue|disc.chd|disc.iso> [options]".into());
+        return Err("Usage: saturn-native <bios> <disc.cue|disc.chd|disc.iso> [options]".into());
     };
     // Per-field times are kept for a run of a set length only.
     options.report = options.fields.is_some();

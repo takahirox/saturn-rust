@@ -652,7 +652,6 @@ pub fn run(
     foreground();
     let notes = Notes::default();
     let scheduling = &options.scheduling;
-    let mut hint = scheduling.board(options.paced, &notes);
     let mut timed = false;
     let owner_meter = Arc::new(Meter::default());
     let video_meter = Arc::new(Meter::default());
@@ -699,6 +698,9 @@ pub fn run(
                 .unwrap();
             (to_video, thread)
         });
+    // After the other threads exist: a thread begins with the cores and
+    // the nice value of the one that made it, and these are the board's.
+    let mut hint = scheduling.board(options.paced, &notes);
 
     // The digest is of the pictures a software renderer makes of the video
     // commands: how they are cut into chunks depends on the owner.
@@ -708,6 +710,7 @@ pub fn run(
     let (mut video_digest, mut sound_digest, mut sound_frames) = (FNV_START, FNV_START, 0u64);
     let mut due = Instant::now();
     let mut was_paced = options.paced;
+    let mut was_hidden = false;
     let mut previous_completion = due;
     // The measured window.
     let (mut work, mut hold, mut holds, mut cpu, mut spun) = (0u64, 0u64, 0u64, 0u64, 0u64);
@@ -733,8 +736,23 @@ pub fn run(
             failure = Some("The video thread stopped".to_string());
             break;
         }
-        if controls.paused.load(Relaxed) || controls.hidden.load(Relaxed) {
-            thread::sleep(Duration::from_millis(5));
+        let hidden = controls.hidden.load(Relaxed);
+        if hidden && !was_hidden {
+            // The system may end a process that is out of sight without
+            // a word: what the game has saved goes to the file now.
+            if let Some((path, _)) = &options.save {
+                match store(&machine, path, &mut anchor) {
+                    Ok(()) => {
+                        saved = (machine.backup_revision(), machine.smpc_battery_revision());
+                    }
+                    Err(error) => eprintln!("save: {error}"),
+                }
+            }
+        }
+        was_hidden = hidden;
+        if controls.paused.load(Relaxed) || hidden {
+            // Out of sight nothing is owed a quick answer.
+            thread::sleep(Duration::from_millis(if hidden { 50 } else { 5 }));
             due = Instant::now();
             continue;
         }

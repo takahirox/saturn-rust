@@ -8,8 +8,10 @@
 # and zip. The SDK is $ANDROID_HOME or $ANDROID_SDK_ROOT, or the place
 # Android Studio puts it; the newest NDK, build tools and platform in it are
 # used unless ANDROID_NDK_HOME, ANDROID_BUILD_TOOLS or ANDROID_PLATFORM name
-# others. The APK is signed with the debug key Android's tools keep in
-# ~/.android/debug.keystore (ANDROID_DEBUG_KEYSTORE for another).
+# others. The build tools must be 35 or later (zipalign's 16 KiB pages). The
+# APK is signed with the debug key Android's tools keep in
+# ~/.android/debug.keystore (ANDROID_DEBUG_KEYSTORE for another). It targets
+# the platform's API level; only 36 has been run.
 #
 # The library is the desktop player's crate built as a shared library with
 # the same inlining threshold; no Gradle, no Java.
@@ -39,7 +41,12 @@ bin=$(ls -d "$ndk"/toolchains/llvm/prebuilt/*/bin 2>/dev/null | head -n 1)
 [ -x "$bin/$target$api-clang" ] || fail "No NDK compiler for $target$api under $ndk"
 [ -x "$tools/aapt2" ] && [ -x "$tools/zipalign" ] && [ -x "$tools/apksigner" ] ||
   fail "No aapt2, zipalign and apksigner under $tools"
+"$tools/zipalign" 2>&1 | grep -q -- '-P ' ||
+  fail "zipalign under $tools cannot align to 16 KiB pages: build tools 35 or later are needed"
 [ -f "$platform/android.jar" ] || fail "No android.jar under $platform"
+# android-36, android-36.1 and android-35-ext14 are API levels 36, 36 and 35.
+level=$(basename "$platform" | sed 's/^android-//; s/[^0-9].*$//')
+[ -n "$level" ] || fail "No API level in the name of $platform"
 [ -f "$keystore" ] || fail "No debug key at $keystore"
 command -v zip > /dev/null || fail "zip is not installed"
 if [ -z "${JAVA_HOME:-}" ] && [ -x /usr/libexec/java_home ]; then
@@ -54,11 +61,12 @@ rustc --print target-libdir --target "$target" > /dev/null 2>&1 &&
 # laid out for devices with 16 KiB pages as well.
 sep=$(printf '\037')
 flags="-C${sep}llvm-args=--inline-threshold=1000${sep}-C${sep}link-arg=-Wl,-z,max-page-size=16384"
+# The place is named, so that the library packaged below is the one built
+# here whatever the environment or cargo's configuration says.
 CARGO_ENCODED_RUSTFLAGS="$flags" \
   CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$bin/$target$api-clang" \
-  CC_aarch64_linux_android="$bin/$target$api-clang" \
-  AR_aarch64_linux_android="$bin/llvm-ar" \
-  cargo rustc --locked --release --lib --crate-type cdylib --target "$target"
+  cargo rustc --locked --release --lib --crate-type cdylib --target "$target" \
+  --target-dir "$PWD/target"
 
 out="$PWD/target/android"
 rm -rf "$out"
@@ -68,7 +76,7 @@ cp "target/$target/release/libsaturn_native.so" "$out/lib/arm64-v8a/"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 "$tools/aapt2" link -o "$out/unaligned.apk" --manifest android/AndroidManifest.xml \
   -I "$platform/android.jar" --min-sdk-version "$api" \
-  --target-sdk-version "$(basename "$platform" | sed 's/^android-//')" \
+  --target-sdk-version "$level" \
   --version-code 1 --version-name "$version"
 # Stored, not compressed, and aligned: the system maps the library from the
 # package.
