@@ -11081,16 +11081,32 @@ The same comparison passes in Firefox 146 and in a WebKit 26 build
 when the test server sends the headers itself (local runs; CI runs
 Chromium).
 
+Five local retail routes were stepped the same way on the shared paths
+against local Sound in the page: Virtua Fighter 2's fight (5,000
+fields, 721 returns of Sound), Code R (8,200, 1,117), Shining Force III
+(9,700, 1,444), Chaos Seed (6,000, 748) and Fighting Vipers (6,000,
+4,623). Four are identical throughout. Fighting Vipers is identical in
+its clocks, its pictures and its state, and in its PCM except at its
+two SMPC clock changes (fields 2469 and 3415). A clock change replaces
+Sound and discards the PCM not yet drained, and a machine whose Sound
+is with its owner has more of it undelivered than one with local
+Sound: 1,474 and 1,420 samples more on the message link, which `main`
+loses as well, and 1,258 and 346 to 1,098 on the shared link, which
+delivers sooner. The pictures of that route have the same digest on
+both links. That loss is `main`'s and is recorded as #478.
+
 Twelve faults were injected one at a time: a record batch lost, a PCM
 reply dropped, the PCM of a return dropped, a return asked for one
 slice early, a returned state not restored, an owner's error not
 reported, the queue's wrap marker ignored, the end entry not sent, a
-report applied by both routes (each fence removed in turn), the queue
-read at an epoch it does not belong to, and the yields not reading the
-queue. Eleven fail a test. Several of them end in Main's local
+report applied by both routes (each fence removed in turn), the yields
+not reading the queue, and an owner that does not run ahead. Eleven
+fail a test. Several of them end in Main's local
 recomputation, with correct results, and are caught by the count of
-returns without one. The twelfth, an owner that does not run ahead, is
-a difference of speed only. `scripts/shared-ring.test.mjs` checks the
+returns without one. The twelfth, the owner that does not run ahead, is
+a difference of speed only. The fence between epochs of the input
+queue has no observable effect in the browser test and is covered by
+the unit test. `scripts/shared-ring.test.mjs` checks the
 queue against a model through 240,000 random operations at four sizes,
 across two threads with replies, and the input routes for order, single
 application, epochs and a full queue.
