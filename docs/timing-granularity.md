@@ -7,7 +7,7 @@ the record: what was read, where relaxed playback spends its time, what was
 tried, what was kept and what is left.
 
 It is about relaxed playback with the lean SH-2 tier, the browser player's
-default. The exact scheduler is not changed by anything here.
+default. Nothing here changes what the exact scheduler does.
 
 ## What other emulators model
 
@@ -105,8 +105,8 @@ Counted over 300 fields, beats a field:
 | SH-2 DMAC, CD data port to Low Work RAM | 0 | 1,320 | 3,243 | 0 |
 | SH-2 DMAC, other | 526 | 1,100 | 216 | 594 |
 
-One beat costs about 120 ns on the machine used (from the first change
-below: 3,950 beats a field fewer, 0.47 ms less).
+One beat costs about 100 ns on the machine used (from the first change
+below: 3,950 beats a field fewer, 0.40 ms less).
 
 ## Tried
 
@@ -133,45 +133,43 @@ few hundred clocks away, so about every fourth unit crossed one and went
 beat by beat: 247 of 889 units a field in Virtua Fighter 2 and 242 of 889
 in Fighting Vipers, 16 beats each.
 
-The unit is now also held if it ends inside the blanking interval the span
-began in (`Raster::vram_unwaited` over the span and the unit). A raster edge
-inside vertical blanking does not end the interval, and no CPU runs while
-the bus is held, so no register that decides the timings can change.
+The unit is now also held if it ends inside the blanking interval the
+raster is in (`Raster::vram_unwaited`). A raster edge inside vertical
+blanking does not end the interval. The raster is where the devices were
+last advanced to; the bus is ahead of it by the beats completed since, and
+the unit ends that much later than its own clocks say, so the span asked
+about starts at the raster (`Bus::fast_devices_at`).
 
-Against `main` at 45d00fe, this change alone, two pairs:
+A first version left that out and asked from the bus's own clock. An
+independent review found it: after a held unit ends, the bus is up to a
+unit ahead of the raster, and the next unit could be held across the end
+of horizontal blanking or of the field, where its beats skip the wait the
+single beats take. In a sweep of start positions 828 of 1,344 runs ended
+the block at another clock than the single beats; with the correction none
+does. The first version's measurements are not reported here. It had been
+identical to `main` on six titles and had moved a page upload of Machi by
+a few instructions over four fields, which was this defect.
 
-| Title | Pair 1 | Pair 2 | Recorded fields |
-| --- | --- | --- | --- |
-| Virtua Fighter 2, fight | 7.00 → 6.54 (−6.7 %) | 7.02 → 6.53 (−7.0 %) | identical |
-| Fighting Vipers | 9.82 → 9.10 (−7.4 %) | 9.79 → 9.11 (−6.9 %) | identical |
-| Panzer Dragoon | 2.88 → 2.93 | 2.90 → 2.92 | identical |
-| Shining Force III | 6.13 → 6.07 | 6.12 → 6.07 | identical |
-| Chaos Seed | 6.06 → 6.06 | 6.06 → 6.06 | identical |
-| Code R | 2.95 → 2.93 | 2.93 → 2.91 | identical |
-| Machi | 2.15 → 2.15 | 2.15 → 2.16 | four fields differ, see below |
-
-Only the two fighters upload this way in the measured scenes. In Machi a
-page upload moved by a few instructions: in four consecutive fields the
-SH-2s retired different numbers of instructions (68 more of 116.7 million
-for the master over the window, 159 more of 15.1 million for the slave) and
-the combined hash differed in one of them; every picture was equal, and
-from the fifth field on everything recorded was equal again. A held unit
-is complete up to one unit before the single beats would have completed
-it, which is what the first shortcut of this kind already accepted (#374).
-
-In a later run with eight more processes and a browser bench beside it the
-gain in Fighting Vipers was 3 % (8.45 → 8.20, 8.46 → 8.19) and in Virtua
-Fighter 2 6.6 %; in a third, Fighting Vipers alone, 6.3 % (6.35 → 5.95,
-6.36 → 5.96).
+A CPU can run while a unit is held: a cycle-steal block stops its own CPU
+only in the case `Bus::fast_dmac_holds_bus` describes. A write to TVMD in
+that time which turns the beam's position from blanking into display lets
+the rest of the held unit, at most 16 bytes, reach VRAM without the wait.
+The rule before had the same exposure through the display bit and the
+cycle patterns.
 
 The test that pinned the old rule
 (`lean_whole_units_leave_a_displayed_bank_to_its_access_timings`) compared
-every step with the single beats and so forbade any hold on a displayed
-bank. It is now `lean_whole_units_hold_a_displayed_bank_only_inside_blanking`:
-while a unit is held the remainder must lie in blanking and the single
-beats must be inside that unit; at every other step the two machines are
-equal as before; the block starts on a displayed line, so both cases occur.
-Holding a unit outside blanking fails it.
+every step with the single beats from one start position and so forbade any
+hold on a displayed bank. It is now
+`lean_whole_units_hold_a_displayed_bank_only_inside_blanking`, a sweep: a
+block started at 14 positions of a displayed line, of the last displayed
+lines and of the field's end, in slices of four sizes, for two settings of
+the cycle patterns. While a unit is held its remainder must lie in
+blanking and the single beats must be inside that unit; at every other
+step the two machines are equal. It requires that single beats on
+displayed lines, holds in a displayed line's horizontal blanking and holds
+across a line's end in vertical blanking all occurred. The first version's
+rule fails it at once, as does holding always.
 
 ### Kept: the access timings of a VRAM half, kept until a register is written
 
@@ -182,26 +180,33 @@ writes, spent 3.7 % of the board's time there. The answer depends on the
 registers alone and now lives in the existing access cache, which every
 register write clears.
 
-Both changes against `main`, two pairs, and the first change alone from
-the table above for comparison:
+### Results
 
-| Title | Pair 1 | Pair 2 | First change alone |
+Both changes against `main` at 45d00fe (the library is the same at the
+branch's base), two pairs:
+
+| Title | Pair 1 | Pair 2 | Recorded fields |
 | --- | --- | --- | --- |
-| Chaos Seed | 9.36 → 9.03 (−3.5 %) | 9.39 → 8.98 (−4.4 %) | 0.0 % |
-| Virtua Fighter 2, fight | 10.83 → 10.12 (−6.6 %) | 10.87 → 10.15 (−6.6 %) | −6.7 %, −7.0 % |
-| Panzer Dragoon | 3.67 → 3.71 | 3.65 → 3.68 | |
-| Shining Force III | 5.38 → 5.41 | 5.40 → 5.40 | |
-| Code R | 2.47 → 2.48 | 2.46 → 2.46 | |
-| Machi | 1.59 → 1.59 | 1.60 → 1.59 | |
+| Virtua Fighter 2, fight | 6.14 → 5.73 (−6.7 %) | 6.15 → 5.76 (−6.3 %) | identical |
+| Fighting Vipers | 5.41 → 5.02 (−7.2 %) | 5.41 → 5.00 (−7.6 %) | identical |
+| Chaos Seed | 5.59 → 5.36 (−4.1 %) | 5.58 → 5.36 (−3.9 %) | identical |
+| Shining Force III | 5.36 → 5.30 (−1.1 %) | 5.35 → 5.29 (−1.1 %) | identical |
+| Machi | 1.53 → 1.50 (−2.0 %) | 1.53 → 1.50 (−2.0 %) | identical |
+| Panzer Dragoon | 3.86 → 3.87 | 3.89 → 3.88 | identical |
+| Code R | 2.49 → 2.47 | 2.50 → 2.49 | identical |
 
-The recorded fields are as with the first change alone: identical in six
-titles, the same four fields in Machi. Only Chaos Seed gains. Fighting
-Vipers with the first change and with both, side by side: 5.95 and 5.96
-against 5.96 and 5.96.
+The fighters' gain is the held units, Chaos Seed's the kept access timings:
+with the first version of the hold alone Chaos Seed did not move (6.06 →
+6.06 twice), and the two fighters were the same with and without the
+second change. In a run with eight more processes and a browser bench
+beside it Fighting Vipers gained 3 % and Virtua Fighter 2 6.6 %: under
+load the saving is not a fixed share.
 
 ### In the browser
 
-The browser player from `main` and from this branch, at the same time on
+Measured with the first version of the hold; not repeated after the
+correction, which changed no native figure beyond a pair's spread. The
+browser player from `main` and from the branch, at the same time on
 the same route in Chrome (headless, the picture through the adapter, clock
 synchronisation off so that the routes reach their scenes), four windows of
 ten seconds, once. The Playback Worker's busy share of its time:

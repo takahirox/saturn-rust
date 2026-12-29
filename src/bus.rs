@@ -670,6 +670,12 @@ pub struct Bus {
     /// edge (see `Bus::block_units`). Set with the tier, never restored.
     #[serde(skip)]
     lean_units: bool,
+    /// Relaxed playback: the main clock the devices have been advanced to.
+    /// Within a slice the bus runs ahead of them by the beats completed
+    /// since (`fast_advance`'s lag); the raster is as old as this clock.
+    /// Set at each slice's start.
+    #[serde(skip)]
+    fast_devices_at: u64,
     /// Cache-missing or cache-through direct-tier fetches and reads each CPU
     /// has issued, for relaxed idle loops.
     pub(crate) cpu_external_accesses: [Cell<u64>; 2],
@@ -915,6 +921,7 @@ impl Default for Bus {
             fast_watch: Default::default(),
             lean_refills: Cell::new(0),
             lean_units: false,
+            fast_devices_at: 0,
             slave_strobed: false,
             fast_video: false,
             fast_vdp1_busy: [Cell::new(0), Cell::new(0)],
@@ -1849,6 +1856,7 @@ impl Bus {
         // instructions, SCSP samples, CD sectors) step internally without
         // stopping the board.
         let command = self.advance_fixed_fast(reference)?;
+        self.fast_devices_at = self.main_clocks;
         let mut remaining = main;
         // Clocks elapsed on the bus but not yet applied to the other devices.
         // DMA beats complete at their own edges; devices catch up together
@@ -1961,6 +1969,7 @@ impl Bus {
     /// Advance the main-clock devices together over `delta`, which never
     /// crosses one of their own events.
     fn fast_devices(&mut self, delta: u32) -> Result<(), ScuError> {
+        self.fast_devices_at = self.fast_devices_at.wrapping_add(u64::from(delta));
         self.onchip[0].advance_to_event(delta);
         if self.slave_enabled {
             self.onchip[1].advance_to_event(delta);
