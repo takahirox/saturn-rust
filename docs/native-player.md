@@ -289,9 +289,11 @@ has it on `main`; it is not changed here.
 ## Android trial
 
 The crate also builds as a shared library for Android on arm64, packaged
-with the system's own `NativeActivity`: no Java or Kotlin code, no Gradle.
-It was written to see how a phone's CPU divides its time with nothing of
-the browser around the machine.
+around the system's own `NativeActivity` without Gradle. It was written to
+see how a phone's CPU divides its time with nothing of the browser around
+the machine. A small Java part was added afterwards so that the package
+can be used on the phone alone: a first screen on which the BIOS and a
+disc are chosen (#497).
 
 No phone was there when it was written. Everything down to
 [On a phone](#on-a-phone) was done on an emulator on the desktop of the
@@ -306,9 +308,21 @@ was connected later; its figures are in that section alone.
   has the desktop main thread's part: the window, the input, the sound
   device. The board, the sound owner and the video thread are the same code
   as on the desktop.
-- `native/android/AndroidManifest.xml`: the package `org.saturnrust.player`
-  with one `android.app.NativeActivity`, landscape, and debuggable, so
-  that `run-as` and profilers work on it.
+- `native/android/AndroidManifest.xml`: the package `org.saturnrust.player`,
+  debuggable, so that `run-as` and profilers work on it, with two
+  activities.
+- `native/android/java`: `LauncherActivity`, what a person starts, has the
+  BIOS and a disc chosen with the system's file picker, keeps the choices
+  with the permission to read them, and starts the player. `PlayerActivity`
+  is a `NativeActivity`, landscape, in a process of its own (`:player`)
+  that ends with the run. Started by the launcher it opens the two files
+  and leaves the player's arguments in the environment variable
+  `SATURN_ARGUMENTS` before the library is loaded, with `fd:<n>` for the
+  open descriptors in place of file names and `--save console.sav`.
+  Nothing is copied. Started without them, as over `adb`, it adds nothing
+  and the library reads `args.txt` as before. There are no resources: the
+  screen is built in code, in Japanese where that is the system's language
+  and in English elsewhere.
 - `scripts/build-android.sh` builds the library with the desktop's inlining
   threshold and packs, aligns and signs the package.
 
@@ -344,31 +358,43 @@ sh scripts/build-android.sh
 ```
 
 It needs, and installs nothing of: the Rust target `aarch64-linux-android`,
-an Android SDK with an NDK, build tools and a platform, a JDK (for
-`apksigner`), `zip`, and Android's debug key. The comment at the top of the
-script names the variables that choose them. The package here was built
-with NDK 26.1.10909125, build tools 36.0.0 and platform `android-36`.
-Build tools before 35 cannot align the library for 16 KiB pages, and the
-script stops there. The package targets the platform's API level, of which
-only 36 was run; it loads on Android 11 (API 30) and later, on arm64 only,
-and is signed with the debug key. The library is built with `--lib`: a
-bare `cargo build` for the Android target fails at the desktop binary,
-which has no window library there.
+an Android SDK with an NDK, build tools and a platform, a JDK (`javac` for
+the activities, which the build tools' `d8` turns into the package's
+`classes.dex`, and `apksigner`), `zip`, and Android's debug key. The comment
+at the top of the script names the variables that choose them. The package
+here was built with NDK 26.1.10909125, build tools 36.0.0 and platform
+`android-36`. Build tools before 35 cannot align the library for 16 KiB
+pages, and the script stops there. The package targets the platform's API
+level, of which only 36 was run; it loads on Android 11 (API 30) and later,
+on arm64 only, and is signed with the debug key. The library is built with
+`--lib`: a bare `cargo build` for the Android target fails at the desktop
+binary, which has no window library there.
 
 ### Use
 
-There is no command line. The options are read from `args.txt` in the
-package's external files directory, in the desktop's syntax (`setup.rs`
-lists them); a word with spaces is put in double quotes, and file names
-are taken from that directory. The report goes to `report.json` there, or
-where `--report` says. A run that fails writes `{"error": "..."}` to the
-same file instead, and a file of that name from an earlier run is removed
-when the run starts.
-The directory exists once the package has been started once.
+On the phone: start "Saturn", choose the BIOS file and a disc image with
+the two buttons, press Start. The disc is a CHD or an ISO image, told apart
+by its first bytes; a cue sheet with its track files cannot be chosen,
+because the picker gives one file. A BIOS file that is not 512 KiB is
+refused when it is chosen. Back ends the game and returns to that screen,
+which shows the reason if the player stopped by itself. The console's
+backup memory and clock are kept in `console.sav` in the package's
+external files directory. The choices stay until others are made; a file
+that has been moved or deleted is said to be missing when Start is
+pressed.
+
+For a measurement there is no command line. The options are read from
+`args.txt` in the package's external files directory, in the desktop's
+syntax (`setup.rs` lists them); a word with spaces is put in double quotes,
+and file names are taken from that directory. The report goes to
+`report.json` there, or where `--report` says. A run that fails writes
+`{"error": "..."}` to the same file instead, and a file of that name from an
+earlier run is removed when the run starts. The directory exists once the
+package has been started once.
 
 ```sh
 adb install -r native/target/android/saturn-native.apk
-adb shell am start -n org.saturnrust.player/android.app.NativeActivity   # once: makes the directory, ends with an error
+adb shell am start -n org.saturnrust.player/.PlayerActivity   # once: makes the directory, ends with an error
 dir=/sdcard/Android/data/org.saturnrust.player/files
 adb push bios.bin $dir/bios.bin
 adb push disc.chd $dir/disc.chd
@@ -376,7 +402,7 @@ adb push route.tsv $dir/route.tsv
 echo 'bios.bin disc.chd --route route.tsv --fields 3600 --measure-from 1800' > args.txt
 adb push args.txt $dir/args.txt
 adb shell rm -f $dir/report.json
-adb shell am start -n org.saturnrust.player/android.app.NativeActivity
+adb shell am start -n org.saturnrust.player/.PlayerActivity
 # ... until the report is there
 adb pull $dir/report.json
 adb logcat -d -s RustStdoutStderr     # progress, warnings and errors
@@ -425,6 +451,12 @@ and the boot route of the measurements above.
 | Keys and single touches sent with `adb shell input` | every zone and key gave its button in the log. Touch needs the window: with `--video none` only keys are read |
 | A run that fails, with `--report <name>` and an older file of that name | the older file goes when the run starts and the error is written under that name |
 | `--save` | the file is written and a second run restores it |
+| The first screen (added later, same emulator, files in its Downloads, taps sent with `adb shell input`) | a 512 KiB BIOS and a 410 MB CHD chosen in the system's picker are named on the screen and Start is enabled; the choices are still there after the package is installed again |
+| Start | the machine runs 10 s later (the disc is read whole); the picture lies in the middle 4:3 of the landscape screen (lit pixels counted in a screen capture: columns 620 to 1772 of 2400) |
+| Back | the first screen is in front again, the `:player` process is gone, `console.sav` and `report.json` are written; Start runs it again in a new process |
+| A chosen disc moved away, then Start | "Cannot open" with the file's name, and no player is started |
+| A 10-byte file chosen as the BIOS | refused with the 512 KB message; before that check existed, the player stopped with `Bus(BiosLength { actual: 10 })` and the first screen showed it |
+| `am start -n org.saturnrust.player/.PlayerActivity` with an `args.txt` | runs what the file says, as before |
 
 The host Vulkan's refusal is the emulator's translation, not the library's
 shader on a Vulkan driver of its own: MoltenVK turns the shader into Metal
@@ -747,6 +779,12 @@ paths that run most.
   the desktop's native player inside a paced window (the one taken fell
   before the window and was not used); another browser on Android, an iOS
   browser, another title or scene.
+- The first screen on a phone, by a person's fingers; files from a
+  provider other than the device's own storage (a cloud drive, an SD
+  card); whether the kept permission survives a restart of the phone; a
+  disc too large for the phone's memory, which is read whole; what a
+  person makes of the player's own failure messages, which are passed on
+  as they are.
 - On a phone: sound latency as a person has it, touch with real fingers
   and more than one at once, a real pad, more titles than the two above,
   a phone that is not charging, another phone.

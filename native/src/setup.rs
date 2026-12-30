@@ -8,6 +8,11 @@
 //! `--save <file>` keeps the console's backup memory and clock in that file;
 //! without it nothing is stored and the console starts new every time.
 //!
+//! Where the program was handed its files open, as the Android activity
+//! hands over what a person chose, `fd:<n>` in place of a name is the open
+//! descriptor `n`. A disc given so is a CHD or an ISO image, told apart by
+//! its first bytes.
+//!
 //! Options for measurements:
 //!
 //! ```text
@@ -57,7 +62,38 @@ pub struct Command {
     pub report: Option<String>,
 }
 
+/// A file's bytes. `fd:<n>` is a descriptor this process holds: it is read
+/// from its start where it can be set back there, and left open.
+fn read(path: &str) -> std::io::Result<Vec<u8>> {
+    #[cfg(unix)]
+    if let Some(number) = path.strip_prefix("fd:") {
+        use std::{io::Read, io::Seek, mem::ManuallyDrop, os::fd::FromRawFd};
+        let number = number
+            .parse::<u16>()
+            .map_err(|_| std::io::Error::other(format!("{path} names no descriptor")))?;
+        // The descriptor stays its owner's: it is not closed here.
+        let mut file = ManuallyDrop::new(unsafe { fs::File::from_raw_fd(number.into()) });
+        // A pipe cannot be set back and has not been read from yet.
+        let _ = file.rewind();
+        let mut bytes = Vec::new();
+        file.read_to_end(&mut bytes)?;
+        return Ok(bytes);
+    }
+    fs::read(path)
+}
+
+/// The first bytes of a CHD file.
+const CHD: &[u8] = b"MComprHD";
+
 fn media(path: &str) -> Result<Media, Failure> {
+    if path.starts_with("fd:") {
+        let bytes = read(path)?;
+        return Ok(if bytes.starts_with(CHD) {
+            Media::chd_owned(bytes)?
+        } else {
+            Media::iso_owned(bytes)?
+        });
+    }
     let kind = Path::new(path)
         .extension()
         .map(|kind| kind.to_string_lossy().to_ascii_lowercase());
@@ -199,11 +235,41 @@ impl Command {
         }
         machine.mount_media(media(&self.disc)?);
         machine
-            .reset(Boot::ExternalBios(&fs::read(&self.bios)?))
+            .reset(Boot::ExternalBios(&read(&self.bios)?))
             .map_err(|error| format!("{error:?}"))?;
         // The browser player's defaults: relaxed timing, the lean SH-2 tier.
         machine.set_fast_mode(true);
         machine.set_lean_cpu(self.lean);
         Ok(machine)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::{io::Write, os::fd::AsRawFd};
+
+    #[test]
+    fn a_descriptor_is_read_from_its_start_each_time_and_left_open() {
+        let path = std::env::temp_dir().join(format!("saturn-native-fd-{}", std::process::id()));
+        let mut file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&path)
+            .unwrap();
+        file.write_all(b"MComprHD and more").unwrap();
+        let name = format!("fd:{}", file.as_raw_fd());
+        assert_eq!(read(&name).unwrap(), b"MComprHD and more");
+        // The position was at the end; the descriptor is still open.
+        assert_eq!(read(&name).unwrap(), b"MComprHD and more");
+        file.write_all(b"!").unwrap();
+        assert_eq!(read(&name).unwrap(), b"MComprHD and more!");
+        drop(file);
+        fs::remove_file(&path).unwrap();
+        assert!(read("fd:").is_err());
+        assert!(read("fd:-1").is_err());
+        assert!(read("fd:70000").is_err());
     }
 }

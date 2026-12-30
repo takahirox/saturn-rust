@@ -1,25 +1,40 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- The trial package of the native player: one NativeActivity that loads
-     libsaturn_native.so. There is no Java or Kotlin code and no resource.
+<!-- The package of the native player.
+     LauncherActivity (Java, native/android/java) is what a person starts:
+     it has the BIOS and the disc chosen and starts PlayerActivity, a
+     NativeActivity that loads libsaturn_native.so, in a process of its own,
+     which ends with the run. There is no resource.
      The versions and the SDK levels are given by scripts/build-android.sh.
      enableOnBackInvokedCallback: the Back key reaches the library, which
      ends the run and writes the report.
-     debuggable: a trial's package, open to run-as and to profilers. -->
+     debuggable: a trial's package, open to run-as and to profilers.
+     PlayerActivity is exported so that a measurement can start it over adb
+     with args.txt; started so it takes nothing from whoever starts it. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.saturnrust.player">
 
     <application
         android:label="Saturn"
-        android:hasCode="false"
+        android:hasCode="true"
         android:debuggable="true"
         android:extractNativeLibs="false"
         android:enableOnBackInvokedCallback="false">
+        <activity
+            android:name=".LauncherActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.DeviceDefault.DayNight">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
         <!-- configChanges: the activity is not made anew when the device is
              turned or a keyboard or pad arrives; the machine would start
              again with it. -->
         <activity
-            android:name="android.app.NativeActivity"
+            android:name=".PlayerActivity"
             android:exported="true"
+            android:process=":player"
             android:launchMode="singleTask"
             android:screenOrientation="sensorLandscape"
             android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
@@ -27,10 +42,6 @@
             <meta-data
                 android:name="android.app.lib_name"
                 android:value="saturn_native" />
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
         </activity>
     </application>
 </manifest>

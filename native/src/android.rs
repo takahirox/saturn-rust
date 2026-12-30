@@ -2,10 +2,14 @@
 //! runs [`android_main`] on a thread of its own, which takes the desktop's
 //! main thread's part: the window, the input and the sound device.
 //!
-//! There is no command line. The options are read from `args.txt` in the
+//! There is no command line. The options are in the desktop's syntax; a
+//! word with spaces is put in double quotes. The activity's Java part
+//! (`native/android/java`) leaves them in the environment variable
+//! `SATURN_ARGUMENTS` when it was started with files a person chose, which
+//! it hands over open (`fd:<n>`, see `setup.rs`). Otherwise, as for a
+//! measurement started over `adb`, they are read from `args.txt` in the
 //! program's external files directory
-//! (`/sdcard/Android/data/<package>/files`), in the desktop's syntax; a word
-//! with spaces is put in double quotes. File names are taken from that
+//! (`/sdcard/Android/data/<package>/files`). File names are taken from that
 //! directory. The report is written to `report.json` there, or where
 //! `--report` says; a run that fails writes `{"error": ...}` to the same
 //! file instead (to `report.json` if the arguments could not be read).
@@ -43,6 +47,8 @@ use std::{
 };
 
 const ARGUMENTS: &str = "args.txt";
+/// Set by `PlayerActivity` before this library is loaded.
+const ENVIRONMENT: &str = "SATURN_ARGUMENTS";
 const REPORT: &str = "report.json";
 
 /// The pad's bits, as `Machine::set_buttons` takes them.
@@ -186,13 +192,16 @@ fn surface(
     Ok((surface, copies.then_some(size)))
 }
 
-/// Run what `args.txt` asks for until its fields are done, Back is pressed
+/// Run what the arguments ask for until its fields are done, Back is pressed
 /// or the activity is destroyed. Returns the report and where it goes.
 fn play(app: &AndroidApp, directory: &Path, report: &mut String) -> Result<String, Failure> {
     // File names in the arguments are this directory's.
     std::env::set_current_dir(directory)?;
-    let text = fs::read_to_string(ARGUMENTS)
-        .map_err(|error| format!("{}: {error}", directory.join(ARGUMENTS).display()))?;
+    let text = match std::env::var(ENVIRONMENT) {
+        Ok(text) => text,
+        Err(_) => fs::read_to_string(ARGUMENTS)
+            .map_err(|error| format!("{}: {error}", directory.join(ARGUMENTS).display()))?,
+    };
     let mut command = setup::parse(words(&text).into_iter())?;
     let options = command.options.clone();
     if let Some(name) = command.report.take() {
