@@ -48,6 +48,9 @@ case "${ANDROID_KEYSTORE:-}" in
   *) ANDROID_KEYSTORE="$PWD/$ANDROID_KEYSTORE" ;;
 esac
 cd "$(dirname "$0")/../native"
+# A build that stops leaves no package of an earlier one to be taken for its
+# own.
+rm -rf "$PWD/target/android"
 target=aarch64-linux-android
 # The oldest Android the library loads on: 11.
 api=30

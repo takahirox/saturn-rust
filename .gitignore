@@ -8,3 +8,4 @@ __pycache__/
 *.keystore
 *.jks
 *.p12
+/android-release.env
