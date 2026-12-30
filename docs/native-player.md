@@ -476,7 +476,7 @@ driven over `adb` with the package built from `main` at 04e20db, plus a
 probe that is not committed and times every field. Every run was paced
 with the sound device open at volume 0 unless it says otherwise, and runs
 that are compared alternated. The phone charged over USB throughout and
-its battery was between 25 and 34 °C.
+its battery was between 25 and 36 °C.
 
 **The compositor.** The adapter is `Mali-G710 (Vulkan, IntegratedGpu)`; it
 passes the start-up scenes and takes the same lines as the emulator's
@@ -532,8 +532,221 @@ late fields instead of 11 to 12, 2 to 7 underruns instead of 7 or 8, the
 25.0. The same fields stay the longest, and the mean board work does not
 change (10.3 to 10.4 ms against 9.9 to 10.3).
 
+### Against the browser player on the phone
+
+The same phone ran the browser player in Chrome 159 and the package in
+turn on 2026-12-30: the page built from `main` at ab53f9b, the package
+from 89a51e2, which differs from it in tests, a comment and a diagnostic
+digest only. The page was served from the desktop over `adb reverse` with
+the headers that isolate it, so it had shared memory, the GPU display and
+its three Workers; its storage was emptied before and after each run, the
+console's clock was left unset as in the package, and the sound ran
+through a gain of zero. The route was keyed in by field. The board
+Worker's time is the time it spends inside the Wasm module, its waits for
+the sound owner included (about 1 ms a field in the fight).
+
+| Scene | Browser | Package |
+| --- | --- | --- |
+| Code R's boot, fields 600–1800 | 59.83 and 59.88 fields a second; board 9.6 to 9.7 ms a field | 59.91 and 59.92; board work 10.2 to 10.3 ms, 9.3 to 9.4 of them CPU time |
+| Virtua Fighter 2, a fight, fields 4000–5200 | five runs: 36.4, 36.5 and 37.0 fields a second with the board's Worker at 25.1 to 25.8 ms a field, and 29.8 and 28.2 with 31.5 and 33.2 ms | 59.94 to 59.95; board work 14.8 to 15.9 ms, 12.9 to 14.7 of them CPU time |
+
+The master SH-2 retires the same instructions a field in both: about
+92,000 in Code R's boot and 150,000 in the fight. Code R's row does not
+compare the code: a thread with time to spare is left at a lower
+frequency (the hint above takes that scene from 10.5 to 7.0 ms), and the
+frequency was not sampled there. The fight leaves no time to spare, and
+there the browser's board takes 1.7 to 2.2 times the package's CPU time,
+from one pair of neighbouring runs to another.
+
+The two slowest browser runs were in one session of six alternating runs,
+in which the browser's board time rose from 25.8 to 31.5 and 33.2 ms
+while the package's CPU time rose from 14.0 to 14.2 and 14.7, the battery
+going from 29.6 to 34.5 °C; a browser run of another session at 32.0 °C
+took 25.8 ms again. What slowed the browser more than the package there
+was not examined; in the session with the switch below the fastest
+cores were lower ahead of the last run's window than ahead of the
+third's, but the samples in between do not follow the runs' times.
+
+**Where the thread runs.** In one pair of runs, sampled seven and nine times
+during the fight, Chrome's Worker for the board and the package's board
+thread were both on the two fastest cores, at 2.05 to 2.25 GHz, 88 to
+95 % and 78 to 95 % busy. The other pairs were not sampled.
+
+**By function.** The board's CPU time in one further pair, from Chrome's
+sampling profiler on the Worker (a build whose module keeps its function
+names; every other section of it is byte for byte the shipped one) and
+from `simpleperf` on the package's board thread. The last column is the
+desktop's Chrome alone: the same profile with
+`--js-flags=--wasm-enforce-bounds-checks` over the default's, in two
+pairs of runs made at once.
+
+| Function | Phone, package | Phone, browser | Ratio | Desktop Chrome, checks forced over default |
+| --- | --- | --- | --- | --- |
+| `Machine::fast_tier_run` (the SH-2 loop) | 4.75 ms | 9.17 ms | 1.93 | 1.27 and 1.31 |
+| `Vdp1::advance_with_bus` | 1.96 | 2.88 | 1.47 | 0.99 and 0.95 |
+| `Machine::advance_frame_fast_part` with `Bus::fast_advance` | 0.90 | 2.82 | 3.12 | 1.53 and 1.72 |
+| `Bus::grant_bus_transaction` | 0.44 | 1.73 | 3.96 | 1.43 and 1.67 |
+| Everything else | 4.97 | 9.15 | 1.84 | 1.23 and 1.31 |
+| All | 13.02 | 25.75 | 1.98 | 1.23 and 1.28 |
+
+Milliseconds a field. The browser's column leaves out 1.05 ms a field in
+which the Worker waits for the sound owner, and has 1.18 ms of the page's
+own JavaScript on the Worker in "Everything else"; the module's functions
+alone are 24.57 ms, 1.89 times the package's. The compilers inline
+differently, so the third row joins what the browser's build has in one
+function and the package's in two. This pair's package run was the
+fastest of the day (12.9 ms of CPU by its own report), which is why its
+ratio is among the higher ones.
+
+**With the checks switched off on the phone.** Chrome's
+`--js-flags=--no-wasm-bounds-checks` leaves the checks on memory accesses
+out of the generated code; V8 keeps it for measuring, and with it an
+access outside the memory is not caught. The phone's Chrome took the
+switch from `/data/local/tmp/chrome-command-line` while it was the
+system's debug app (`am set-debug-app`), and its `chrome://version`,
+read before each run (after it for the first), showed the switch in each
+run with it and not in the others; the file and the setting were removed
+afterwards. Six runs of the fight in one session, fields 4000–5300,
+Chrome restarted before each but the first, with the build that keeps
+its function names, no package run among them:
+
+| Run | Checks | Battery, °C | Fields a second | Board Worker, ms a field |
+| --- | --- | --- | --- | --- |
+| 1 | as shipped | 27.5 to 28.1 | 37.45 | 25.12 |
+| 2 | off | 29.1 to 30.2 | 46.52 | 19.91 |
+| 3 | as shipped | 30.8 to 32.0 | 28.52 | 32.83 |
+| 4 | off | 32.6 to 33.7 | 38.07 | 24.35 |
+| 5 | off | 34.0 to 34.8 | 31.44 | 29.39 |
+| 6 | as shipped | 35.0 to 35.6 | 25.57 | 36.29 |
+
+A run with the checks takes 1.26, 1.35 and 1.23 times the run without
+them that it is paired with (1 with 2, 3 with 4, 6 with 5); run 3 is 1.65
+times run 2 before it. The phone warmed all through and every run was
+slower than the one of its kind before it, so no two runs are at one
+temperature. The run without the checks is the later of the two in the
+first two pairs, which would make their ratios too small, and the earlier
+in the third, which would make it too large; yet the third is the
+smallest. The runs do not slow evenly (run 5 took 1.21 times run 4, three
+minutes before it and also without the checks; run 6 took 1.11 times
+run 3), so what differs between like runs is as large as what the switch
+changes, and the three ratios do not bound its effect. Each run without
+the checks was faster than the as-shipped run before it and the one
+after it. The sound owner's and the picture's Workers, the same module,
+took 6.84 and 8.04 ms a field in run 1 and 5.80 and 6.82 in run 2.
+
+The cores were sampled in runs 3 to 6: six samples within about five
+seconds, two minutes into each run. That fell a few seconds before field
+4000 in runs 3 and 5, more than half a minute before it in run 6 and
+at it in run 4, so the samples are of the scene leading to the window,
+with the Worker 88 to 100 % busy, and not of the window. The two fastest
+cores stood at 2.05 to 2.25 GHz in five of six samples of run 3, at
+2.05 GHz in three of run 4 with 1.28 in two, at 2.05 GHz in four of
+run 5 and at 1.75 GHz or less in all six of run 6; the Worker was on a
+middle core in one sample each of runs 3 to 5 and in three of run 6. The
+samples do not follow the runs' times: run 4, the fastest of the four,
+has lower ones than run 5.
+
+Runs 5 and 6 by function, from the same profiler:
+
+| Function | Checks off (run 5) | As shipped (run 6) | Ratio | Desktop Chrome, checks forced over default |
+| --- | --- | --- | --- | --- |
+| `Machine::fast_tier_run` | 11.49 ms | 13.57 ms | 1.18 | 1.27 and 1.31 |
+| `Vdp1::advance_with_bus` | 3.98 | 4.46 | 1.12 | 0.99 and 0.95 |
+| `Machine::advance_frame_fast_part` | 2.60 | 3.86 | 1.49 | 1.53 and 1.72 |
+| `Bus::grant_bus_transaction` | 1.47 | 2.23 | 1.52 | 1.43 and 1.67 |
+| Everything else | 11.19 | 13.31 | 1.19 | 1.23 and 1.31 |
+| All | 30.72 | 37.44 | 1.22 | 1.23 and 1.28 |
+
+The waits are left out as before (0.87 and 1.22 ms). "Everything else"
+has the page's own JavaScript on the Worker, which carries no such
+checks: 2.02 ms in run 5 and 1.95 in run 6; the module's functions alone
+are 28.70 and 35.49 ms, 1.24 times. Whether all of that is the checks is
+not shown. The JavaScript did not slow from run 5 to run 6, but it is no
+steady measure (1.18 ms in the cool profile above and 1.65 times that in
+run 6, while the module as shipped rose 1.44 times); the VDP1's function,
+which the forced checks leave alone on the desktop, took 1.12 times; and
+run 6 retired 1.5 % more master instructions a field than run 5 (152,491
+against 150,247; runs 1 to 3 are as run 5, run 4 as run 6). In
+proportion the switch takes most from the functions the forced checks
+add most to on the desktop; of the 6.7 ms between the two runs, 2.1 are
+in the SH-2 loop and 2.1 in "Everything else".
+
+Run 1 is what the cool runs of the earlier sessions took (25.1 to
+25.8 ms), beside which the package's CPU time was 12.9 to 14.5 ms.
+Against those, run 2's 19.91 ms is 1.4 to 1.5 times the package, and the
+checks are 5.2 of the 11 to 12 ms between browser and package: about
+half, the browser's figures having about 1 ms of waiting in them that the
+package's have not. That is one pair; by the other two pairs' ratios the
+5.2 would be 4.8 to 6.5. It is also across sessions: the package was not
+run in this one.
+
+As far as it was measured:
+
+- The desktop has part of the difference. With the three programs
+  running at once on a loaded machine, the native player built with the
+  package's flags took 8.5 ms of board CPU time a field, Chrome's Worker
+  11.1 ms and Chrome's with the checks forced 13.7: 1.31 and 1.61 times.
+  That is one run each, and the native figure is the thread's CPU time
+  while Chrome's is time spent inside the module. The quiet comparison
+  above has 1.21 for this scene, against a native build with branch
+  counts.
+- V8 has no trap handler on Android. On a desktop it reserves guard pages
+  beyond a module's memory and lets the processor fault on an access
+  outside it, so the generated code carries no check.
+  `src/trap-handler/trap-handler.h` (V8's main branch on 2026-12-30)
+  leaves Android out of every native platform it lists and stops the
+  build with `The V8 trap handler should not be enabled on Android` if it
+  were on, with the comment that a careful security review would have to
+  be made first. A load or store whose address is not a constant below
+  the memory's declared size therefore carries a compare and a branch
+  there. That was read in the source, not seen in the phone's generated
+  code; that the switch above changes the time shows they are there, and
+  what they cost. Forcing the same on the desktop adds 23 to 26 % to the
+  board Worker's time in three sets of runs, most in the functions that
+  reach their state through pointers and nothing in the VDP1's.
+- The phone's 1.7 to 2.2 is more than the desktop's 1.61 in most pairs,
+  by a few per cent to a third, and that part is not explained. In the
+  profiled pair it lies more in the many small functions (about half of
+  it) than in bus arbitration and the device hold (about a third), and
+  the VDP1's function has some although the checks cost it nothing on
+  the desktop. Whether a check costs a larger share on the phone's cores
+  is not settled: the switch above gives 1.23 to 1.35 for the board
+  Worker on the phone, at no one temperature, against 1.23 to 1.26 forced
+  on the desktop; a native kernel with one explicit compare and
+  branch before each access takes 1.38 times its unchecked time on the
+  phone's fastest cores and 1.36 on the middle ones, and the same kernel
+  in three desktop runs, too uneven under the machine's other load to
+  keep, took 1.9 to 2.2 times.
+
+The module is not left in V8's baseline compiler. The desktop with
+`--js-flags=--liftoff-only` takes twice the default's board time, and
+4.7 and 6.9 times in `complete_bus_transaction` and `grant_cpu_internal`;
+code left there would be at least that much slower than native code, and
+the phone's ratios to its package in those two are 1.7 and 2.3.
+
+No declaration of the memory was found to matter: small kernels
+take the same time in the phone's Chrome with a growable, a fixed-size
+and a shared memory (3.54, 3.53 and 3.55 ns a step of an interpreter
+kernel). What reduces the checks is what reduces memory accesses in the
+paths that run most.
+
 ### Not verified
 
+- Against the browser on the phone: the package beside the browser
+  without its checks in one session, and so what is left between the two
+  without the checks (1.4 to 1.5 across sessions) and why that is more
+  than the desktop's 1.2 to 1.3; the switch at one temperature, or in
+  enough runs to bound its effect (three pairs in one session; on the
+  desktop it undoes the forced checks: 6.27 ms of board time by default,
+  7.74 forced, 6.33 forced and switched off again, four runs at once); a
+  profile without the checks while the phone is cool; frequency and cores
+  inside a measured window of that session, and at all in its runs 1
+  and 2. Nor: why the phone's ratio varies between pairs; what slows the
+  browser as the phone warms and why the package rose less; frequency
+  and cores of the package in any pair but one; a per-function profile of
+  the desktop's native player inside a paced window (the one taken fell
+  before the window and was not used); another browser on Android, an iOS
+  browser, another title or scene.
 - On a phone: sound latency as a person has it, touch with real fingers
   and more than one at once, a real pad, more titles than the two above,
   a phone that is not charging, another phone.
