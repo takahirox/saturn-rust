@@ -318,9 +318,10 @@ was connected later; its figures are in that section alone.
   has the desktop main thread's part: the window, the input, the sound
   device. The board, the sound owner and the video thread are the same code
   as on the desktop.
-- `native/android/AndroidManifest.xml`: the package `org.saturnrust.player`,
-  debuggable, so that `run-as` and profilers work on it, with two
-  activities.
+- `native/android/AndroidManifest.xml`: the package `org.saturnrust.player`
+  with two activities. The trial's package is debuggable, so that `run-as`
+  and profilers work on it; a release is not, and has the first activity
+  only.
 - `PlayerActivity` (`native/android/java`) is what a person starts. It is a
   `NativeActivity`: the picture is its window, drawn by the library. Over
   the window it lays a web view with a page of the package's own
@@ -389,19 +390,32 @@ What differs from the desktop:
 ```sh
 sh scripts/build-android.sh
 # native/target/android/saturn-native.apk
+sh scripts/build-android.sh --release
+# native/target/android/saturn-<version>.apk
 ```
+
+The first is the trial's package: debuggable, with the measurement
+activity, signed with the debug key. The second is the one for other
+people: neither, and signed with the key that the environment names
+([installing and releasing](android-install.md)). The workflow "Android
+package" builds the first for every change to the player, with the
+crate's tests and its lint for the Android target, which the Browser Pages
+workflow does not run.
 
 It needs, and installs nothing of: the Rust target `aarch64-linux-android`,
 an Android SDK with an NDK, build tools and a platform, a JDK (`javac` for
 the activity, which the build tools' `d8` turns into the package's
-`classes.dex`, and `apksigner`), `zip`, and Android's debug key. The page
+`classes.dex`, and `apksigner`), `zip`, and Android's debug key, or for a
+release the key that the environment names. The page
 and the two files it takes from `web/` are packaged as assets. The comment
 at the top of the script names the variables that choose them. The package
 here was built with NDK 26.1.10909125, build tools 36.0.0 and platform
 `android-36`. Build tools before 35 cannot align the library for 16 KiB
 pages, and the script stops there. The package targets the platform's API
-level, of which only 36 was run; it loads on Android 11 (API 30) and later,
-on arm64 only, and is signed with the debug key. The library is built with
+level, of which only 36 was run, and the workflow names that platform and
+build tools 36.0.0 (its runner's newest were 37; its NDK is the runner's,
+27.3.13750724, and no package built with that one was run); it loads on Android 11 (API 30) and later,
+on arm64 only. The library is built with
 `--lib`: a bare `cargo build` for the Android target fails at the desktop
 binary, which has no window library there.
 
@@ -578,6 +592,34 @@ ran at 14 fields a second with 191 underruns: a software rasteriser's
 figures, which say nothing about a phone's GPU. The board's figures on the
 emulator (2.4 ms a field paced in Code R's boot) are a Mac's core under a
 hypervisor.
+
+### The package for other people
+
+`sh scripts/build-android.sh --release`, with a key made for the trial and
+thrown away, on the same emulator:
+
+| Checked | Result |
+| --- | --- |
+| The package's description | version 0.1.0, code 1000; not debuggable; `PlayerActivity` and no `android.app.NativeActivity`; the signer is the key named; aligned to 16 KiB |
+| Installed where no package was, started | the page is there; `run-as` says the package is not debuggable; the measurement activity does not exist |
+| A BIOS chosen, then version 0.1.1 (`ANDROID_VERSION_NAME`) installed over it | accepted, code 1001; the BIOS is still chosen |
+| Version 0.1.0 over 0.1.1 | refused: `INSTALL_FAILED_VERSION_DOWNGRADE` |
+| Version 0.1.1 over the trial's package, which the debug key signed | refused: `INSTALL_FAILED_UPDATE_INCOMPATIBLE` |
+| Without the key's variables | the script stops before building |
+| A key named by a path from the directory the script is called in | found |
+| A wrong password | the script stops at the signing and leaves no `saturn-<version>.apk` |
+| Version codes 0, 2100000001 and `x` | refused; `0042` is 42 |
+| `sh scripts/check-android-release.sh` on that package, on none, with another API level or signer asked for, and on a debuggable package given the release's name | passes; fails with the reason each time |
+| The trial's package built afterwards | debuggable, with the measurement activity, as before |
+| That package, code 1000, over a trial's package from before this change, code 1 | accepted; the chosen files are still chosen |
+
+The workflow's `package` job does the same for every change: it builds a
+release package with a key made on the runner and thrown away, and checks
+it with that script.
+
+Not done: a release signed with the owner's key, the workflow's release
+job (it needs the repository's secrets), an installation from a browser's
+download with the questions Android asks there, and anything on a phone.
 
 ### Scheduling requests
 
