@@ -532,8 +532,104 @@ late fields instead of 11 to 12, 2 to 7 underruns instead of 7 or 8, the
 25.0. The same fields stay the longest, and the mean board work does not
 change (10.3 to 10.4 ms against 9.9 to 10.3).
 
+### Against the browser player on the phone
+
+The same phone ran the browser player in Chrome 159 and the package in
+turn on 2026-12-30: the page built from `main` at ab53f9b, the package
+from 89a51e2, which differs from it in tests, a comment and a diagnostic
+digest only. The page was served
+from the desktop over `adb reverse` with the headers that isolate it, so
+it had shared memory, the GPU display and its three Workers; its storage
+was emptied before and after each run, the console's clock was left unset
+as in the package, and the sound ran through a gain of zero. The route was
+keyed in by field. The Workers' times are the time each spends inside the
+Wasm module, as in the desktop comparison above.
+
+| Scene | Browser | Package |
+| --- | --- | --- |
+| Code R's boot, fields 600–1800 | 59.83 and 59.88 fields a second; board 9.6 to 9.7 ms a field | 59.91 and 59.92; board work 10.2 to 10.3 ms |
+| Virtua Fighter 2, a fight, fields 4000–5200 | 36.5, 29.8 and 28.2 fields a second in three runs as the phone warmed from 29.6 to 34.5 °C; the board's Worker 94 % busy, 25.8, 31.5 and 33.2 ms a field | 59.94 to 59.95; board work 15.5 to 15.9 ms |
+
+The master SH-2 retires about 150,000 instructions a field in the fight on
+both. A scene that leaves time to spare shows no difference; one that
+does not runs at about half pace in the browser.
+
+**It is not where the thread runs.** Sampled every two seconds during the
+fight, Chrome's Worker for the board and the package's board thread were
+both on the two fastest cores, at 2.05 to 2.25 GHz, 91 to 95 % and 78 to
+95 % busy.
+
+**It is the same code taking about twice the CPU time.** The board's CPU
+time by function, from Chrome's sampling profiler on the Worker (a build
+whose module keeps its function names; its code section is byte for byte
+the shipped one) and from `simpleperf` on the package's board thread. The
+last two columns are the same comparison on the desktop of the sections
+above, the three programs running at once: the native player built with
+the package's flags against Chrome, and against Chrome started with
+`--js-flags=--wasm-enforce-bounds-checks`.
+
+| Function | Phone, package | Phone, browser | Ratio | Desktop ratio | Desktop ratio with checks forced |
+| --- | --- | --- | --- | --- | --- |
+| `Machine::fast_tier_run` (the SH-2 loop) | 4.75 ms | 9.17 ms | 1.93 | 1.46 | 1.85 |
+| `Vdp1::advance_with_bus` | 1.96 | 2.88 | 1.47 | 1.28 | 1.27 |
+| `Machine::advance_frame_fast_part` with `Bus::fast_advance` | 0.90 | 2.82 | 3.12 | 1.48 | 2.27 |
+| `Bus::grant_bus_transaction` | 0.44 | 1.73 | 3.96 | 1.71 | 2.45 |
+| Everything else | 4.97 | 9.15 | 1.84 | 1.09 | 1.35 |
+| All | 13.02 | 25.75 | 1.98 | 1.31 | 1.61 |
+
+Milliseconds a field. The browser's column leaves out 1.05 ms a field in
+which the Worker waits for the sound owner. On the desktop the native
+board took 8.5 ms a field, Chrome's 11.1 and Chrome's with the checks
+forced 13.7 (the machine was loaded by other programs; the three ran
+together).
+
+So the factor of two has three parts:
+
+- About 1.3 is Chrome's code for the module against the native compiler's,
+  on the desktop as well. It is the difference the desktop comparison
+  above already has.
+- About 1.25 is a bounds check before every memory access. On a desktop
+  V8 reserves guard pages beyond a module's memory and lets the processor
+  fault on an access outside it, so the generated code carries no check.
+  V8 does not do that on Android: `src/trap-handler/trap-handler.h` (its
+  main branch on 2026-12-30) leaves Android out of every platform it
+  lists and stops the build with `The V8 trap handler should not be
+  enabled on Android` if it were on, citing a security review that has
+  not been made. Every load and store
+  of the module therefore has a compare and a branch before it there.
+  Forcing the same on the desktop costs 23 to 28 % of the board's time
+  (two sets of runs), and brings the SH-2 loop's ratio to 1.85 against
+  the phone's 1.93.
+- About 1.2 is left, in the functions that reach most of their state
+  through pointers (bus arbitration, the device hold). The likely reason
+  is that the check costs more on the phone's cores than on the
+  desktop's: an interpreter kernel with one explicit compare and branch
+  before each access, built natively and run on the phone, takes 1.38
+  times its unchecked time on a fastest core and 1.36 on a middle one.
+  That is a kernel, not the emulator, and the desktop's own figure for it
+  could not be taken (below).
+
+The module is not left in V8's baseline compiler either. The desktop with
+`--js-flags=--liftoff-only` takes twice the board time of the default:
+1.64 times in the SH-2 loop and 3.7, 4.7 and 6.9 times in
+`grant_bus_transaction`, `complete_bus_transaction` and
+`grant_cpu_internal`. Against native code that would be about 2.4, 6.3,
+5.1 and 5.7; the phone has 1.93, 4.0, 1.7 and 2.3.
+
+Nothing a page can set avoids the checks. What reduces them is what
+reduces memory accesses in the paths that run most.
+
 ### Not verified
 
+- Against the browser on the phone: the part of the factor that is left
+  after the two measured ones, beyond the kernel above. The same kernels
+  on the desktop varied by a quarter between runs under the machine's
+  other load, so the desktop's cost of an explicit check was not
+  measured. Function boundaries differ between the native and the Wasm
+  builds where the compilers inline differently; the rows above join the
+  ones that did. One title, one scene, one browser: no other browser on
+  Android and no iOS browser was tried, and whether those engines check
+  bounds the same way was not looked up.
 - On a phone: sound latency as a person has it, touch with real fingers
   and more than one at once, a real pad, more titles than the two above,
   a phone that is not charging, another phone.
