@@ -369,9 +369,20 @@ mod tests {
         let machine = arguments("none").machine().unwrap();
         player::save(&machine, &save).unwrap();
         assert!(fs::read(&cartridge).unwrap() == before);
-        // A file that is not whole is refused, not taken for an empty one.
-        fs::write(&cartridge, &before[..before.len() - 1]).unwrap();
-        assert!(arguments("memory").machine().is_err());
+        // A console without a save file of its own takes the cartridge
+        // that is there, and writes it back as it was.
+        fs::remove_file(&save).unwrap();
+        let machine = arguments("memory").machine().unwrap();
+        assert!(machine.cartridge_backup_ram().unwrap() == memory.as_slice());
+        player::save(&machine, &save).unwrap();
+        assert!(fs::read(&cartridge).unwrap() == before);
+        // A file that is not whole, or not one of these, is refused, not
+        // taken for an empty one, and is left as it is.
+        for damaged in [&before[..before.len() - 1], &before[8..], &[0u8; 4][..]] {
+            fs::write(&cartridge, damaged).unwrap();
+            assert!(arguments("memory").machine().is_err());
+            assert!(fs::read(&cartridge).unwrap() == damaged);
+        }
         assert!(arguments("none").machine().is_ok());
         assert!(
             parse(

@@ -94,8 +94,10 @@ cp android/assets/player.html android/assets/player.css android/assets/player.js
 # The icon: the browser player's picture in the package's own frame.
 mkdir -p "$out/res"
 cp -R android/res/. "$out/res/"
-mkdir -p "$out/res/mipmap"
-cp ../web/icon-maskable-512.png "$out/res/mipmap/icon_art.png"
+# 512 pixels are the 108 dp of an icon's layer and more at the densest
+# screens: named so, the picture is not made larger when it is loaded.
+mkdir -p "$out/res/mipmap-xxxhdpi"
+cp ../web/icon-maskable-512.png "$out/res/mipmap-xxxhdpi/icon_art.png"
 "$tools/aapt2" compile --dir "$out/res" -o "$out/res.zip"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 "$tools/aapt2" link -o "$out/unaligned.apk" --manifest android/AndroidManifest.xml \

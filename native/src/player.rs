@@ -97,7 +97,12 @@ fn now_ms() -> u64 {
 pub fn restore(machine: &mut Machine, path: &std::path::Path) -> Result<u64, String> {
     let bytes = match std::fs::read(path) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            // A new console takes a cartridge that is there all the same:
+            // left unread, its file would be written over with nothing.
+            restore_cartridge(machine, path)?;
+            return Ok(0);
+        }
         Err(error) => return Err(error.to_string()),
     };
     let battery = saturn_rust::smpc::BATTERY_SNAPSHOT_SIZE;
@@ -135,7 +140,7 @@ pub fn cartridge_file(path: &std::path::Path) -> std::path::PathBuf {
 /// cartridge in its slot. With another cartridge or none the file stays as
 /// it is.
 fn restore_cartridge(machine: &mut Machine, path: &std::path::Path) -> Result<(), String> {
-    if machine.cartridge_backup_ram().is_none() {
+    if machine.cartridge() != saturn_rust::cartridge::Cartridge::Backup {
         return Ok(());
     }
     let path = cartridge_file(path);
@@ -174,7 +179,8 @@ fn replace(path: &std::path::Path, mut bytes: Vec<u8>) -> Result<(), String> {
 }
 
 /// Write the save files of a machine now.
-pub fn save(machine: &Machine, path: &std::path::Path) -> Result<(), String> {
+#[cfg(test)]
+pub(crate) fn save(machine: &Machine, path: &std::path::Path) -> Result<(), String> {
     store(machine, path, &mut 0)
 }
 
@@ -196,7 +202,9 @@ fn store(machine: &Machine, path: &std::path::Path, anchor: &mut u64) -> Result<
     bytes.extend_from_slice(&machine.export_smpc_battery());
     bytes.extend_from_slice(machine.backup_ram());
     replace(path, bytes)?;
-    if let Some(memory) = machine.cartridge_backup_ram() {
+    if machine.cartridge() == saturn_rust::cartridge::Cartridge::Backup
+        && let Some(memory) = machine.cartridge_backup_ram()
+    {
         let mut bytes = CARTRIDGE_MAGIC.to_vec();
         bytes.extend_from_slice(memory);
         replace(&cartridge_file(path), bytes)?;

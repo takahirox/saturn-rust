@@ -89,7 +89,8 @@ function render() {
   $("disc-clear").disabled = blocked || !media.disc;
 
   setText("bios-selection", media.bios ?? "No BIOS selected.");
-  cartridge.disabled = machine === "loading";
+  // The change starts the console again, as Reset does.
+  cartridge.disabled = machine === "loading" || (running && discBusy);
   $("bios-choose").disabled = machine === "loading";
   $("bios-clear").disabled = machine === "loading" || !media.bios;
   setText("bios-notice", live && biosWaits ? "Used from the next reset." : "");
@@ -399,7 +400,8 @@ sheet.addEventListener("click", event => {
 // activity keeps it.
 let settings = {};
 try {
-  settings = JSON.parse(host.settings()) ?? {};
+  const kept = JSON.parse(host.settings());
+  if (kept && typeof kept === "object" && !Array.isArray(kept)) settings = kept;
 } catch {
   // Nothing kept, or not this page's.
 }

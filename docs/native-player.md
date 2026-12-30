@@ -446,7 +446,7 @@ settings, and held sideways the media panel with them.
   would be switched off for it. The Power Memory's contents are kept in
   `console.sav.cartridge`.
 - The program's icon is the browser player's.
-- Back closes the media panel where it is open. While a console is on it
+- Back closes the settings where they are open. While a console is on it
   then says that Back again leaves, and leaves on a second Back within
   three seconds: a swipe from the screen's edge, where the pads are, is
   Back too. With no console on it ends the program at once. The console's
@@ -555,6 +555,7 @@ counted; it was looked at only while no console ran.
 | Slide input off; a finger from A to B | `0040` and nothing after it |
 | Hide touch pads, upright and turned | the pads are gone, the toolbar and the panel move up; Show touch pads brings them back |
 | Power Memory chosen, the BIOS started and left | `console.sav.cartridge` of 524,304 bytes beside `console.sav` |
+| Expansion RAM of 4 MiB chosen, a start with BIOS and disc | the running picture; no cartridge file is written |
 | The icon | the system's page of the program shows the planet in a circle, whole |
 | Back while a console is on, again after four seconds, again at once | the program stays, stays, and ends; `console.sav` is written |
 | Play, then Back twice while the disc is read | the program is gone within three seconds: it does not wait for the read |
@@ -888,7 +889,10 @@ paths that run most.
   API 36 was run) and a device whose web view is older than the emulator's
   or missing; a tablet, split screen, a large font, a screen reader; a
   game started from a disc put in at the BIOS's own screen, and a disc
-  changed while a game that asks for the next one waits for it;
+  changed while a game that asks for the next one waits for it; a game
+  that uses the expansion RAM or the Power Memory (only that the machine
+  has the cartridge, and that its file is written and read); the icon on
+  a launcher other than the emulator's;
   files from a provider other than the device's own storage (an SD card,
   another program; cloud files are not offered); a provider that does not
   tell a file's length or does not keep the permission; whether the kept
