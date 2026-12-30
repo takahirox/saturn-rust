@@ -293,10 +293,11 @@ with the system's own `NativeActivity`: no Java or Kotlin code, no Gradle.
 It was written to see how a phone's CPU divides its time with nothing of
 the browser around the machine.
 
-No phone was there when it was written. Everything below was done on an
-emulator on the desktop of the measurements above, and says that the
-package builds, starts, runs the machine correctly, shows its pictures and
-opens the sound device. No figure here is a phone's.
+No phone was there when it was written. Everything down to
+[On a phone](#on-a-phone) was done on an emulator on the desktop of the
+measurements above, and says that the package builds, starts, runs the
+machine correctly, shows its pictures and opens the sound device. A phone
+was connected later; its figures are in that section alone.
 
 ### Layout
 
@@ -467,22 +468,80 @@ applies its own requests after: `--pin` and `--nice` are the board's alone,
 and the two others keep what the activity's thread had unless their own
 options say otherwise.
 
+### On a phone
+
+A Pixel 7a (Android 17, API 37; Tensor G2: four cores to 1.80 GHz, two to
+2.35 GHz, two to 2.85 GHz; Mali-G710) was connected on 2026-12-30 and
+driven over `adb` with the package built from `main` at 04e20db, plus a
+probe that is not committed and times every field. Every run was paced
+with the sound device open at volume 0 unless it says otherwise, and runs
+that are compared alternated. The phone charged over USB throughout and
+its battery was between 25 and 34 °C.
+
+**The compositor.** The adapter is `Mali-G710 (Vulkan, IntegratedGpu)`; it
+passes the start-up scenes and takes the same lines as the emulator's
+software Vulkan did (Code R's boot, fields 600–1800: 271,923 lines on the
+adapter, 7,047 by the software renderer), at 59.91 fields a second with
+1,165 to 1,188 of 1,200 frames shown. The video thread is busy 6.2 to
+7.3 ms a field.
+
+**The scheduling requests** (board work a field, two runs or more each):
+
+| Request | Code R's boot | Virtua Fighter 2, a fight |
+| --- | --- | --- |
+| none | 10.5 ms | 14.4 to 15.9 ms |
+| `--pin prime` | 10.3 to 10.4 ms; the thread was on those cores already | no difference |
+| `--pin big --pin-helpers big` | 10.1 ms | — |
+| `--hint 8` | 7.0 ms | no difference |
+| `--hint 8 --pin prime --pin-helpers 4,5` | 6.9 ms | no difference |
+
+The hint session makes the system raise the frequency in a scene that
+leaves it low, and that scene keeps its pace without it. Where the board
+is short of time nothing helped. None is on by default.
+
+**Virtua Fighter 2's fight** (fields 4000–5200) is at the edge: 14.4 to
+15.9 ms of board work in a field of 16.7 (12.8 to 14.2 of them the
+thread's own CPU time, the rest waits for the sound owner), 59.94 fields a
+second with up to six underruns in 1,200 fields. The sound owner is busy
+7 to 9 ms a field and the video thread 6 to 7. Unpaced, the same window
+runs at 63.6 to 66.3 fields a second. During a run the system held the
+fastest cores' top frequency at 2.40 to 2.63 GHz of 2.85 (thermal status
+1), and the board's time rose with the temperature. The same window takes
+about 5.7 ms of board work on the desktop above.
+
+**A profile-guided build** (`-Cprofile-use` with the desktop player's
+training profile; the library grows from 10.9 to 12.3 MB) changed nothing
+that could be measured: 12.72 to 12.84 ms of board CPU time against 12.78
+to 12.92 paced, and 64.9 to 65.4 fields a second against 63.6 to 66.3
+unpaced, four runs each. The desktop gains 4 to 14 % from the same
+profile.
+
+**Heavy fields.** Code R's boot has 30 to 32 fields of 1,200 that start
+more than 25 ms after the one before, up to 61 ms. Three runs of six or
+seven fields are the SH-2 DMAC filling VDP2 VRAM in word units, beat by
+beat (#489); with those units taken whole the count is 13 to 14, the 99th
+percentile of the gap between fields 25.1 to 25.7 ms instead of 32.0 to
+34.1, the longest 42 to 46 ms and the underruns 3 to 6 instead of 7 or 8.
+What is left there is the BIOS running from its ROM during the disc check
+(about 250,000 instructions a field, fetched through the general read
+path): 9 to 12 ms a field on the desktop, 25 to 44 ms on the phone.
+
 ### Not verified
 
-- Anything about a phone: speed, heat and how the system slows the cores
-  under it, the cost of the GPU path, sound latency and underruns, touch
-  with real fingers and more than one at once, a real pad.
+- On a phone: sound latency as a person has it, touch with real fingers
+  and more than one at once, a real pad, more titles than the two above,
+  a phone that is not charging, another phone.
 - The picture and the sound as a person has them. Pictures were compared
   as digests and counted as lines; nothing was looked at or listened to.
   In particular the 4:3 placement was checked by the surface's size only.
-- A phone's Vulkan driver with the compositor's shaders. If it refuses
-  them the player stops with the device's message; there is no software
-  picture to fall back to, as on the desktop.
-- Each of the scheduling requests, as said above.
+- A Vulkan driver other than the Pixel 7a's with the compositor's
+  shaders. If one refuses them the player stops with the device's message;
+  there is no software picture to fall back to, as on the desktop.
 - A screen that turns, a window that changes size, split screen, a call or
   another program's sound arriving, a sound device that changes
   (headphones), the system ending the process while it is away.
-- Profile-guided builds (`--train`) for Android.
+- A profile trained on the phone itself (`--train` there); the build
+  tried used the desktop's.
 - What is left when the system ends the process out of sight. Going out of
   sight writes the save file at once; the console's clock, which runs on
   emulated time, is behind by the time spent away afterwards, as after a

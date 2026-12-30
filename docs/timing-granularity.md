@@ -262,6 +262,93 @@ native runs that loaded the machine, read 59.7 → 54.9 %, 83.9 → 80.7 %,
   in the other five. Not adopted: both reference emulators leave the wait
   out, but nothing is gained beyond the cache.
 
+## Later: whole word units into VDP2 VRAM (#489)
+
+A phone showed what the per-field averages above do not: single fields
+that take several fields' time. On a Pixel 7a, Code R's boot has three runs
+of six or seven fields with 30 to 60 ms of board work each, and a profile
+of the same fields on the desktop has 69 % of the board in the bus arbiter.
+
+The SH-2 DMAC fills all 512 KiB of VDP2 VRAM there from one word of High
+Work RAM: word units, cycle steal, auto-request (CHCR 0x4601), 262,144
+units, about 39,900 a field for seven fields. Counted over the seven
+routes, by the size, source and destination of every unit:
+
+- The BIOS makes this fill once at every boot, in every title.
+- Code R makes it again at changes of scene: 46 such fields of 9,000 on
+  its route.
+- Virtua Fighter 2, Fighting Vipers and Shining Force III copy 350,000 to
+  440,000 words from High Work RAM to VRAM over their routes, 48 to 96 a
+  field in play. Word units to colour RAM are 72 to 144 a field.
+
+So this is a matter of single fields, not of the pace in play. Only
+16-byte units were taken whole; a word unit went through the general
+grant and completion three times (a read, the buffer's acceptance, its
+drain), and every write reached the renderer as an update of its own.
+
+`word_units` takes them as `block_units` takes 16-byte units: at a unit
+boundary, with nothing else on the bus, the units that complete strictly
+before the next device edge. A unit is its read and its drain; the buffer
+accepts the word in the drain's first clock. The drain waits for an access
+timing as its ordinary grant would, from the raster where the devices
+stand (the same position for every unit of a span) and after the BSC's own
+waits, and the wait extends the access for the BSC as it does there, so
+units are taken whole on displayed lines too. The unit that ends the block
+and sets TE stays on the ordinary path. The slot a finished unit offers
+(`dmac_yield`) is no obstacle: with no CPU, SCU or refresh request, which
+the entry conditions exclude and which cannot arise while the devices
+stand still, the allocator starts the next unit at once.
+
+The test `relaxed_whole_word_units_equal_the_single_beats` compares the
+whole units with the single beats after every slice, by clocks, raster,
+registers, arbiter and BSC state and VRAM: two settings of the access
+timings (none in the display, and some), five kinds of block (a fill from
+one word of High Work RAM, copies from High and Low Work RAM, a copy across
+the two halves of VRAM whose timings differ, a copy to falling addresses),
+four start lines, five offsets in the line and four slice patterns, 800
+runs of 120 words. It requires that units were taken whole from every
+start line, while a write waited on the displayed lines, in both halves
+where the block crosses, and between refreshes of High Work RAM.
+
+Six changes were tried against it. Four fail it: a unit one clock longer,
+a tie with the device edge taken instead of left, the wait asked without
+the BSC's waits, and the access not extended by the wait. Two do not:
+leaving `dmac_yield` as found and taking the block's last unit whole give
+the same states in every run. The first is kept as the ordinary path
+leaves it, the second on the ordinary path.
+
+Measured as above, `main` at 04e20db against the branch, each pair run at
+the same time; the machine was busier than for the tables above, so only
+the pairs compare. The recorded fields are identical on all seven routes
+over their windows (two pairs), and from the first field over 1,200 fields
+of five boots and 4,300 fields of Code R.
+
+| Fields with 30,000 word units or more | `main` | Branch |
+| --- | --- | --- |
+| Virtua Fighter 2, the boot (6 fields) | 18.3 ms | 6.4 ms |
+| Fighting Vipers, the boot (6) | 18.2 ms | 6.5 ms |
+| Shining Force III, the boot (6) | 18.8 ms | 6.0 ms |
+| Sound Novel Machi, the boot (7) | 14.9 ms | 5.0 ms |
+| Code R, the boot and the fills after it (41) | 20.2 ms | 6.6 ms |
+
+With one pair alone on the machine, Code R's seven fill fields of the boot
+take 3.7 to 4.1 ms instead of 11.3 to 11.8, where the fields before them
+take 3.4; over fields 600–1800 the 99th percentile of a field's board time
+is 10.1 ms instead of 14.6 and the mean 2.12 instead of 2.24. In the
+windows of play nothing changes: −2.8 to +3.0 % with no direction, two
+pairs of seven titles.
+
+On the Pixel 7a the three runs of fill fields leave the list of late
+fields ([the native player's record](native-player.md#on-a-phone)): 13 to
+14 fields of 1,200 start more than 25 ms after the one before instead of
+30 to 32, and the longest gap is 42 to 46 ms instead of 58 to 61. The rest
+is the BIOS running from its ROM, which this does not touch.
+
+Not measured: the browser player (the Wasm build runs the same code), and
+longword units, with which Shining Force III fills VRAM (295,000 units on
+its route) and which still go beat by beat.
+
+
 ## Left
 
 In order of the time they would return, from the beat counts above:
