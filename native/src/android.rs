@@ -595,30 +595,6 @@ impl Run {
     }
 }
 
-/// Serve the activity's own controls until it asks to quit or is destroyed.
-///
-/// `pipes` names two descriptors the activity made: lines of commands are
-/// read from the first and lines of events written to the second. Both
-/// become this function's.
-///
-/// Commands: `bios <file>` and `disc <file>` (nothing after the word for
-/// none) name what the next `start` uses, and `disc` also changes the disc
-/// of a running machine whose cover is open; `start <name>`, or `start
-/// <name> <year> <month> <day> <weekday> <hour> <minute> <second>
-/// <millisecond>` to set the console's clock to that local time, as the
-/// browser player does when it starts a console (the name is the page's
-/// and comes back with the events of that start); `stop`; `cover
-/// open|closed`; `pause on|off`; `buttons <hex>`; `volume <0..1>`; `view
-/// <left> <top> <width> <height>` in the window's pixels, or `view` alone;
-/// `quit`.
-///
-/// Events: `ready`; `running <name>`; `stopped <name>`, with the error
-/// after it if there was one; for every `disc` one of `disc kept` where no
-/// console is on or the one that was has ended meanwhile, `disc ready`
-/// when the drive took the change, `disc refused` when its cover was
-/// closed, and `disc failed <error>` when the file could not be read;
-/// `problem <text>`; `back` and `space` for those
-/// keys, which the page acts on.
 /// The one answer to a `disc` line.
 struct Answer(Option<(std::sync::mpsc::Sender<String>, AndroidAppWaker)>);
 
@@ -643,6 +619,30 @@ impl Drop for Answer {
     }
 }
 
+/// Serve the activity's own controls until it asks to quit or is destroyed.
+///
+/// `pipes` names two descriptors the activity made: lines of commands are
+/// read from the first and lines of events written to the second. Both
+/// become this function's.
+///
+/// Commands: `bios <file>` and `disc <file>` (nothing after the word for
+/// none) name what the next `start` uses, and `disc` also changes the disc
+/// of a running machine whose cover is open; `start <name>`, or `start
+/// <name> <year> <month> <day> <weekday> <hour> <minute> <second>
+/// <millisecond>` to set the console's clock to that local time, as the
+/// browser player does when it starts a console (the name is the page's
+/// and comes back with the events of that start); `stop`; `cover
+/// open|closed`; `pause on|off`; `buttons <hex>`; `volume <0..1>`; `view
+/// <left> <top> <width> <height>` in the window's pixels, or `view` alone;
+/// `quit`.
+///
+/// Events: `ready`; `running <name>`; `stopped <name>`, with the error
+/// after it if there was one; for every `disc` one of `disc kept` where no
+/// console is on or the one that was has ended meanwhile, `disc ready`
+/// when the drive took the change, `disc refused` when its cover was
+/// closed, and `disc failed <error>` when the file could not be read;
+/// `problem <text>`; `back` and `space` for those
+/// keys, which the page acts on.
 fn session(app: &AndroidApp, directory: &Path, pipes: &str) -> Result<(), Failure> {
     use std::{
         io::{BufRead, BufReader, Write},
@@ -748,6 +748,11 @@ fn session(app: &AndroidApp, directory: &Path, pipes: &str) -> Result<(), Failur
                         let read = move || {
                             if let Some(before) = before {
                                 let _ = before.join();
+                            }
+                            if controls.quit.load(Relaxed) {
+                                // Its console has ended while it waited:
+                                // nothing is read for it.
+                                return;
                             }
                             match name.as_deref().map(setup::media).transpose() {
                                 // The board answers, also while paused. A

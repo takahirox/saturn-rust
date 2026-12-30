@@ -136,8 +136,8 @@ window.hostEvent = line => {
       break;
     }
     case "disc":
-      // Every choice is answered once, in the order of the choices. One
-      // made before this script ran was not counted.
+      // Every choice is answered once. One made before this script ran
+      // was not counted.
       discWaits = Math.max(0, discWaits - 1);
       if (rest === "ready" || rest === "kept") {
         // `kept`: no console was on when the choice reached the library,
