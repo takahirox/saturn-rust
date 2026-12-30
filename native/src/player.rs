@@ -116,18 +116,52 @@ pub fn restore(machine: &mut Machine, path: &std::path::Path) -> Result<u64, Str
         .import_backup_ram(&bytes[16 + battery..])
         .map_err(|error| format!("{error:?}"))?;
     machine.restore_smpc_battery(&bytes[16..16 + battery], now_ms().saturating_sub(anchor))?;
+    restore_cartridge(machine, path)?;
     Ok(anchor)
 }
 
+const CARTRIDGE_MAGIC: &[u8; 8] = b"SATCART1";
+
+/// The file of a memory cartridge beside the save file `path`: the
+/// cartridge is a thing of its own, taken out and put in again without
+/// the console's memory changing.
+pub fn cartridge_file(path: &std::path::Path) -> std::path::PathBuf {
+    let mut name = path.as_os_str().to_owned();
+    name.push(".cartridge");
+    name.into()
+}
+
+/// Install the memory cartridge's file in a machine that has that
+/// cartridge in its slot. With another cartridge or none the file stays as
+/// it is.
+fn restore_cartridge(machine: &mut Machine, path: &std::path::Path) -> Result<(), String> {
+    if machine.cartridge_backup_ram().is_none() {
+        return Ok(());
+    }
+    let path = cartridge_file(path);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error.to_string()),
+    };
+    let refuse = || format!("{} is not a cartridge file of this player", path.display());
+    if bytes.len() < 16 || &bytes[..8] != CARTRIDGE_MAGIC {
+        return Err(refuse());
+    }
+    let (bytes, sum) = bytes.split_at(bytes.len() - 8);
+    let mut hash = FNV_START;
+    fnv(&mut hash, bytes);
+    if sum != hash.to_le_bytes() {
+        return Err(refuse());
+    }
+    machine
+        .import_cartridge_backup_ram(&bytes[8..])
+        .map_err(|_| refuse())
+}
+
 /// The whole file is written beside the old one and then takes its name.
-/// The host clock stepping back does not take the console's back.
-fn store(machine: &Machine, path: &std::path::Path, anchor: &mut u64) -> Result<(), String> {
+fn replace(path: &std::path::Path, mut bytes: Vec<u8>) -> Result<(), String> {
     use std::io::Write as _;
-    *anchor = now_ms().max(*anchor);
-    let mut bytes = SAVE_MAGIC.to_vec();
-    bytes.extend_from_slice(&anchor.to_le_bytes());
-    bytes.extend_from_slice(&machine.export_smpc_battery());
-    bytes.extend_from_slice(machine.backup_ram());
     let mut hash = FNV_START;
     fnv(&mut hash, &bytes);
     bytes.extend_from_slice(&hash.to_le_bytes());
@@ -137,6 +171,37 @@ fn store(machine: &Machine, path: &std::path::Path, anchor: &mut u64) -> Result<
         .and_then(|mut file| file.write_all(&bytes).and_then(|()| file.sync_all()))
         .and_then(|()| std::fs::rename(&partial, path))
         .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// Write the save files of a machine now.
+pub fn save(machine: &Machine, path: &std::path::Path) -> Result<(), String> {
+    store(machine, path, &mut 0)
+}
+
+/// What a game can change of what the save files keep.
+fn revisions(machine: &Machine) -> (u32, u32, u32) {
+    (
+        machine.backup_revision(),
+        machine.smpc_battery_revision(),
+        machine.cartridge_backup_revision(),
+    )
+}
+
+/// Write the save file, and the file of a memory cartridge in the slot.
+/// The host clock stepping back does not take the console's back.
+fn store(machine: &Machine, path: &std::path::Path, anchor: &mut u64) -> Result<(), String> {
+    *anchor = now_ms().max(*anchor);
+    let mut bytes = SAVE_MAGIC.to_vec();
+    bytes.extend_from_slice(&anchor.to_le_bytes());
+    bytes.extend_from_slice(&machine.export_smpc_battery());
+    bytes.extend_from_slice(machine.backup_ram());
+    replace(path, bytes)?;
+    if let Some(memory) = machine.cartridge_backup_ram() {
+        let mut bytes = CARTRIDGE_MAGIC.to_vec();
+        bytes.extend_from_slice(memory);
+        replace(&cartridge_file(path), bytes)?;
+    }
+    Ok(())
 }
 
 /// A change to the running machine that someone asks for from outside it.
@@ -814,7 +879,7 @@ pub fn run(
     let (mut measured, mut total) = (0u64, (0u64, 0u64));
     let mut field = 0u64;
     let mut failure = None;
-    let mut saved = (machine.backup_revision(), machine.smpc_battery_revision());
+    let mut saved = revisions(&machine);
     let mut anchor = options.save.as_ref().map_or(0, |(_, written)| *written);
     'fields: loop {
         if controls.quit.load(Relaxed) || options.fields == Some(field) {
@@ -842,9 +907,7 @@ pub fn run(
             // a word: what the game has saved goes to the file now.
             if let Some((path, _)) = &options.save {
                 match store(&machine, path, &mut anchor) {
-                    Ok(()) => {
-                        saved = (machine.backup_revision(), machine.smpc_battery_revision());
-                    }
+                    Ok(()) => saved = revisions(&machine),
                     Err(error) => eprintln!("save: {error}"),
                 }
             }
@@ -1056,10 +1119,10 @@ pub fn run(
         field += 1;
         // About once a second, outside the measured work.
         if let (Some((path, _)), 0) = (&options.save, field % 60) {
-            let revisions = (machine.backup_revision(), machine.smpc_battery_revision());
-            if revisions != saved {
+            let now = revisions(&machine);
+            if now != saved {
                 match store(&machine, path, &mut anchor) {
-                    Ok(()) => saved = revisions,
+                    Ok(()) => saved = now,
                     Err(error) => eprintln!("save: {error}"),
                 }
             }

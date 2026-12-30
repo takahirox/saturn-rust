@@ -36,7 +36,7 @@ use android_activity::{
     input::{InputEvent, KeyAction, Keycode, MotionAction, Source},
     ndk::native_window::NativeWindow,
 };
-use saturn_rust::gpu::wgpu;
+use saturn_rust::{cartridge::Cartridge, gpu::wgpu};
 use std::{
     collections::HashMap,
     fs,
@@ -512,8 +512,7 @@ impl Run {
     fn start(
         front: &Front,
         name: &str,
-        bios: &str,
-        disc: Option<&str>,
+        (bios, disc, slot): (&str, Option<&str>, Cartridge),
         clock: Option<[u32; 8]>,
         volume: f32,
         paused: bool,
@@ -521,6 +520,7 @@ impl Run {
         let words = [Some(bios), disc, Some("--save"), Some(SAVE)];
         let mut command = setup::parse(words.into_iter().flatten().map(String::from))?;
         command.clock = clock;
+        command.cartridge = slot;
         let controls = Arc::new(Controls::default());
         controls.hidden.store(front.hidden, Relaxed);
         controls.paused.store(paused, Relaxed);
@@ -627,7 +627,8 @@ impl Drop for Answer {
 ///
 /// Commands: `bios <file>` and `disc <file>` (nothing after the word for
 /// none) name what the next `start` uses, and `disc` also changes the disc
-/// of a running machine whose cover is open; `start <name>`, or `start
+/// of a running machine whose cover is open; `cartridge <none|memory|ram1|
+/// ram4>` is what the next `start` has in its slot; `start <name>`, or `start
 /// <name> <year> <month> <day> <weekday> <hour> <minute> <second>
 /// <millisecond>` to set the console's clock to that local time, as the
 /// browser player does when it starts a console (the name is the page's
@@ -694,6 +695,7 @@ fn session(app: &AndroidApp, directory: &Path, pipes: &str) -> Result<(), Failur
     let (mut volume, mut paused) = (1.0f32, false);
     // The thread that reads the disc last put into a running console.
     let mut reading: Option<thread::JoinHandle<()>> = None;
+    let mut slot = Cartridge::None;
     let mut run: Option<Run> = None;
     let keep_on = |on: bool| {
         let (set, clear) = if on {
@@ -775,6 +777,10 @@ fn session(app: &AndroidApp, directory: &Path, pipes: &str) -> Result<(), Failur
                 }
                 // What a helper thread has to say to the activity.
                 "told" => tell(rest),
+                "cartridge" => match setup::cartridge(rest) {
+                    Some(kind) => slot = kind,
+                    None => eprintln!("saturn: unknown cartridge: {rest}"),
+                },
                 "cover" => {
                     if let Some(run) = &run {
                         let open = rest == "open";
@@ -800,7 +806,8 @@ fn session(app: &AndroidApp, directory: &Path, pipes: &str) -> Result<(), Failur
                         .filter_map(|part| part.parse().ok())
                         .collect();
                     let clock = <[u32; 8]>::try_from(clock).ok();
-                    match Run::start(&front, name, bios, disc.as_deref(), clock, volume, paused) {
+                    let media = (bios.as_str(), disc.as_deref(), slot);
+                    match Run::start(&front, name, media, clock, volume, paused) {
                         Ok(started) => {
                             run = Some(started);
                             keep_on(true);

@@ -91,11 +91,17 @@ find "$out/classes" -name '*.class' -exec env PATH="${JAVA_HOME:+$JAVA_HOME/bin:
 mkdir -p "$out/assets"
 cp android/assets/player.html android/assets/player.css android/assets/player.js \
   ../web/style.css ../web/joystick.js "$out/assets/"
+# The icon: the browser player's picture in the package's own frame.
+mkdir -p "$out/res"
+cp -R android/res/. "$out/res/"
+mkdir -p "$out/res/mipmap"
+cp ../web/icon-maskable-512.png "$out/res/mipmap/icon_art.png"
+"$tools/aapt2" compile --dir "$out/res" -o "$out/res.zip"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 "$tools/aapt2" link -o "$out/unaligned.apk" --manifest android/AndroidManifest.xml \
   -I "$platform/android.jar" -A "$out/assets" --min-sdk-version "$api" \
   --target-sdk-version "$level" \
-  --version-code 1 --version-name "$version"
+  --version-code 1 --version-name "$version" "$out/res.zip"
 # Stored, not compressed, and aligned: the system maps the library from the
 # package.
 (cd "$out" && zip -q -0 -X unaligned.apk lib/arm64-v8a/libsaturn_native.so &&
@@ -104,5 +110,5 @@ version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)
 "$tools/apksigner" sign --ks "$keystore" --ks-pass pass:android --key-pass pass:android \
   --ks-key-alias androiddebugkey "$out/saturn-native.apk"
 rm -rf "$out/unaligned.apk" "$out/saturn-native.apk.idsig" "$out/classes" "$out/classes.dex" \
-  "$out/assets"
+  "$out/assets" "$out/res" "$out/res.zip"
 echo "native/target/android/saturn-native.apk"

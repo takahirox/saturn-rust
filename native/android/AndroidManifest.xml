@@ -3,7 +3,7 @@
      PlayerActivity (Java, native/android/java) is what a person starts: a
      NativeActivity that loads libsaturn_native.so and lays the player's
      controls, a page from the package's assets, over its window. Its
-     process ends with it. There is no resource.
+     process ends with it. The one resource is the icon.
      android.app.NativeActivity itself, in a process of its own, is the
      player without controls for a measurement: it reads args.txt from the
      package's external files directory and is exported so that adb can
@@ -16,6 +16,7 @@
 
     <application
         android:label="Saturn"
+        android:icon="@mipmap/icon"
         android:hasCode="true"
         android:debuggable="true"
         android:extractNativeLibs="false"

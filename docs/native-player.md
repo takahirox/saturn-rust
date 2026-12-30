@@ -36,8 +36,8 @@ they ask for in `setup.rs`, the scheduling requests of `scheduling.rs`)
 and the desktop binary on it (`src/main.rs`: the window and the keys).
 
 What it does not have: a software picture when the adapter is refused (it
-stops), television filters, save states, a second pad, analogue pads, a
-disc change, PAL, cartridges. A window that is not the picture's size is
+stops), television filters, save states, a second pad, analogue pads,
+PAL, and on the desktop a disc change. A window that is not the picture's size is
 scaled by the system, bilinearly.
 
 ## Use
@@ -55,6 +55,14 @@ Keys are the browser player's: arrows, Z X C (A B C), A S D (X Y Z), Q W
 every time. The file holds the internal backup memory and the SMPC clock
 with the time it was written and a checksum, and is replaced as a whole.
 A file that is not one, or is damaged, stops the start and is left alone.
+
+`--cartridge <none|memory|ram1|ram4>` puts a Power Memory cartridge or 1 or
+4 MiB of expansion RAM in the slot; without it the slot is empty. A Power
+Memory cartridge's contents are a file of their own beside the save file,
+`<file>.cartridge`, written with it and read when that cartridge is in the
+slot: taking the cartridge out leaves the file as it is, as the cartridge
+would lie in a drawer. The browser player keeps the cartridge apart from
+the console in the same way.
 
 `sh scripts/build-native.sh --train <bios> <disc> [<route> [<fields>]]`
 builds with branch counts from a run on local media (below). The counts
@@ -403,7 +411,8 @@ On the phone: start "Saturn". The screen is the browser player's: the
 picture with Insert Disc and Select BIOS on it while nothing runs, the
 touch pads, Play, Reset, the sound, and the media panel with a Disc and a
 BIOS slot. Held upright the panel lies under the player; held sideways the
-picture fills the height between the pads and More opens the panel.
+picture fills the height between the pads. More opens the player's
+settings, and held sideways the media panel with them.
 
 - Select BIOS, or Insert in the BIOS slot, opens the system's picker. A
   file that is not 512 KiB is refused where the provider tells its length.
@@ -424,10 +433,19 @@ picture fills the height between the pads and More opens the panel.
 - Play and Pause; Reset starts the console again from the chosen files.
   Clearing the BIOS switches the console off. A BIOS chosen while it runs
   is used from the next reset.
-- The pads are the browser player's fixed joystick and buttons with slide
-  input: `player.js` has its own reduced copy of that code from
-  `web/app.js`, which a change there does not reach. A keyboard or a pad's
-  keys work as below; Space pauses and the Play button follows.
+- The pads are the browser player's: a D-pad, a fixed joystick (as the
+  program comes) or a floating one that begins where the thumb comes down;
+  slide input, by which a finger moving from one button to the next
+  presses that one, can be turned off; and the pads can be hidden for a
+  keyboard or a pad. These are in More, and are kept. `player.js` has its
+  own reduced copy of that code from `web/app.js`, which a change there
+  does not reach. A keyboard or a pad's keys work as below; Space pauses
+  and the Play button follows.
+- More also has the cartridge slot: empty, Power Memory, or 1 or 4 MiB of
+  expansion RAM. A console that is on starts again with the change, as one
+  would be switched off for it. The Power Memory's contents are kept in
+  `console.sav.cartridge`.
+- The program's icon is the browser player's.
 - Back closes the media panel where it is open. While a console is on it
   then says that Back again leaves, and leaves on a second Back within
   three seconds: a swipe from the screen's edge, where the pads are, is
@@ -531,6 +549,13 @@ counted; it was looked at only while no console ran.
 | Pause | two captures two seconds apart are the same |
 | Pause on a bright picture, then Home and back, then turned and upright again | the same lit pixels at the picture's place each time (11 % of it, at the same bounds; turned, the same share in the turned place). Before the video thread showed a paused console's last picture again, the place was black after each of these |
 | Space on a paused console | it runs and the button says Pause |
+| More, upright and turned | the settings over the player; turned, the media slots above them, two by two, inside the short side |
+| D-pad chosen; Up, Right, and the corner between them held | `0001`, `0008`, `0009` reach the machine; the choice is there again after the program was ended and started |
+| Floating joystick; a finger down at the pad's lower left corner and moved up | `0001`: the stick begins under the finger |
+| Slide input off; a finger from A to B | `0040` and nothing after it |
+| Hide touch pads, upright and turned | the pads are gone, the toolbar and the panel move up; Show touch pads brings them back |
+| Power Memory chosen, the BIOS started and left | `console.sav.cartridge` of 524,304 bytes beside `console.sav` |
+| The icon | the system's page of the program shows the planet in a circle, whole |
 | Back while a console is on, again after four seconds, again at once | the program stays, stays, and ends; `console.sav` is written |
 | Play, then Back twice while the disc is read | the program is gone within three seconds: it does not wait for the read |
 | Clear in the BIOS slot while the console runs | the console stops, the empty picture is back, `console.sav` is written |

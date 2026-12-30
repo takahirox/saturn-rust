@@ -40,38 +40,45 @@ main { margin-block: 0; }
 .media-slot .media-name { margin: 0 0 8px; overflow-wrap: anywhere; }
 .media-slot p:not(.media-name) { margin-top: 0; }
 
+#sheet {
+  position: fixed;
+  inset: 0;
+  z-index: 2;
+  display: none;
+  place-items: center;
+  padding: max(12px, var(--top)) max(12px, var(--right)) max(12px, var(--bottom)) max(12px, var(--left));
+  background: #11172599;
+}
+#sheet.open { display: grid; }
+#sheet-card {
+  width: min(560px, 100%);
+  max-height: 100%;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: #fff;
+}
+.sheet-header { margin: 0; padding: 8px 12px; border-bottom: 1px solid var(--line); }
+#sheet .media-panel { border: 0; border-radius: 0; background: none; }
+#sheet-media:not(:empty) { border-bottom: 1px solid var(--line); }
+#options select { max-width: 100%; }
+#options .media-slot { align-content: start; }
+.slide-setting { min-height: 44px; }
+.slide-setting input { min-height: 0; width: 18px; height: 18px; margin: 0; accent-color: var(--accent); }
+
 @media (orientation: portrait) {
   /* The media lie under the player: the page is one column. */
   .player-shell.compact { padding-bottom: 0; }
   main { padding-bottom: max(16px, var(--bottom)); }
-  #more, .sheet-header { display: none; }
-  .workspace > #sheet { margin: 8px max(8px, var(--right)) 0 max(8px, var(--left)); }
+  .workspace > #setup { margin: 8px max(8px, var(--right)) 0 max(8px, var(--left)); }
 }
 @media (orientation: landscape) {
-  /* The player fills the window; More lays the media over it. */
+  /* The player fills the window; More lays the media and the settings over it. */
   main { padding-bottom: 0; }
-  .workspace > #sheet {
-    position: fixed;
-    inset: 0;
-    z-index: 2;
-    display: none;
-    place-items: center;
-    margin: 0;
-    padding: max(12px, var(--top)) max(12px, var(--right)) max(12px, var(--bottom)) max(12px, var(--left));
-    background: #11172599;
-  }
-  .workspace > #sheet.open { display: grid; }
-  #sheet .media-panel {
-    width: min(560px, 100%);
-    max-height: 100%;
-    overflow: auto;
-    overscroll-behavior: contain;
-  }
-  .sheet-header { margin: 0; padding: 8px 12px; border-bottom: 1px solid var(--line); }
   /* The slots side by side keep the sheet inside a phone's short side. */
   @media (min-width: 560px) {
     #sheet .media-panel { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .sheet-header { grid-column: 1 / -1; }
     #sheet .media-slot + .media-slot { border-top: 0; border-left: 1px solid var(--line); }
   }
 }
