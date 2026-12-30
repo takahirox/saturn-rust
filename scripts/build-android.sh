@@ -47,7 +47,13 @@ case "${ANDROID_KEYSTORE:-}" in
   '' | /*) ;;
   *) ANDROID_KEYSTORE="$PWD/$ANDROID_KEYSTORE" ;;
 esac
+# `cd` goes where it is told, not where CDPATH finds the name.
+unset CDPATH
 cd "$(dirname "$0")/../native"
+grep -q '^name = "saturn-native"$' Cargo.toml 2>/dev/null || {
+  echo "$PWD is not the player's crate: run the script from its place in the repository" >&2
+  exit 1
+}
 # A build that stops leaves no package of an earlier one to be taken for its
 # own.
 rm -rf "$PWD/target/android"

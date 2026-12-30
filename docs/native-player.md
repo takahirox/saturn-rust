@@ -412,8 +412,9 @@ at the top of the script names the variables that choose them. The package
 here was built with NDK 26.1.10909125, build tools 36.0.0 and platform
 `android-36`. Build tools before 35 cannot align the library for 16 KiB
 pages, and the script stops there. The package targets the platform's API
-level, of which only 36 was run, and the workflow names that platform
-(its runner's newest was a preview of 37); it loads on Android 11 (API 30) and later,
+level, of which only 36 was run, and the workflow names that platform and
+build tools 36.0.0 (its runner's newest were 37; its NDK is the runner's,
+27.3.13750724, and no package built with that one was run); it loads on Android 11 (API 30) and later,
 on arm64 only. The library is built with
 `--lib`: a bare `cargo build` for the Android target fails at the desktop
 binary, which has no window library there.

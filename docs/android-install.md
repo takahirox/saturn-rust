@@ -139,10 +139,15 @@ trial package for every change to the player, and a release package with
 a key it makes and throws away, so that the release's path has run before
 the real key is used. Started by hand on `main` with "release" ticked, it
 then checks that no release or tag of that version exists, builds the
-signed package against API 36, checks it, and attaches it to a **draft**
+signed package against API 36 with build tools 36.0.0, which it names
+because the runner's newest are previews, checks it, and attaches it to a
+**draft**
 release with the file's and the certificate's SHA-256 in its notes. The
-draft is seen only by people who can write to the repository; it is
-public, and its tag is made, when one of them publishes it.
+NDK and the Rust toolchain are the runner's (NDK 27.3.13750724 when this
+was written; the packages run on the emulator were built with 26.1), and
+the notes name them. The draft is seen only by people who can write to
+the repository; it is public, and its tag is made, when one of them
+publishes it.
 
 It needs these secrets, which only the owner can set:
 
