@@ -64,7 +64,7 @@ public final class PlayerActivity extends NativeActivity {
     private static final long BIOS_LENGTH = 512 * 1024;
     /** What the page may pass to the library; files are named here only. */
     private static final List<String> COMMANDS =
-            Arrays.asList("start", "stop", "cover", "pause", "buttons", "volume", "view");
+            Arrays.asList("start", "stop", "cover", "pause", "buttons", "volume", "view", "cartridge");
 
     /** Lines to the library. */
     private OutputStream commands;

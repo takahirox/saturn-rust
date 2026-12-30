@@ -89,6 +89,8 @@ function render() {
   $("disc-clear").disabled = blocked || !media.disc;
 
   setText("bios-selection", media.bios ?? "No BIOS selected.");
+  // The change starts the console again, as Reset does.
+  cartridge.disabled = machine === "loading" || (running && discBusy);
   $("bios-choose").disabled = machine === "loading";
   $("bios-clear").disabled = machine === "loading" || !media.bios;
   setText("bios-notice", live && biosWaits ? "Used from the next reset." : "");
@@ -216,8 +218,9 @@ function inset() {
   style.setProperty("--left", `${left}px`);
 }
 
-// The touch pads, as in the browser player (web/app.js) with its fixed
-// joystick and slide input.
+// The touch pads, as in the browser player (web/app.js).
+const direction = $("direction");
+const slideInput = $("slide-input");
 const touchControls = $("touch-controls");
 const dpad = $("dpad");
 const stick = $("stick");
@@ -235,14 +238,35 @@ function updateTouchMask() {
   host.command(`buttons ${mask.toString(16)}`);
 }
 
+function dpadMask(event) {
+  const bounds = dpad.getBoundingClientRect();
+  const x = event.clientX - bounds.left;
+  const y = (event.clientY - bounds.top) / bounds.height;
+  if (!(x >= 0 && x < bounds.width && y >= 0 && y < 1)) return 0;
+  const vertical = y < 1 / 3 ? 1 : y >= 2 / 3 ? 2 : 0;
+  const buttonWidth = dpad.querySelector(".left").offsetWidth;
+  // Keep the whole centered Up and Down buttons clear of the diagonals.
+  const edge = vertical ? (bounds.width - buttonWidth) / 2 : buttonWidth;
+  return vertical | (x < edge ? 4 : x >= bounds.width - edge ? 8 : 0);
+}
+
 function moveDirection(touch, event) {
+  if (direction.value === "dpad") return dpadMask(event);
   if (!touch.origin) {
-    // The stick waits for entry, then keeps steering beyond the pad.
-    if (!dpad.contains(elementAt(event))) return 0;
+    // A fixed stick waits for entry, then keeps steering beyond the pad.
+    const fixed = direction.value === "fixed";
+    if (fixed && !dpad.contains(elementAt(event))) return 0;
     const box = dpad.getBoundingClientRect();
-    touch.origin = { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+    touch.origin = fixed
+      ? { x: box.left + box.width / 2, y: box.top + box.height / 2 }
+      : { x: event.clientX, y: event.clientY };
+    // Clamp only the indicator, never the floating stick's input coordinates.
     const radius = stick.offsetWidth / 2;
-    touch.knob = { x: box.width / 2, y: box.height / 2, radius };
+    touch.knob = {
+      x: Math.max(radius, Math.min(box.width - radius, touch.origin.x - box.left)),
+      y: Math.max(radius, Math.min(box.height - radius, touch.origin.y - box.top)),
+      radius,
+    };
   }
   const dx = event.clientX - touch.origin.x;
   const dy = event.clientY - touch.origin.y;
@@ -294,10 +318,12 @@ stage.addEventListener("pointerdown", event => {
   const target = hit.closest(".shoulder, .touch-start") ||
     (hit.closest(".touch-left") ? dpad : faceButtons);
   const touch = { target, mask: 0 };
-  if (target === faceButtons) touch.mask = faceMask(hit);
-  else if (target === dpad) {
-    // Even a pending stick belongs to one thumb.
-    if ([...touches.values()].some(held => held.target === dpad)) return;
+  if (target === faceButtons) {
+    touch.mask = faceMask(hit);
+    if (!touch.mask && !slideInput.checked) return;
+  } else if (target === dpad) {
+    // Even a pending fixed stick belongs to one thumb.
+    if (direction.value !== "dpad" && [...touches.values()].some(held => held.target === dpad)) return;
     touch.mask = moveDirection(touch, event);
   } else touch.mask = Number(target.dataset.mask);
   target.setPointerCapture(event.pointerId);
@@ -308,7 +334,7 @@ touchControls.addEventListener("pointermove", event => {
   const touch = touches.get(event.pointerId);
   if (!touch) return;
   if (touch.target === dpad) touch.mask = moveDirection(touch, event);
-  else if (touch.target === faceButtons) touch.mask = faceMask(elementAt(event));
+  else if (touch.target === faceButtons && slideInput.checked) touch.mask = faceMask(elementAt(event));
   else return;
   updateTouchMask();
 });
@@ -374,7 +400,8 @@ sheet.addEventListener("click", event => {
 // activity keeps it.
 let settings = {};
 try {
-  settings = JSON.parse(host.settings()) ?? {};
+  const kept = JSON.parse(host.settings());
+  if (kept && typeof kept === "object" && !Array.isArray(kept)) settings = kept;
 } catch {
   // Nothing kept, or not this page's.
 }
@@ -393,6 +420,50 @@ function sound() {
 }
 if (Number.isFinite(settings.volume)) volume.value = settings.volume;
 mute.setAttribute("aria-pressed", String(settings.muted === true));
+// The pads: which direction control, whether a finger slides from button to
+// button, whether they are there at all (a pad or a keyboard needs none).
+if ([...direction.options].some(option => option.value === settings.direction)) direction.value = settings.direction;
+slideInput.checked = settings.slideInput !== false;
+function arrangePads() {
+  dpad.dataset.style = direction.value;
+  touchControls.hidden = settings.padsHidden === true;
+  shell.classList.toggle("with-pads", !touchControls.hidden);
+  setText("toggle-pads", touchControls.hidden ? "Show touch pads" : "Hide touch pads");
+  place();
+}
+direction.addEventListener("change", () => {
+  releaseTouchInput();
+  keep({ direction: direction.value });
+  arrangePads();
+});
+slideInput.addEventListener("change", () => keep({ slideInput: slideInput.checked }));
+$("toggle-pads").addEventListener("click", () => {
+  releaseTouchInput();
+  keep({ padsHidden: !touchControls.hidden });
+  arrangePads();
+});
+
+// The cartridge slot. A console that is on starts again with the change,
+// as one would be switched off to change it.
+const cartridge = $("cartridge");
+if ([...cartridge.options].some(option => option.value === settings.cartridge)) cartridge.value = settings.cartridge;
+host.command(`cartridge ${cartridge.value}`);
+cartridge.addEventListener("change", () => {
+  keep({ cartridge: cartridge.value });
+  host.command(`cartridge ${cartridge.value}`);
+  if (machine === "running") start();
+});
+
+// Held sideways the media have no room beside the picture: they go into
+// the sheet that More opens.
+const sideways = matchMedia("(orientation: landscape)");
+function arrangeMedia() {
+  if (sideways.matches) $("sheet-media").append($("setup"));
+  else shell.closest(".workspace").append($("setup"));
+  place();
+}
+sideways.addEventListener("change", arrangeMedia);
+
 mute.addEventListener("click", () => {
   mute.setAttribute("aria-pressed", String(mute.getAttribute("aria-pressed") !== "true"));
   sound();
@@ -402,4 +473,6 @@ volume.addEventListener("input", sound);
 inset();
 readMedia();
 sound();
+arrangeMedia();
+arrangePads();
 render();

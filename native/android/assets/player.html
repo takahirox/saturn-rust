@@ -65,7 +65,7 @@
               <div class="play-actions">
                 <button id="play" class="primary" type="button" disabled>Play</button>
                 <button id="restart" type="button" disabled>Reset</button>
-                <button id="more" type="button" aria-controls="setup">More</button>
+                <button id="more" type="button" aria-controls="sheet">More</button>
               </div>
               <div class="sound-actions">
                 <button id="mute" type="button" aria-label="Mute" aria-pressed="false">
@@ -84,34 +84,64 @@
           </div>
         </div>
       </section>
-      <div id="sheet">
-        <aside id="setup" class="media-panel" aria-label="Media">
-          <div class="dialog-header sheet-header">
-            <h2>Media</h2>
-            <button id="sheet-close" type="button">Close</button>
+      <aside id="setup" class="media-panel" aria-label="Media">
+        <section class="media-slot" aria-labelledby="disc-heading">
+          <h2 id="disc-heading">Disc</h2>
+          <p id="disc-selection" class="media-name">No disc selected.</p>
+          <p id="disc-state" role="status"></p>
+          <div class="actions">
+            <button id="disc-cover" type="button" aria-describedby="disc-state" hidden>Open cover</button>
+            <button id="disc-choose" type="button" aria-label="Insert disc" aria-describedby="disc-state">Insert</button>
+            <button id="disc-clear" type="button" aria-label="Clear disc" disabled>Clear</button>
           </div>
-          <section class="media-slot" aria-labelledby="disc-heading">
-            <h2 id="disc-heading">Disc</h2>
-            <p id="disc-selection" class="media-name">No disc selected.</p>
-            <p id="disc-state" role="status"></p>
-            <div class="actions">
-              <button id="disc-cover" type="button" aria-describedby="disc-state" hidden>Open cover</button>
-              <button id="disc-choose" type="button" aria-label="Insert disc" aria-describedby="disc-state">Insert</button>
-              <button id="disc-clear" type="button" aria-label="Clear disc" disabled>Clear</button>
-            </div>
-          </section>
-          <section class="media-slot" aria-labelledby="bios-heading">
-            <h2 id="bios-heading">BIOS</h2>
-            <p id="bios-selection" class="media-name">No BIOS selected.</p>
-            <p id="bios-notice" role="status"></p>
-            <div class="actions">
-              <button id="bios-choose" type="button" aria-label="Insert BIOS" aria-describedby="bios-notice">Insert</button>
-              <button id="bios-clear" type="button" aria-label="Clear BIOS" disabled>Clear</button>
-            </div>
-          </section>
-        </aside>
-      </div>
+        </section>
+        <section class="media-slot" aria-labelledby="bios-heading">
+          <h2 id="bios-heading">BIOS</h2>
+          <p id="bios-selection" class="media-name">No BIOS selected.</p>
+          <p id="bios-notice" role="status"></p>
+          <div class="actions">
+            <button id="bios-choose" type="button" aria-label="Insert BIOS" aria-describedby="bios-notice">Insert</button>
+            <button id="bios-clear" type="button" aria-label="Clear BIOS" disabled>Clear</button>
+          </div>
+        </section>
+      </aside>
     </div>
   </main>
+  <!-- Laid over the player by More. Held sideways the media panel is moved
+       into it (player.js), since it has no room beside the picture. -->
+  <div id="sheet">
+    <div id="sheet-card" role="dialog" aria-labelledby="sheet-title">
+      <div class="dialog-header sheet-header">
+        <h2 id="sheet-title">Player settings</h2>
+        <button id="sheet-close" type="button">Close</button>
+      </div>
+      <div id="sheet-media"></div>
+      <aside id="options" class="media-panel" aria-label="Settings">
+        <section class="media-slot" aria-labelledby="cartridge-heading">
+          <h2 id="cartridge-heading"><label for="cartridge">Cartridge</label></h2>
+          <p id="cartridge-note">Changing the cartridge restarts the console.</p>
+          <select id="cartridge" aria-describedby="cartridge-note">
+            <option value="none">No cartridge inserted</option>
+            <option value="memory">Power Memory (512 KiB)</option>
+            <option value="ram1">Expansion RAM (1 MiB)</option>
+            <option value="ram4">Expansion RAM (4 MiB)</option>
+          </select>
+        </section>
+        <section class="media-slot" aria-labelledby="pads-heading">
+          <h2 id="pads-heading">Touch pads</h2>
+          <p><label for="direction">Direction control</label></p>
+          <div class="actions">
+            <select id="direction">
+              <option value="dpad">D-pad</option>
+              <option value="fixed" selected>Fixed joystick</option>
+              <option value="floating">Floating joystick</option>
+            </select>
+            <label class="slide-setting"><input id="slide-input" type="checkbox" checked> Slide input</label>
+            <button id="toggle-pads" type="button" aria-controls="touch-controls">Hide touch pads</button>
+          </div>
+        </section>
+      </aside>
+    </div>
+  </div>
 </body>
 </html>

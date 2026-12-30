@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The browser player's maskable icon (web/icon-maskable-512.png, copied
+     in as mipmap/icon_art by scripts/build-android.sh). Its picture reaches
+     three quarters of its width; Android shows the middle two thirds of an
+     icon's layer, so the layer is the picture drawn at 76 %: it still
+     covers what is shown, and the ring ends at 85 % of that. -->
+<adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
+    <background android:drawable="@color/icon_background" />
+    <foreground>
+        <inset android:drawable="@mipmap/icon_art" android:inset="12%" />
+    </foreground>
+</adaptive-icon>

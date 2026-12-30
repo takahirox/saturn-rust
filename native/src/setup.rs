@@ -9,6 +9,9 @@
 //!
 //! `--save <file>` keeps the console's backup memory and clock in that file;
 //! without it nothing is stored and the console starts new every time.
+//! `--cartridge <none|memory|ram1|ram4>` puts a memory cartridge or 1 or
+//! 4 MiB of expansion RAM in the slot. A memory cartridge's contents are
+//! kept in `<file>.cartridge` beside the save file.
 //!
 //! Where the program holds its files open, as the Android activity holds
 //! what a person chose, `fd:<n>` in place of a name is the open descriptor
@@ -47,7 +50,7 @@
 //!                       this target for a field's work (Android 13 and later)
 //! ```
 use crate::player::{self, Options, Owner, Video};
-use saturn_rust::{Boot, Machine, media::Media};
+use saturn_rust::{Boot, Machine, cartridge::Cartridge, media::Media};
 use std::{fs, path::Path, time::Duration};
 
 pub type Failure = Box<dyn std::error::Error>;
@@ -66,6 +69,19 @@ pub struct Command {
     /// `Machine::smpc_rtc_snapshot` takes them; `None` leaves the clock as
     /// the save file has it. No option names it: the Android activity does.
     pub clock: Option<[u32; 8]>,
+    /// What is in the cartridge slot.
+    pub cartridge: Cartridge,
+}
+
+/// A cartridge by its option's word.
+pub fn cartridge(word: &str) -> Option<Cartridge> {
+    Some(match word {
+        "none" => Cartridge::None,
+        "memory" => Cartridge::Backup,
+        "ram1" => Cartridge::Ram1MiB,
+        "ram4" => Cartridge::Ram4MiB,
+        _ => return None,
+    })
 }
 
 /// A file's bytes. `fd:<n>` is a descriptor this process holds. It is read
@@ -186,6 +202,7 @@ pub fn parse(mut arguments: impl Iterator<Item = String>) -> Result<Command, Fai
         scheduling: Default::default(),
     };
     let (mut lean, mut mute, mut report, mut volume) = (true, false, None, 1.0f32);
+    let mut slot = Cartridge::None;
     while let Some(argument) = arguments.next() {
         let mut value = || arguments.next().ok_or(format!("{argument} needs a value"));
         match argument.as_str() {
@@ -207,6 +224,10 @@ pub fn parse(mut arguments: impl Iterator<Item = String>) -> Result<Command, Fai
             "--spin" => options.spin = Duration::from_micros(value()?.parse()?),
             "--hold-spin" => options.hold_spin = Duration::from_micros(value()?.parse()?),
             "--report" => report = Some(value()?),
+            "--cartridge" => {
+                slot =
+                    cartridge(&value()?).ok_or("--cartridge takes none, memory, ram1 or ram4")?;
+            }
             "--save" => options.save = Some((value()?.into(), 0)),
             "--owner" => {
                 options.owner = match value()?.as_str() {
@@ -256,6 +277,7 @@ pub fn parse(mut arguments: impl Iterator<Item = String>) -> Result<Command, Fai
         volume,
         report,
         clock: None,
+        cartridge: slot,
     })
 }
 
@@ -267,6 +289,10 @@ impl Command {
         if !machine.enable_video_transport(true) {
             return Err("The video transport needs a new machine".into());
         }
+        // Before the save file: a memory cartridge takes its own from it.
+        machine
+            .set_cartridge(self.cartridge)
+            .map_err(|error| format!("{error:?}"))?;
         if let Some((path, written)) = &mut self.options.save {
             *written = player::restore(&mut machine, path)?;
         }
@@ -305,6 +331,70 @@ mod tests {
         assert_eq!(command.disc.as_deref(), Some("disc.chd"));
         assert!(parse(words("--fields 3")).is_err());
         assert!(parse(words("bios.bin disc.chd other.chd")).is_err());
+    }
+
+    #[test]
+    fn a_memory_cartridge_keeps_a_file_of_its_own() {
+        let directory = std::env::temp_dir();
+        let bios = directory.join(format!("saturn-native-cart-bios-{}", std::process::id()));
+        let save = directory.join(format!("saturn-native-cart-save-{}", std::process::id()));
+        let cartridge = player::cartridge_file(&save);
+        fs::write(&bios, vec![0u8; 512 * 1024]).unwrap();
+        let arguments = |slot: &str| {
+            let words = [
+                bios.to_str().unwrap(),
+                "--save",
+                save.to_str().unwrap(),
+                "--cartridge",
+                slot,
+            ];
+            parse(words.into_iter().map(String::from)).unwrap()
+        };
+        // Without the cartridge only the console's file is written.
+        let machine = arguments("ram4").machine().unwrap();
+        assert_eq!(machine.cartridge(), Cartridge::Ram4MiB);
+        player::save(&machine, &save).unwrap();
+        assert!(save.exists() && !cartridge.exists());
+        // With it both are, and what the cartridge holds comes back.
+        let mut machine = arguments("memory").machine().unwrap();
+        let mut memory = machine.cartridge_backup_ram().unwrap().to_vec();
+        let last = memory.len() - 1;
+        memory[last] ^= 0x5a;
+        machine.import_cartridge_backup_ram(&memory).unwrap();
+        player::save(&machine, &save).unwrap();
+        let machine = arguments("memory").machine().unwrap();
+        assert!(machine.cartridge_backup_ram().unwrap() == memory.as_slice());
+        // Another cartridge in the slot leaves the file alone.
+        let before = fs::read(&cartridge).unwrap();
+        let machine = arguments("none").machine().unwrap();
+        player::save(&machine, &save).unwrap();
+        assert!(fs::read(&cartridge).unwrap() == before);
+        // A console without a save file of its own takes the cartridge
+        // that is there, and writes it back as it was.
+        fs::remove_file(&save).unwrap();
+        let machine = arguments("memory").machine().unwrap();
+        assert!(machine.cartridge_backup_ram().unwrap() == memory.as_slice());
+        player::save(&machine, &save).unwrap();
+        assert!(fs::read(&cartridge).unwrap() == before);
+        // A file that is not whole, or not one of these, is refused, not
+        // taken for an empty one, and is left as it is.
+        for damaged in [&before[..before.len() - 1], &before[8..], &[0u8; 4][..]] {
+            fs::write(&cartridge, damaged).unwrap();
+            assert!(arguments("memory").machine().is_err());
+            assert!(fs::read(&cartridge).unwrap() == damaged);
+        }
+        assert!(arguments("none").machine().is_ok());
+        assert!(
+            parse(
+                ["bios.bin", "--cartridge", "ram2"]
+                    .into_iter()
+                    .map(String::from)
+            )
+            .is_err()
+        );
+        for file in [&bios, &save, &cartridge] {
+            fs::remove_file(file).unwrap();
+        }
     }
 
     #[test]
