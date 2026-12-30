@@ -19,8 +19,9 @@ const play = $("play");
 let machine = "off";
 let paused = false;
 let coverOpen = false;
-// The running machine's disc is being read.
-let discBusy = false;
+// Choices of a disc that the library has not answered yet: a running
+// machine's disc is being read.
+let discWaits = 0;
 // A disc chosen from the empty picture starts the console.
 let startWithDisc = false;
 // The BIOS was changed under a running machine.
@@ -64,6 +65,7 @@ function togglePause() {
 function render() {
   const live = machine !== "off";
   const running = machine === "running";
+  const discBusy = discWaits > 0;
   shell.classList.toggle("running", running);
   $("empty-state").hidden = running;
   $("empty-actions").hidden = machine === "loading";
@@ -99,7 +101,7 @@ function start() {
   if (!media.bios || machine === "loading") return;
   releaseTouchInput();
   machine = "loading";
-  paused = coverOpen = discBusy = biosWaits = false;
+  paused = coverOpen = biosWaits = false;
   drive = media.disc;
   run++;
   problem("");
@@ -128,17 +130,20 @@ window.hostEvent = line => {
       const [name, error = ""] = rest.split(/ (.*)/s);
       if (name !== String(run)) break;
       machine = "off";
-      paused = coverOpen = discBusy = biosWaits = false;
+      paused = coverOpen = biosWaits = false;
       releaseTouchInput();
       if (error) problem(`The console stopped: ${error}`);
       break;
     }
     case "disc":
-      // Every choice is answered: `kept` by a console that is off.
-      discBusy = false;
-      if (rest === "kept") break;
-      if (rest === "ready") drive = media.disc;
-      else if (rest.startsWith("failed")) {
+      // Every choice is answered once, in the order of the choices. One
+      // made before this script ran was not counted.
+      discWaits = Math.max(0, discWaits - 1);
+      if (rest === "ready" || rest === "kept") {
+        // `kept`: no console was on when the choice reached the library,
+        // so a start asked for since then has it in its drive.
+        if (!discWaits) drive = media.disc;
+      } else if (rest.startsWith("failed")) {
         // The next start gets no bad file, and the drive what the slot says.
         problem(`The disc could not be read: ${rest.slice(7)}`);
         host.clear("disc");
@@ -150,7 +155,7 @@ window.hostEvent = line => {
         // The library answers: a console that is on reads the disc first.
         // Whether it was on when the choice reached it is its to say, not
         // this page's, which may have asked for a start in between.
-        discBusy = true;
+        discWaits++;
         if (machine === "off" && startWithDisc && media.disc) start();
       } else if (machine !== "off") biosWaits = true;
       startWithDisc = false;
@@ -160,6 +165,8 @@ window.hostEvent = line => {
       break;
     case "media":
       readMedia();
+      // A kept disc found again at the program's start is answered too.
+      if (rest === "disc") discWaits++;
       break;
     case "problem":
       problem(rest);

@@ -417,9 +417,10 @@ picture fills the height between the pads and More opens the panel.
   With the cover open, Insert puts another disc in and Clear takes the disc
   out; the console sees the change when the cover is closed. With the cover
   closed both are disabled, as in the browser player. The cover cannot be
-  closed while a disc is read. A disc that reaches a console whose cover is
-  closed, as one chosen in the moment Play is pressed, is not put in: the
-  slot says that the change waits for the next reset.
+  closed while a disc is read. A disc chosen in the moment Play or Reset
+  is pressed is in the drive of that start if the choice came first, and
+  otherwise is not put in: the slot says that the change waits for the
+  next reset.
 - Play and Pause; Reset starts the console again from the chosen files.
   Clearing the BIOS switches the console off. A BIOS chosen while it runs
   is used from the next reset.

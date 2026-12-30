@@ -613,12 +613,36 @@ impl Run {
 /// `quit`.
 ///
 /// Events: `ready`; `running <name>`; `stopped <name>`, with the error
-/// after it if there was one; for every `disc`, `disc kept` where no
-/// console is on, `disc ready` when the drive took the change, `disc
-/// refused` when its cover was closed, or `disc failed <error>` when the
-/// file could not be read (a console that has ended meanwhile answers
-/// nothing); `problem <text>`; `back` and `space` for those
+/// after it if there was one; for every `disc` one of `disc kept` where no
+/// console is on or the one that was has ended meanwhile, `disc ready`
+/// when the drive took the change, `disc refused` when its cover was
+/// closed, and `disc failed <error>` when the file could not be read;
+/// `problem <text>`; `back` and `space` for those
 /// keys, which the page acts on.
+/// The one answer to a `disc` line.
+struct Answer(Option<(std::sync::mpsc::Sender<String>, AndroidAppWaker)>);
+
+impl Answer {
+    fn say(mut self, outcome: &str) {
+        self.send(outcome);
+    }
+
+    fn send(&mut self, outcome: &str) {
+        if let Some((lines, waker)) = self.0.take() {
+            let _ = lines.send(format!("told disc {outcome}"));
+            waker.wake();
+        }
+    }
+}
+
+impl Drop for Answer {
+    /// Unsaid: no console was on, or the one that was has ended before its
+    /// drive took the disc. The choice is what the next start uses.
+    fn drop(&mut self) {
+        self.send("kept");
+    }
+}
+
 fn session(app: &AndroidApp, directory: &Path, pipes: &str) -> Result<(), Failure> {
     use std::{
         io::{BufRead, BufReader, Write},
@@ -668,6 +692,8 @@ fn session(app: &AndroidApp, directory: &Path, pipes: &str) -> Result<(), Failur
     let nobody = Controls::default();
     let (mut bios, mut disc) = (None::<String>, None::<String>);
     let (mut volume, mut paused) = (1.0f32, false);
+    // The thread that reads the disc last put into a running console.
+    let mut reading: Option<thread::JoinHandle<()>> = None;
     let mut run: Option<Run> = None;
     let keep_on = |on: bool| {
         let (set, clear) = if on {
@@ -709,41 +735,37 @@ fn session(app: &AndroidApp, directory: &Path, pipes: &str) -> Result<(), Failur
                 "bios" => bios = (!rest.is_empty()).then(|| rest.to_string()),
                 "disc" => {
                     disc = (!rest.is_empty()).then(|| rest.to_string());
-                    if run.is_none() {
-                        // Every `disc` is answered: the page waits for it.
-                        tell("disc kept");
-                    }
+                    // Every `disc` gets one answer, which the page waits
+                    // for: dropped unsaid, as here where no console is
+                    // on, it says `kept`.
+                    let answer = Answer(Some((lines.clone(), app.create_waker())));
                     if let Some(run) = &run {
-                        // Read beside the machine, which goes on meanwhile.
+                        // Read beside the machine, which goes on meanwhile,
+                        // and after the disc chosen before this one: the
+                        // drive gets them in the order they were chosen.
                         let (name, controls) = (disc.clone(), run.controls.clone());
-                        let (lines, waker) = (lines.clone(), app.create_waker());
-                        thread::Builder::new().name("disc".into()).spawn(move || {
-                            let say = move |outcome: String| {
-                                let _ = lines.send(outcome);
-                                waker.wake();
-                            };
-                            match name.as_deref().map(setup::media).transpose() {
-                                // The board answers, also while paused.
-                                Ok(media) => {
-                                    let answer = Box::new(move |taken: bool| {
-                                        say(format!(
-                                            "told disc {}",
-                                            if taken { "ready" } else { "refused" }
-                                        ))
-                                    });
-                                    controls
-                                        .live
-                                        .lock()
-                                        .unwrap()
-                                        .push(Live::Disc(media, answer));
-                                }
-                                // A run that has ended meanwhile has no
-                                // drive to tell of: the file may no longer
-                                // be the one chosen.
-                                Err(_) if controls.quit.load(Relaxed) => (),
-                                Err(error) => say(format!("told disc failed {error}")),
+                        let before = reading.take();
+                        let read = move || {
+                            if let Some(before) = before {
+                                let _ = before.join();
                             }
-                        })?;
+                            match name.as_deref().map(setup::media).transpose() {
+                                // The board answers, also while paused. A
+                                // board that has ended drops the answer.
+                                Ok(media) => {
+                                    let taken = Box::new(move |taken: bool| {
+                                        answer.say(if taken { "ready" } else { "refused" })
+                                    });
+                                    controls.live.lock().unwrap().push(Live::Disc(media, taken));
+                                }
+                                // A console that has ended meanwhile has no
+                                // drive to tell of, and the file may no
+                                // longer be the one chosen.
+                                Err(_) if controls.quit.load(Relaxed) => (),
+                                Err(error) => answer.say(&format!("failed {error}")),
+                            }
+                        };
+                        reading = Some(thread::Builder::new().name("disc".into()).spawn(read)?);
                     }
                 }
                 // What a helper thread has to say to the activity.
