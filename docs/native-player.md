@@ -563,7 +563,8 @@ in which the browser's board time rose from 25.8 to 31.5 and 33.2 ms
 while the package's CPU time rose from 14.0 to 14.2 and 14.7, the battery
 going from 29.6 to 34.5 °C; a browser run of another session at 32.0 °C
 took 25.8 ms again. What slowed the browser more than the package there
-was not examined.
+was not examined; the session with the switch below has the cores at
+lower frequencies as it warms.
 
 **Where the thread runs.** In one pair of runs, sampled every two seconds
 during the fight, Chrome's Worker for the board and the package's board
@@ -596,6 +597,61 @@ function and the package's in two. This pair's package run was the
 fastest of the day (12.9 ms of CPU by its own report), which is why its
 ratio is among the higher ones.
 
+**With the checks switched off on the phone.** Chrome's
+`--js-flags=--no-wasm-bounds-checks` leaves the checks on memory accesses
+out of the generated code; V8 keeps it for measuring, and with it an
+access outside the memory is not caught. The phone's Chrome took the
+switch from `/data/local/tmp/chrome-command-line` while it was the
+system's debug app (`am set-debug-app`), and its `chrome://version`
+showed the switch in each run with it and not in the others; the file and
+the setting were removed afterwards. Six runs of the fight in one
+session, fields 4000–5300, Chrome restarted before each, no package run
+among them:
+
+| Run | Checks | Battery, °C | Fields a second | Board Worker, ms a field |
+| --- | --- | --- | --- | --- |
+| 1 | as shipped | 27.5 to 28.1 | 37.45 | 25.12 |
+| 2 | off | 29.1 to 30.2 | 46.52 | 19.91 |
+| 3 | as shipped | 30.8 to 32.0 | 28.52 | 32.83 |
+| 4 | off | 32.6 to 33.7 | 38.07 | 24.35 |
+| 5 | off | 34.0 to 34.8 | 31.44 | 29.39 |
+| 6 | as shipped | 35.0 to 35.6 | 25.57 | 36.29 |
+
+A run with the checks takes 1.26, 1.35 and 1.23 times its neighbour
+without them. The phone warmed all through and every run was slower than
+the one of its kind before it, so no two runs are at one temperature: the
+run without the checks is the later of the two in the first two pairs
+and the earlier in the third. Sampled as above in runs 3 to 6, the two fastest
+cores stood at 2.05 to 2.25 GHz in five of six samples of run 3 and at
+1.75 GHz or less in all six of run 6, and the Worker was on a middle core
+in 6 of the 24 samples. The sound owner's and the picture's Workers, the
+same module, took 6.84 and 8.04 ms a field in run 1 and 5.80 and 6.82 in
+run 2.
+
+Runs 5 and 6 by function, from the same profiler:
+
+| Function | Checks off (run 5) | As shipped (run 6) | Ratio | Desktop Chrome, checks forced over default |
+| --- | --- | --- | --- | --- |
+| `Machine::fast_tier_run` | 11.49 ms | 13.57 ms | 1.18 | 1.27 and 1.31 |
+| `Vdp1::advance_with_bus` | 3.98 | 4.46 | 1.12 | 0.99 and 0.95 |
+| `Machine::advance_frame_fast_part` | 2.60 | 3.86 | 1.49 | 1.53 and 1.72 |
+| `Bus::grant_bus_transaction` | 1.47 | 2.23 | 1.52 | 1.43 and 1.67 |
+| Everything else | 11.19 | 13.31 | 1.19 | 1.23 and 1.31 |
+| All | 30.72 | 37.44 | 1.22 | 1.23 and 1.28 |
+
+The waits are left out as before (0.87 and 1.22 ms). "Everything else"
+has the page's own JavaScript on the Worker, which carries no such
+checks: 2.02 ms in run 5 and 1.94 in run 6, so the warmer run was not
+slower there; the module's functions alone are 28.71 and 35.49 ms, 1.24
+times. The switch takes most from the functions the forced checks add
+most to on the desktop.
+
+Run 1 is what the cool runs of the earlier sessions took (25.1 to
+25.8 ms), in which the package's CPU time was 12.9 to 14.0 ms. Against
+those, run 2's 19.91 ms is 1.4 to 1.5 times the package, and the checks
+are 5.2 of the 11 to 12 ms between browser and package, somewhat under
+half. That is across sessions: the package was not run in this one.
+
 As far as it was measured:
 
 - The desktop has part of the difference. With the three programs
@@ -616,7 +672,8 @@ As far as it was measured:
   be made first. A load or store whose address is not a constant below
   the memory's declared size therefore carries a compare and a branch
   there. That was read in the source, not seen in the phone's generated
-  code. Forcing the same on the desktop adds 23 to 26 % to the board
+  code; the switch above shows the checks' cost there. Forcing the same on
+  the desktop adds 23 to 26 % to the board
   Worker's time in three sets of runs, most in the functions that reach their
   state through pointers and nothing in the VDP1's.
 - The phone's 1.7 to 2.2 is more than the desktop's 1.61 in most pairs,
@@ -645,17 +702,18 @@ paths that run most.
 
 ### Not verified
 
-- Against the browser on the phone: the checks' cost on the phone
-  itself. Chrome has a switch that leaves them out
-  (`--js-flags=--no-wasm-bounds-checks`; on the desktop it undoes the
-  forced checks: 6.27 ms of board time by default, 7.74 forced, 6.33
-  forced and switched off again, four runs at once), and it was not run
-  on the phone. Nor: why the phone's ratio varies between pairs and what
-  slowed the browser in the warmer session; frequency and cores in any
-  pair but one; a per-function profile of the desktop's native player
-  inside a paced window (the one taken fell before the window and was
-  not used); another browser on Android, an iOS browser, another title
-  or scene.
+- Against the browser on the phone: the package beside the browser
+  without its checks in one session, and with it what the 1.4 to 1.5
+  times that are left consist of beyond the desktop's 1.2 to 1.3; the
+  switch at one temperature (on the desktop it undoes the forced checks:
+  6.27 ms of board time by default, 7.74 forced, 6.33 forced and switched
+  off again, four runs at once). Nor: why the phone's ratio varies
+  between pairs; whether the lower frequencies are all of what slows the
+  browser as the phone warms, and why the package rose less; frequency
+  and cores of the package in any pair but one; a per-function profile of
+  the desktop's native player inside a paced window (the one taken fell
+  before the window and was not used); another browser on Android, an iOS
+  browser, another title or scene.
 - On a phone: sound latency as a person has it, touch with real fingers
   and more than one at once, a real pad, more titles than the two above,
   a phone that is not charging, another phone.
