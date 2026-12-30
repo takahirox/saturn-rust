@@ -3861,7 +3861,7 @@ fn direct_operand(address: u32, write: bool) -> bool {
 
 /// A lean fetch from the ROM reads what the general decoder reads there:
 /// through both partitions and the mirror above the ROM, at its ends, at
-/// an odd address and without a ROM.
+/// odd addresses and without a ROM.
 #[test]
 fn lean_fetches_from_the_rom_as_the_general_decoder() {
     let mut bus = Bus::default();
@@ -3872,8 +3872,10 @@ fn lean_fetches_from_the_rom_as_the_general_decoder() {
         }
         let mut fetched = 0;
         for partition in [0, 0x2000_0000] {
+            // The last is a word that would run into the SMPC's decode.
             for at in [
-                0, 2, 0x1234, 0x7_FFFC, 0x7_FFFE, 0x8_0000, 0xF_FFFE, 1, 0x7_FFFF,
+                0, 2, 0x1234, 0x7_FFFC, 0x7_FFFE, 0x8_0000, 0xF_FFFE, 1, 0x7_FFFF, 0x8_0001,
+                0xF_FFFF,
             ] {
                 let pc = partition | at;
                 let expected = bus.read::<2>(pc).ok().map(u16::from_be_bytes);
