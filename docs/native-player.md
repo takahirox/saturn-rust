@@ -476,7 +476,7 @@ driven over `adb` with the package built from `main` at 04e20db, plus a
 probe that is not committed and times every field. Every run was paced
 with the sound device open at volume 0 unless it says otherwise, and runs
 that are compared alternated. The phone charged over USB throughout and
-its battery was between 25 and 34 °C.
+its battery was between 25 and 36 °C.
 
 **The compositor.** The adapter is `Mali-G710 (Vulkan, IntegratedGpu)`; it
 passes the start-up scenes and takes the same lines as the emulator's
@@ -563,10 +563,11 @@ in which the browser's board time rose from 25.8 to 31.5 and 33.2 ms
 while the package's CPU time rose from 14.0 to 14.2 and 14.7, the battery
 going from 29.6 to 34.5 °C; a browser run of another session at 32.0 °C
 took 25.8 ms again. What slowed the browser more than the package there
-was not examined; the session with the switch below has the cores at
-lower frequencies as it warms.
+was not examined; in the session with the switch below the fastest
+cores were lower before the last run than before the third, but the
+samples in between do not follow the runs' times.
 
-**Where the thread runs.** In one pair of runs, sampled every two seconds
+**Where the thread runs.** In one pair of runs, sampled seven and nine times
 during the fight, Chrome's Worker for the board and the package's board
 thread were both on the two fastest cores, at 2.05 to 2.25 GHz, 88 to
 95 % and 78 to 95 % busy. The other pairs were not sampled.
@@ -602,11 +603,12 @@ ratio is among the higher ones.
 out of the generated code; V8 keeps it for measuring, and with it an
 access outside the memory is not caught. The phone's Chrome took the
 switch from `/data/local/tmp/chrome-command-line` while it was the
-system's debug app (`am set-debug-app`), and its `chrome://version`
-showed the switch in each run with it and not in the others; the file and
-the setting were removed afterwards. Six runs of the fight in one
-session, fields 4000–5300, Chrome restarted before each, no package run
-among them:
+system's debug app (`am set-debug-app`), and its `chrome://version`,
+read before each run (after it for the first), showed the switch in each
+run with it and not in the others; the file and the setting were removed
+afterwards. Six runs of the fight in one session, fields 4000–5300,
+Chrome restarted before each but the first, with the build that keeps
+its function names, no package run among them:
 
 | Run | Checks | Battery, °C | Fields a second | Board Worker, ms a field |
 | --- | --- | --- | --- | --- |
@@ -617,16 +619,32 @@ among them:
 | 5 | off | 34.0 to 34.8 | 31.44 | 29.39 |
 | 6 | as shipped | 35.0 to 35.6 | 25.57 | 36.29 |
 
-A run with the checks takes 1.26, 1.35 and 1.23 times its neighbour
-without them. The phone warmed all through and every run was slower than
-the one of its kind before it, so no two runs are at one temperature: the
-run without the checks is the later of the two in the first two pairs
-and the earlier in the third. Sampled as above in runs 3 to 6, the two fastest
-cores stood at 2.05 to 2.25 GHz in five of six samples of run 3 and at
-1.75 GHz or less in all six of run 6, and the Worker was on a middle core
-in 6 of the 24 samples. The sound owner's and the picture's Workers, the
-same module, took 6.84 and 8.04 ms a field in run 1 and 5.80 and 6.82 in
-run 2.
+A run with the checks takes 1.26, 1.35 and 1.23 times the run without
+them that it is paired with (1 with 2, 3 with 4, 6 with 5); run 3 is 1.65
+times run 2 before it. The phone warmed all through and every run was
+slower than the one of its kind before it, so no two runs are at one
+temperature. The run without the checks is the later of the two in the
+first two pairs, which would make their ratios too small, and the earlier
+in the third, which would make it too large; yet the third is the
+smallest. The runs do not slow evenly (run 5 took 1.21 times run 4, three
+minutes before it and also without the checks; run 6 took 1.11 times
+run 3), so what differs between like runs is as large as what the switch
+changes, and the three ratios do not bound its effect. Each run without
+the checks was faster than the as-shipped run before it and the one
+after it. The sound owner's and the picture's Workers, the same module,
+took 6.84 and 8.04 ms a field in run 1 and 5.80 and 6.82 in run 2.
+
+The cores were sampled in runs 3 to 6: six samples within about five
+seconds, two minutes into each run. That fell a few seconds before field
+4000 in runs 3 and 5, more than half a minute before it in run 6 and
+at it in run 4, so the samples are of the scene leading to the window,
+with the Worker 88 to 100 % busy, and not of the window. The two fastest
+cores stood at 2.05 to 2.25 GHz in five of six samples of run 3, at
+2.05 GHz in three of run 4 with 1.28 in two, at 2.05 GHz in four of
+run 5 and at 1.75 GHz or less in all six of run 6; the Worker was on a
+middle core in one sample each of runs 3 to 5 and in three of run 6. The
+samples do not follow the runs' times: run 4, the fastest of the four,
+has lower ones than run 5.
 
 Runs 5 and 6 by function, from the same profiler:
 
@@ -641,16 +659,26 @@ Runs 5 and 6 by function, from the same profiler:
 
 The waits are left out as before (0.87 and 1.22 ms). "Everything else"
 has the page's own JavaScript on the Worker, which carries no such
-checks: 2.02 ms in run 5 and 1.94 in run 6, so the warmer run was not
-slower there; the module's functions alone are 28.71 and 35.49 ms, 1.24
-times. The switch takes most from the functions the forced checks add
-most to on the desktop.
+checks: 2.02 ms in run 5 and 1.95 in run 6; the module's functions alone
+are 28.70 and 35.49 ms, 1.24 times. Whether all of that is the checks is
+not shown. The JavaScript did not slow from run 5 to run 6, but it is no
+steady measure (1.18 ms in the cool profile above, while the module as
+shipped rose 1.44 times from there to run 6); the VDP1's function, which
+the forced checks leave alone on the desktop, took 1.12 times; and run 6
+retired 1.5 % more master instructions a field than run 5 (152,491
+against 150,247; runs 1 to 3 are as run 5, run 4 as run 6). In proportion
+the switch takes most from the functions the forced checks add most to on
+the desktop; of the 6.7 ms, 2.1 are in the SH-2 loop and 2.1 in the small
+functions.
 
 Run 1 is what the cool runs of the earlier sessions took (25.1 to
-25.8 ms), in which the package's CPU time was 12.9 to 14.0 ms. Against
-those, run 2's 19.91 ms is 1.4 to 1.5 times the package, and the checks
-are 5.2 of the 11 to 12 ms between browser and package, somewhat under
-half. That is across sessions: the package was not run in this one.
+25.8 ms), beside which the package's CPU time was 12.9 to 14.5 ms.
+Against those, run 2's 19.91 ms is 1.4 to 1.5 times the package, and the
+checks are 5.2 of the 11 to 12 ms between browser and package: about
+half, the browser's figures having about 1 ms of waiting in them that the
+package's have not. That is one pair; by the other two pairs' ratios the
+5.2 would be 4.8 to 6.5. It is also across sessions: the package was not
+run in this one.
 
 As far as it was measured:
 
@@ -672,17 +700,19 @@ As far as it was measured:
   be made first. A load or store whose address is not a constant below
   the memory's declared size therefore carries a compare and a branch
   there. That was read in the source, not seen in the phone's generated
-  code; the switch above shows the checks' cost there. Forcing the same on
-  the desktop adds 23 to 26 % to the board
-  Worker's time in three sets of runs, most in the functions that reach their
-  state through pointers and nothing in the VDP1's.
+  code; that the switch above changes the time shows they are there, and
+  what they cost. Forcing the same on the desktop adds 23 to 26 % to the
+  board Worker's time in three sets of runs, most in the functions that
+  reach their state through pointers and nothing in the VDP1's.
 - The phone's 1.7 to 2.2 is more than the desktop's 1.61 in most pairs,
   by a few per cent to a third, and that part is not explained. In the
   profiled pair it lies more in the many small functions (about half of
   it) than in bus arbitration and the device hold (about a third), and
   the VDP1's function has some although the checks cost it nothing on
   the desktop. Whether a check costs a larger share on the phone's cores
-  was not established: a native kernel with one explicit compare and
+  is not settled: the switch above gives 1.23 to 1.35 for the board
+  Worker on the phone, at no one temperature, against 1.23 to 1.26 forced
+  on the desktop; a native kernel with one explicit compare and
   branch before each access takes 1.38 times its unchecked time on the
   phone's fastest cores and 1.36 on the middle ones, and the same kernel
   in three desktop runs, too uneven under the machine's other load to
@@ -703,13 +733,16 @@ paths that run most.
 ### Not verified
 
 - Against the browser on the phone: the package beside the browser
-  without its checks in one session, and with it what the 1.4 to 1.5
-  times that are left consist of beyond the desktop's 1.2 to 1.3; the
-  switch at one temperature (on the desktop it undoes the forced checks:
-  6.27 ms of board time by default, 7.74 forced, 6.33 forced and switched
-  off again, four runs at once). Nor: why the phone's ratio varies
-  between pairs; whether the lower frequencies are all of what slows the
-  browser as the phone warms, and why the package rose less; frequency
+  without its checks in one session, and so what is left between the two
+  without the checks (1.4 to 1.5 across sessions) and why that is more
+  than the desktop's 1.2 to 1.3; the switch at one temperature, or in
+  enough runs to bound its effect (three pairs in one session; on the
+  desktop it undoes the forced checks: 6.27 ms of board time by default,
+  7.74 forced, 6.33 forced and switched off again, four runs at once); a
+  profile without the checks while the phone is cool; frequency and cores
+  inside a measured window of that session, and at all in its runs 1
+  and 2. Nor: why the phone's ratio varies between pairs; what slows the
+  browser as the phone warms and why the package rose less; frequency
   and cores of the package in any pair but one; a per-function profile of
   the desktop's native player inside a paced window (the one taken fell
   before the window and was not used); another browser on Android, an iOS
