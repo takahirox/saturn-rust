@@ -318,9 +318,10 @@ was connected later; its figures are in that section alone.
   has the desktop main thread's part: the window, the input, the sound
   device. The board, the sound owner and the video thread are the same code
   as on the desktop.
-- `native/android/AndroidManifest.xml`: the package `org.saturnrust.player`,
-  debuggable, so that `run-as` and profilers work on it, with two
-  activities.
+- `native/android/AndroidManifest.xml`: the package `org.saturnrust.player`
+  with two activities. The trial's package is debuggable, so that `run-as`
+  and profilers work on it; a release is not, and has the first activity
+  only.
 - `PlayerActivity` (`native/android/java`) is what a person starts. It is a
   `NativeActivity`: the picture is its window, drawn by the library. Over
   the window it lays a web view with a page of the package's own
@@ -404,13 +405,15 @@ workflow does not run.
 It needs, and installs nothing of: the Rust target `aarch64-linux-android`,
 an Android SDK with an NDK, build tools and a platform, a JDK (`javac` for
 the activity, which the build tools' `d8` turns into the package's
-`classes.dex`, and `apksigner`), `zip`, and Android's debug key. The page
+`classes.dex`, and `apksigner`), `zip`, and Android's debug key, or for a
+release the key that the environment names. The page
 and the two files it takes from `web/` are packaged as assets. The comment
 at the top of the script names the variables that choose them. The package
 here was built with NDK 26.1.10909125, build tools 36.0.0 and platform
 `android-36`. Build tools before 35 cannot align the library for 16 KiB
 pages, and the script stops there. The package targets the platform's API
-level, of which only 36 was run; it loads on Android 11 (API 30) and later,
+level, of which only 36 was run, and the workflow names that platform
+(its runner's newest was a preview of 37); it loads on Android 11 (API 30) and later,
 on arm64 only. The library is built with
 `--lib`: a bare `cargo build` for the Android target fails at the desktop
 binary, which has no window library there.
@@ -602,8 +605,16 @@ thrown away, on the same emulator:
 | Version 0.1.0 over 0.1.1 | refused: `INSTALL_FAILED_VERSION_DOWNGRADE` |
 | Version 0.1.1 over the trial's package, which the debug key signed | refused: `INSTALL_FAILED_UPDATE_INCOMPATIBLE` |
 | Without the key's variables | the script stops before building |
+| A key named by a path from the directory the script is called in | found |
+| A wrong password | the script stops at the signing and leaves no `saturn-<version>.apk` |
+| Version codes 0, 2100000001 and `x` | refused; `0042` is 42 |
+| `sh scripts/check-android-release.sh` on that package, on none, with another API level or signer asked for, and on a debuggable package given the release's name | passes; fails with the reason each time |
 | The trial's package built afterwards | debuggable, with the measurement activity, as before |
 | That package, code 1000, over a trial's package from before this change, code 1 | accepted; the chosen files are still chosen |
+
+The workflow's `package` job does the same for every change: it builds a
+release package with a key made on the runner and thrown away, and checks
+it with that script.
 
 Not done: a release signed with the owner's key, the workflow's release
 job (it needs the repository's secrets), an installation from a browser's

@@ -10,7 +10,7 @@
 # with the key that the environment names, which nothing here makes or
 # keeps:
 #
-#   ANDROID_KEYSTORE            the keystore file
+#   ANDROID_KEYSTORE            the keystore file, kept outside the checkout
 #   ANDROID_KEY_ALIAS           the key's name in it
 #   ANDROID_KEYSTORE_PASSWORD   the keystore's password
 #   ANDROID_KEY_PASSWORD        the key's, where it is another
@@ -19,7 +19,8 @@
 # with the same key and the version code has not gone down. The version is
 # native/Cargo.toml's (ANDROID_VERSION_NAME for another), and the code is
 # made of its three numbers, 1.2.3 being 1002003 (ANDROID_VERSION_CODE for
-# another).
+# another). Each build empties native/target/android first, the other
+# build's package with it.
 #
 # Needs, and installs nothing of: the Rust target aarch64-linux-android, an
 # Android SDK with an NDK, build tools and a platform, a JDK (javac, and java
@@ -40,6 +41,11 @@ case "${1:-}" in
   '') ;;
   --release) release=1 ;;
   *) echo "usage: sh scripts/build-android.sh [--release]" >&2; exit 2 ;;
+esac
+# A key named from where the script is called is found from there.
+case "${ANDROID_KEYSTORE:-}" in
+  '' | /*) ;;
+  *) ANDROID_KEYSTORE="$PWD/$ANDROID_KEYSTORE" ;;
 esac
 cd "$(dirname "$0")/../native"
 target=aarch64-linux-android
@@ -81,7 +87,10 @@ code=${ANDROID_VERSION_CODE:-$(code_of "$version")}
 case "$code" in
   '' | *[!0-9]*) fail "No version code for version $version: set ANDROID_VERSION_CODE" ;;
 esac
-[ "$code" -ge 1 ] || fail "The version code must be 1 or more: $version gives $code"
+# Not an octal number, and within what Android takes.
+code=$(echo "$code" | sed 's/^0*//')
+[ -n "$code" ] && [ "${#code}" -le 10 ] && [ "$code" -le 2100000000 ] ||
+  fail "The version code must be 1 to 2100000000: version $version"
 bin=$(ls -d "$ndk"/toolchains/llvm/prebuilt/*/bin 2>/dev/null | head -n 1)
 [ -x "$bin/$target$api-clang" ] || fail "No NDK compiler for $target$api under $ndk"
 [ -x "$tools/aapt2" ] && [ -x "$tools/zipalign" ] && [ -x "$tools/apksigner" ] &&
@@ -143,8 +152,6 @@ cp ../web/icon-maskable-512.png "$out/res/mipmap-xxxhdpi/icon_art.png"
 "$tools/aapt2" compile --dir "$out/res" -o "$out/res.zip"
 if [ -n "$release" ]; then
   sed '/<!-- trial -->/,/<!-- \/trial -->/d' android/AndroidManifest.xml > "$out/AndroidManifest.xml"
-  ! grep -q 'android.app.NativeActivity"' "$out/AndroidManifest.xml" ||
-    fail "The measurement activity is still in the release's manifest"
   mode=
   apk="$out/saturn-$version.apk"
 else
@@ -156,19 +163,34 @@ fi
   -I "$platform/android.jar" -A "$out/assets" --min-sdk-version "$api" \
   --target-sdk-version "$level" $mode \
   --version-code "$code" --version-name "$version" "$out/res.zip"
+if [ -n "$release" ]; then
+  # What was linked is asked, not the text it was linked from.
+  "$tools/aapt2" dump xmltree --file AndroidManifest.xml "$out/unaligned.apk" > "$out/manifest.txt"
+  if grep -q 'android\.app\.NativeActivity' "$out/manifest.txt"; then
+    fail "The measurement activity is still in the release's manifest"
+  fi
+  if grep -q 'android:debuggable' "$out/manifest.txt"; then
+    fail "The release is debuggable"
+  fi
+  grep -q 'PlayerActivity' "$out/manifest.txt" || fail "The release has no player activity"
+fi
 # Stored, not compressed, and aligned: the system maps the library from the
 # package.
 (cd "$out" && zip -q -0 -X unaligned.apk lib/arm64-v8a/libsaturn_native.so &&
   zip -q -X unaligned.apk classes.dex)
-"$tools/zipalign" -f -P 16 4 "$out/unaligned.apk" "$apk"
+# The package has its name only when it is signed: a signing that fails
+# leaves nothing that could be taken for it.
+"$tools/zipalign" -f -P 16 4 "$out/unaligned.apk" "$out/aligned.apk"
 if [ -n "$release" ]; then
   # The passwords go by the environment, not on a command line.
   "$tools/apksigner" sign --ks "$keystore" --ks-key-alias "$ANDROID_KEY_ALIAS" \
-    --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD "$apk"
+    --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEY_PASSWORD \
+    --out "$apk" "$out/aligned.apk"
 else
   "$tools/apksigner" sign --ks "$keystore" --ks-pass pass:android --key-pass pass:android \
-    --ks-key-alias androiddebugkey "$apk"
+    --ks-key-alias androiddebugkey --out "$apk" "$out/aligned.apk"
 fi
-rm -rf "$out/unaligned.apk" "$apk.idsig" "$out/lib" "$out/classes" "$out/classes.dex" \
-  "$out/assets" "$out/res" "$out/res.zip" "$out/AndroidManifest.xml"
+rm -rf "$out/unaligned.apk" "$out/aligned.apk" "$apk.idsig" "$out/lib" "$out/classes" \
+  "$out/classes.dex" "$out/assets" "$out/res" "$out/res.zip" "$out/AndroidManifest.xml" \
+  "$out/manifest.txt"
 echo "native/target/android/$(basename "$apk")"

@@ -45,7 +45,8 @@ files, the settings and the console's memory stay.
   Memory cartridge's contents in `console.sav.cartridge`, both in the
   package's own directory `Android/data/org.saturnrust.player/files` on the
   phone's shared storage. **Uninstalling the program deletes them.** The
-  player has no way yet to copy them out or in.
+  player has no way yet to copy them out or in. Whether Android's own
+  backup of a phone carries them to another was not examined.
 - Android installs a package over another only when both are signed with
   the same key and the version has not gone down. A package built from the
   sources with `scripts/build-android.sh` is signed with your own debug key
@@ -99,8 +100,10 @@ keytool -genkeypair -v -keystore saturn-release.keystore -alias saturn \
   -keyalg RSA -keysize 4096 -validity 10000
 ```
 
-Keep a copy of the keystore file and its passwords somewhere that outlives
-this computer. Who else can sign releases is decided by where they are put.
+Make and keep it outside the checkout (the repository ignores
+`*.keystore`, `*.jks` and `*.p12` all the same), with a copy of the file
+and its passwords somewhere that outlives this computer. Who else can sign
+releases is decided by where they are put.
 
 ### The version
 
@@ -113,26 +116,35 @@ only when the version code, which the build makes of the three numbers
 ### On this computer
 
 ```sh
+# The password is typed, not written into the shell's history.
+read -rs ANDROID_KEYSTORE_PASSWORD && export ANDROID_KEYSTORE_PASSWORD
 ANDROID_KEYSTORE=/path/to/saturn-release.keystore ANDROID_KEY_ALIAS=saturn \
-  ANDROID_KEYSTORE_PASSWORD=... sh scripts/build-android.sh --release
+  sh scripts/build-android.sh --release
 # native/target/android/saturn-<version>.apk
+sh scripts/check-android-release.sh
 gh release create android-v<version> native/target/android/saturn-<version>.apk --draft
 ```
 
-The package is not debuggable and has no measurement activity. What the
-script needs is at its top and in
-[the player's record](native-player.md#build).
+The package is not debuggable and has no measurement activity; the second
+script checks that and the rest of what a release must be, and prints the
+signer. What the build needs is at the top of its script and in
+[the player's record](native-player.md#build). It targets the newest
+platform in the SDK unless `ANDROID_PLATFORM` names one: API 36 is the
+one that was run.
 
 ### On GitHub
 
 The workflow "Android package" (`.github/workflows/android.yml`) builds the
-trial package for every change to the player. Started by hand on `main`
-with "release" ticked, it also builds the signed package and attaches it to
-a **draft** release with the file's and the certificate's SHA-256 in its
-notes. The draft is seen only by people who can write to the repository;
-it is public, and its tag is made, when one of them publishes it.
+trial package for every change to the player, and a release package with
+a key it makes and throws away, so that the release's path has run before
+the real key is used. Started by hand on `main` with "release" ticked, it
+then checks that no release or tag of that version exists, builds the
+signed package against API 36, checks it, and attaches it to a **draft**
+release with the file's and the certificate's SHA-256 in its notes. The
+draft is seen only by people who can write to the repository; it is
+public, and its tag is made, when one of them publishes it.
 
-It needs these repository secrets, which only the owner can set:
+It needs these secrets, which only the owner can set:
 
 | Secret | What |
 | --- | --- |
@@ -141,6 +153,14 @@ It needs these repository secrets, which only the owner can set:
 | `ANDROID_KEYSTORE_PASSWORD` | the keystore's password |
 | `ANDROID_KEY_PASSWORD` | the key's password, where it is another |
 
-With the secrets set, anyone who can start workflows on `main` can make a
-signed package. Without them the release job stops at its first step and
-the rest of the workflow is unaffected.
+Without them the release job stops at the step that would sign, after the
+rest of the workflow has run, and makes no release.
+
+The release job runs in an environment named `android-release`, which
+GitHub makes, unprotected, the first time the job runs. As repository
+secrets the four can be used by anyone who can push a branch with a
+changed workflow. Kept instead as secrets of that environment, with the
+environment restricted to the `main` branch or to an approval by the
+owner (Settings, Environments), they reach only a run that the restriction
+lets through. The key is not in the environment of the step that compiles
+the library and its dependencies, only of the one that packages and signs.

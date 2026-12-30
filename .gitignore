@@ -4,3 +4,7 @@
 /node_modules/
 /BIOS_JP_v1_01.zip
 __pycache__/
+# A signing key is never committed (docs/android-install.md).
+*.keystore
+*.jks
+*.p12

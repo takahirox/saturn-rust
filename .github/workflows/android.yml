@@ -17,6 +17,7 @@ on:
       - "web/joystick.js"
       - "web/icon-maskable-512.png"
       - "scripts/build-android.sh"
+      - "scripts/check-android-release.sh"
       - ".github/workflows/android.yml"
   pull_request:
     branches: [main]
@@ -29,6 +30,7 @@ on:
       - "web/joystick.js"
       - "web/icon-maskable-512.png"
       - "scripts/build-android.sh"
+      - "scripts/check-android-release.sh"
       - ".github/workflows/android.yml"
   workflow_dispatch:
     inputs:
@@ -40,9 +42,15 @@ on:
 permissions:
   contents: read
 
+# A release started by hand is not replaced in the queue by a later push.
 concurrency:
-  group: android-package-${{ github.event.pull_request.number || github.ref }}
+  group: android-package-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # The platform the package is built against and targets: the one that was
+  # run. The runner's newest may be a preview.
+  ANDROID_API: "36"
 
 jobs:
   package:
@@ -64,10 +72,7 @@ jobs:
         run: |
           cargo fmt --check
           cargo test --locked --lib
-          ndk=$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -n 1)
-          bin=$(ls -d "$ndk"/toolchains/llvm/prebuilt/*/bin | head -n 1)
-          CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$bin/aarch64-linux-android30-clang" \
-            cargo clippy --locked --lib --target aarch64-linux-android -- -D warnings
+          cargo clippy --locked --lib --target aarch64-linux-android -- -D warnings
       # The runner has no debug key; Android's tools would make this one.
       - name: Make a debug key
         run: |
@@ -76,7 +81,7 @@ jobs:
             -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 30 \
             -dname "CN=Android Debug,O=Android,C=US"
       - name: Build the trial package
-        run: sh scripts/build-android.sh
+        run: ANDROID_PLATFORM="$ANDROID_HOME/platforms/android-$ANDROID_API" sh scripts/build-android.sh
       - name: Check the trial package
         run: |
           tools=$(ls -d "$ANDROID_HOME"/build-tools/* | grep -v -- -rc | sort -V | tail -n 1)
@@ -85,25 +90,67 @@ jobs:
           "$tools/zipalign" -c -P 16 4 "$apk"
           "$tools/aapt2" dump badging "$apk" | tee badging.txt
           grep -q "^package: name='org.saturnrust.player'" badging.txt
+          grep -q "^targetSdkVersion:'$ANDROID_API'" badging.txt
           grep -q "^application-debuggable" badging.txt
           grep -q "^native-code: 'arm64-v8a'" badging.txt
           unzip -l "$apk" | grep -q "assets/player.html"
+      # The release's own path through the script, with a key made here and
+      # thrown away, so that it has run before the owner's key is used.
+      - name: Build a release package with a throwaway key
+        run: |
+          keytool -genkeypair -keystore "$RUNNER_TEMP/throwaway.keystore" -storepass throwaway \
+            -alias throwaway -keyalg RSA -keysize 2048 -validity 1 -dname "CN=Throwaway"
+          ANDROID_PLATFORM="$ANDROID_HOME/platforms/android-$ANDROID_API" \
+            ANDROID_KEYSTORE="$RUNNER_TEMP/throwaway.keystore" ANDROID_KEY_ALIAS=throwaway \
+            ANDROID_KEYSTORE_PASSWORD=throwaway sh scripts/build-android.sh --release
+      - name: Check the release package
+        run: sh scripts/check-android-release.sh "CN=Throwaway"
 
   release:
     if: github.event_name == 'workflow_dispatch' && inputs.release && github.ref == 'refs/heads/main'
     needs: package
     runs-on: ubuntu-24.04
+    # The owner can keep the key's secrets in this environment and restrict
+    # it to main or to an approval; without that it restricts nothing.
+    environment: android-release
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@v6
         with:
           persist-credentials: false
+      # Before anything is built: the version must be one not released yet.
+      - name: Check that the version is new
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' native/Cargo.toml | head -n 1)
+          if [ -z "$version" ]; then
+            echo "No version in native/Cargo.toml" >&2
+            exit 1
+          fi
+          if gh release view "android-v$version" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "A release android-v$version exists, as a draft or published: raise the version in native/Cargo.toml" >&2
+            exit 1
+          fi
+          if git ls-remote --exit-code --tags origin "refs/tags/android-v$version" > /dev/null; then
+            echo "The tag android-v$version exists: raise the version in native/Cargo.toml" >&2
+            exit 1
+          fi
       - name: Set up stable Rust
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
           rustup target add aarch64-linux-android
+      # Everything that compiles, crates' build scripts among it, runs here
+      # without the key: the step after it finds the library built.
+      - name: Build the library ahead
+        run: |
+          mkdir -p "$HOME/.android"
+          keytool -genkeypair -keystore "$HOME/.android/debug.keystore" -storepass android \
+            -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 1 \
+            -dname "CN=Android Debug,O=Android,C=US"
+          ANDROID_PLATFORM="$ANDROID_HOME/platforms/android-$ANDROID_API" sh scripts/build-android.sh
       - name: Build the signed package
         env:
           KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -111,29 +158,30 @@ jobs:
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
-          [ -n "$KEYSTORE_BASE64" ] || { echo "The secret ANDROID_KEYSTORE_BASE64 is not set" >&2; exit 1; }
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "The secret ANDROID_KEYSTORE_BASE64 is not set" >&2
+            exit 1
+          fi
           export ANDROID_KEYSTORE="$RUNNER_TEMP/release.keystore"
+          trap 'rm -f "$ANDROID_KEYSTORE"' EXIT
           printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$ANDROID_KEYSTORE"
-          sh scripts/build-android.sh --release
-          rm -f "$ANDROID_KEYSTORE"
-      - name: Describe the package
+          ANDROID_PLATFORM="$ANDROID_HOME/platforms/android-$ANDROID_API" sh scripts/build-android.sh --release
+      - name: Check and describe the package
         id: package
         run: |
-          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | grep -v -- -rc | sort -V | tail -n 1)
-          apk=$(ls native/target/android/saturn-*.apk)
-          "$tools/aapt2" dump badging "$apk" > badging.txt
-          ! grep -q "^application-debuggable" badging.txt
-          version=$(sed -n "s/^package: .* versionName='\([^']*\)'.*/\1/p" badging.txt)
-          code=$(sed -n "s/^package: .* versionCode='\([^']*\)'.*/\1/p" badging.txt)
-          signer=$("$tools/apksigner" verify --print-certs "$apk" |
-            sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
-          [ -n "$version" ] && [ -n "$code" ] && [ -n "$signer" ]
+          sh scripts/check-android-release.sh
+          . ./android-release.env
+          expected=$(sed -n 's/^version = "\(.*\)"/\1/p' native/Cargo.toml | head -n 1)
+          if [ "$version" != "$expected" ]; then
+            echo "The package's version $version is not native/Cargo.toml's $expected" >&2
+            exit 1
+          fi
           {
             echo "The native player for Android 11 and later on 64-bit ARM, version $version (code $code)."
             echo "How to install it, and what it needs:"
             echo "[docs/android-install.md]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/android-install.md)."
             echo
-            echo "- Built from $GITHUB_SHA"
+            echo "- Built from $GITHUB_SHA, targeting API $ANDROID_API, with $(rustc --version)"
             echo "- SHA-256 of \`$(basename "$apk")\`: \`$(sha256sum "$apk" | cut -d' ' -f1)\`"
             echo "- SHA-256 of the signing certificate: \`$signer\`"
           } > notes.md
@@ -147,5 +195,5 @@ jobs:
           APK: ${{ steps.package.outputs.apk }}
           VERSION: ${{ steps.package.outputs.version }}
         run: |
-          gh release create "android-v$VERSION" "$APK" --draft --target "$GITHUB_SHA" \
-            --title "Saturn for Android $VERSION" --notes-file notes.md
+          gh release create "android-v$VERSION" "$APK" --repo "$GITHUB_REPOSITORY" --draft \
+            --target "$GITHUB_SHA" --title "Saturn for Android $VERSION" --notes-file notes.md
