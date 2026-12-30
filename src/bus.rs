@@ -3113,7 +3113,15 @@ impl CpuBus<'_> {
     #[cold]
     #[inline(never)]
     fn lean_fetch_bios(&self, pc: u32) -> Option<u16> {
-        Some(u16::from_be_bytes(self.bus.read::<2>(pc).ok()?))
+        // The caller passes the ROM and its mirrors alone: none of the
+        // general decoder's other selects can match.
+        debug_assert_eq!(pc & BIOS_MASK, 0);
+        if pc & 1 != 0 {
+            return None;
+        }
+        let offset = pc as usize & (BIOS_SIZE - 1);
+        let bios = self.bus.bios.as_ref()?;
+        Some(u16::from_be_bytes([bios[offset], bios[offset + 1]]))
     }
     #[cold]
     #[inline(never)]
@@ -3849,6 +3857,40 @@ fn direct_operand(address: u32, write: bool) -> bool {
     (address & HIGH_MASK == HIGH_WRAM)
         | (address & LOW_MASK == LOW_WRAM)
         | (!write && address & BIOS_MASK == 0)
+}
+
+/// A lean fetch from the ROM reads what the general decoder reads there:
+/// through both partitions and the mirror above the ROM, at its ends, at
+/// odd addresses and without a ROM.
+#[test]
+fn lean_fetches_from_the_rom_as_the_general_decoder() {
+    let mut bus = Bus::default();
+    for rom in [false, true] {
+        if rom {
+            let image: Vec<u8> = (0..BIOS_SIZE).map(|i| (i * 7 + i / 251) as u8).collect();
+            bus.load_bios(&image).unwrap();
+        }
+        let mut fetched = 0;
+        for partition in [0, 0x2000_0000] {
+            // The last is a word that would run into the SMPC's decode.
+            for at in [
+                0, 2, 0x1234, 0x7_FFFC, 0x7_FFFE, 0x8_0000, 0xF_FFFE, 1, 0x7_FFFF, 0x8_0001,
+                0xF_FFFF,
+            ] {
+                let pc = partition | at;
+                let expected = bus.read::<2>(pc).ok().map(u16::from_be_bytes);
+                let view = CpuBus {
+                    bus: &mut bus,
+                    processor: Processor::Master,
+                    cached: false,
+                    scheduled: false,
+                };
+                assert_eq!(view.lean_fetch(pc), expected, "{pc:08x}");
+                fetched += u32::from(expected.is_some());
+            }
+        }
+        assert_eq!(fetched, if rom { 14 } else { 0 });
+    }
 }
 
 #[test]
