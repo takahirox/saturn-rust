@@ -310,12 +310,38 @@ runs of 120 words. It requires that units were taken whole from every
 start line, while a write waited on the displayed lines, in both halves
 where the block crosses, and between refreshes of High Work RAM.
 
-Six changes were tried against it. Four fail it: a unit one clock longer,
+A second test, `relaxed_whole_word_units_beside_other_activity_equal_the_single_beats`,
+sets other activity beside the block and compares the serialized arbiter,
+both on-chip units, the SCU, the raster and all of VRAM after every slice,
+and the video chips whole after the block: the picture showing the words
+as they arrive, composed dot by dot and line by line; a renderer following
+through the transport, to rising, falling and fixed addresses, its VRAM
+compared with the board's; a user break on the block's read, alone and
+watching the external bus; an SCU DMA into VRAM; a scheduled read of the
+other SH-2 and a scheduled store of the DMAC's own; the bus locked; and
+accesses of the DMAC's CPU in relaxed playback with the DMAC stopped and
+resumed. It requires that units were taken whole in every case but the
+watched bus, and that each activity stood beside the unfinished block.
+
+An independent review switched 26 changes of `word_units` in one at a
+time. The first test fails 12 of them, among them a unit one clock longer,
 a tie with the device edge taken instead of left, the wait asked without
-the BSC's waits, and the access not extended by the wait. Two do not:
-leaving `dmac_yield` as found and taking the block's last unit whole give
-the same states in every run. The first is kept as the ordinary path
-leaves it, the second on the ordinary path.
+the BSC's waits or from another raster position, the access not extended
+by the wait, the first half's timings for both halves, and no claim of the
+bus. Ten more passed it and fail the second: no report of the read to the
+user break, no flush before the first write, no update for the renderer or
+one unbroken range, and the entry taken beside an SCU DMA, a pending
+scheduled access, a lock, a watched bus, the CPU's own bus time, or an
+internal or buffered access. Four change nothing that any sweep of the
+review could tell and are kept as the conservative choice: leaving
+`dmac_yield` as found, taking the block's last unit whole, taking units
+with the other channel enabled, and taking them through a mirror of the
+addresses.
+
+The review also found a difference that is not this change's (the same
+with the entry for word units disabled, and with 16-byte units): beside a
+block, a scheduled access of the other SH-2 is granted a clock or more
+later on the span path than with single beats. It is recorded as #493.
 
 Measured as above, `main` at 04e20db against the branch, each pair run at
 the same time; the machine was busier than for the tables above, so only
@@ -342,7 +368,14 @@ On the Pixel 7a the three runs of fill fields leave the list of late
 fields ([the native player's record](native-player.md#on-a-phone)): 13 to
 14 fields of 1,200 start more than 25 ms after the one before instead of
 30 to 32, and the longest gap is 42 to 46 ms instead of 58 to 61. The rest
-is the BIOS running from its ROM, which this does not touch.
+is the BIOS running from its ROM during the disc check, 250,000 to 300,000
+instructions a field. Lean playback fetched each of them through the
+general decoder, which tries every device's range before the ROM: 44 % of
+the board in those fields. Read from the ROM directly (#491), the fields
+0–1100 of the seven boots take 2.30 to 2.76 ms of board time on average
+instead of 2.96 to 3.41, and the fields of Code R's disc check (860–1030)
+5.4 ms at the 90th percentile instead of 9.3, with identical recorded
+fields from the first to the last of every route.
 
 Not measured: the browser player (the Wasm build runs the same code), and
 longword units, with which Shining Force III fills VRAM (295,000 units on

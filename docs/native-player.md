@@ -524,7 +524,13 @@ percentile of the gap between fields 25.1 to 25.7 ms instead of 32.0 to
 34.1, the longest 42 to 46 ms and the underruns 3 to 6 instead of 7 or 8.
 What is left there is the BIOS running from its ROM during the disc check
 (about 250,000 instructions a field, fetched through the general read
-path): 9 to 12 ms a field on the desktop, 25 to 44 ms on the phone.
+path): 9 to 12 ms a field on the desktop, 25 to 44 ms on the phone. With
+the ROM read directly (#491), three alternating runs of each build in a
+later session: the longest gap 35 to 38 ms instead of 42 to 46, 8 to 12
+late fields instead of 11 to 12, 2 to 7 underruns instead of 7 or 8, the
+99th percentile of a field's board work 23.2 to 24.2 ms instead of 23.6 to
+25.0. The same fields stay the longest, and the mean board work does not
+change (10.3 to 10.4 ms against 9.9 to 10.3).
 
 ### Not verified
 

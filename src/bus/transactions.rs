@@ -2391,6 +2391,7 @@ impl Bus {
             std::mem::take(&mut t.scu_beside_dmac),
             std::mem::take(&mut t.dmac_prefixes),
             std::mem::take(&mut t.dmac_units),
+            std::mem::take(&mut t.dmac_word_units),
             std::mem::take(&mut t.dmac_write_wait_counts),
             std::mem::take(&mut t.local_journal_counts),
         );
@@ -2403,6 +2404,7 @@ impl Bus {
             t.scu_beside_dmac,
             t.dmac_prefixes,
             t.dmac_units,
+            t.dmac_word_units,
             t.dmac_write_wait_counts,
             t.local_journal_counts,
         ) = counters;
@@ -3250,7 +3252,7 @@ impl Bus {
         }
     }
     /// The SH-2 whose DMAC stands between two units of a block that
-    /// `block_units` may take. Most spans find none.
+    /// `block_units` or `word_units` may take. Most spans find none.
     fn block_boundary(&self) -> Option<Processor> {
         [Processor::Master, Processor::Slave]
             .into_iter()
@@ -8145,6 +8147,7 @@ mod settled_dmac_grant_tests {
                     bus.lean_units = true;
                     bus.dmac_read_tail = true;
                     bus.transactions.dmac_write_wait_enabled = true;
+                    bus.skip_blocked_local_dma_write = true;
                     bus.onchip[0].write32(0xFFFF_FFE4, 0xA55A_00BC).unwrap();
                     bus.onchip[0].write32(0xFFFF_FFE8, 0xA55A_0000).unwrap();
                     if source == HIGH_BLOCK {
@@ -8188,6 +8191,7 @@ mod settled_dmac_grant_tests {
                             bus.transactions.single_dma_beat = single;
                             bus.dmac_read_tail = true;
                             bus.transactions.dmac_write_wait_enabled = true;
+                            bus.skip_blocked_local_dma_write = true;
                             while bus.raster.line != line {
                                 bus.fast_advance(1).unwrap();
                             }
@@ -8221,6 +8225,7 @@ mod settled_dmac_grant_tests {
                                 bus.transactions.single_dma_beat = single;
                                 bus.dmac_read_tail = true;
                                 bus.transactions.dmac_write_wait_enabled = true;
+                                bus.skip_blocked_local_dma_write = true;
                                 bus
                             };
                             let (mut candidate, mut reference) =
@@ -8304,6 +8309,384 @@ mod settled_dmac_grant_tests {
                 }
                 assert!(seen[3].wrapped > 0, "{at}");
             }
+        }
+    }
+
+    /// Beside other activity the units taken whole equal the single beats
+    /// too, the arbiter, both on-chip units, the SCU, the raster and all of
+    /// VRAM compared after every slice and the video chips whole after the
+    /// block: with the picture showing the words as they arrive, composed
+    /// dot by dot and line by line; with a renderer following through the
+    /// transport, to rising, falling and fixed addresses; with a user break
+    /// on the block's read, alone and watching the external bus; beside an
+    /// SCU DMA; beside a scheduled read of the other SH-2 and a scheduled
+    /// store of the DMAC's own; with the bus locked; and after accesses of
+    /// the DMAC's CPU in relaxed playback.
+    #[test]
+    fn relaxed_whole_word_units_beside_other_activity_equal_the_single_beats() {
+        use super::super::video_queue::Renderer;
+        use crate::devices::VDP2;
+        const BSC: u32 = 0xFFFF_FFE0;
+        const UBC: u32 = 0xFFFF_FF40;
+        const WORDS: u32 = 96;
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Beside {
+            /// The video chips are compared whole after every slice.
+            Picture,
+            /// The same with relaxed playback's line renderer.
+            Lines,
+            /// A renderer follows through the transport; the block's CHCR.
+            Renderer(u32),
+            /// A user break on the block's read, with this BRCR.
+            Break(u16),
+            /// An SCU DMA into VRAM starts.
+            Scu,
+            /// A scheduled read of the slave, repeated until it completes.
+            SlaveRead,
+            /// A scheduled store of the master to VRAM, likewise.
+            OwnStore,
+            /// The bus is locked for a while.
+            Lock,
+            /// The master reads and writes in relaxed playback, and the
+            /// DMAC stops and goes on.
+            OwnAccess,
+        }
+        /// What two boards that arbitrate alike have in common, without
+        /// the counters of the tests; `video` adds the video chips whole.
+        fn state(bus: &mut Bus, video: bool) -> Vec<(&'static str, Vec<u8>)> {
+            let t = &mut bus.transactions;
+            let aside = (
+                std::mem::take(&mut t.single_dma_beat),
+                std::mem::take(&mut t.fast_dma_clocks),
+                std::mem::take(&mut t.scu_waits_for_dmac),
+                std::mem::take(&mut t.scu_beside_dmac),
+                std::mem::take(&mut t.scu_vram_words),
+                std::mem::take(&mut t.scu_vram_waited),
+                std::mem::take(&mut t.dmac_prefixes),
+                std::mem::take(&mut t.dmac_units),
+                std::mem::take(&mut t.dmac_word_units),
+                std::mem::take(&mut t.dmac_write_wait_counts),
+                std::mem::take(&mut t.local_journal_counts),
+            );
+            let arbiter = bincode::serialize(&*t).unwrap();
+            (
+                t.single_dma_beat,
+                t.fast_dma_clocks,
+                t.scu_waits_for_dmac,
+                t.scu_beside_dmac,
+                t.scu_vram_words,
+                t.scu_vram_waited,
+                t.dmac_prefixes,
+                t.dmac_units,
+                t.dmac_word_units,
+                t.dmac_write_wait_counts,
+                t.local_journal_counts,
+            ) = aside;
+            let clocks = format!(
+                "{:?}",
+                (
+                    bus.main_clocks,
+                    bus.fast_devices_at,
+                    bus.fast_writes.get(),
+                    bus.external_owner.get().map(|p| p as u8),
+                    bus.cpu_bus_clocks.each_ref().map(Cell::get),
+                    bus.sound_rendezvous.next_id,
+                    bus.sound_rendezvous.active_id,
+                    bus.pending_main_clocks,
+                    bus.display_deadline,
+                )
+            );
+            // The memo of a chip's next event is taken when it is asked.
+            let chips = bus.onchip.each_ref().map(|chip| {
+                let chip = chip.clone();
+                chip.clocks_to_event();
+                bincode::serialize(&chip).unwrap()
+            });
+            let [master, slave] = chips;
+            let mut parts = vec![
+                ("arbiter", arbiter),
+                ("master", master),
+                ("slave", slave),
+                ("SCU", bincode::serialize(&bus.scu).unwrap()),
+                ("raster", bincode::serialize(&bus.raster).unwrap()),
+                ("clocks", clocks.into_bytes()),
+            ];
+            if video {
+                parts.push(("VDP2", bincode::serialize(&bus.vdp2).unwrap()));
+                parts.push(("VDP1", bincode::serialize(&bus.vdp1).unwrap()));
+            }
+            parts
+        }
+        // The dots that are not black.
+        fn lit(picture: &[u8]) -> usize {
+            picture.chunks(4).filter(|dot| dot[..3] != [0; 3]).count()
+        }
+        for beside in [
+            Beside::Picture,
+            Beside::Lines,
+            Beside::Renderer(0x5601),
+            Beside::Renderer(0x9601),
+            Beside::Renderer(0x1601),
+            Beside::Break(0x1000),
+            Beside::Break(0x3000),
+            Beside::Scu,
+            Beside::SlaveRead,
+            Beside::OwnStore,
+            Beside::Lock,
+            Beside::OwnAccess,
+        ] {
+            let mode = match beside {
+                Beside::Renderer(mode) => mode,
+                _ => 0x5601,
+            };
+            let second = matches!(beside, Beside::SlaveRead | Beside::OwnStore);
+            let shown = matches!(
+                beside,
+                Beside::Picture | Beside::Lines | Beside::Renderer(_)
+            );
+            // The units taken whole, the slices that found the other
+            // activity standing beside the unfinished block, and the lit
+            // dots of the pictures.
+            let (mut whole, mut beside_block, mut dots) = (0, 0, 0);
+            for line in [100, 262] {
+                for offset in [0, 1291] {
+                    // The words go to the bitmap's row under the beam, or
+                    // from its end back.
+                    let first = if shown {
+                        let (row, dot) = (u32::from(line) % 224, (offset / 4 + 30) % 448);
+                        let first = row * 1024 + 2 * dot;
+                        first
+                            + if mode & 0xC000 == 0x8000 {
+                                2 * (WORDS - 1)
+                            } else {
+                                0
+                            }
+                    } else {
+                        0x100
+                    };
+                    let make = |single| {
+                        let mut bus = Bus::default();
+                        match beside {
+                            Beside::Lines => bus.set_fast_video(true),
+                            Beside::Renderer(_) => assert!(bus.enable_video_transport(true)),
+                            _ => {}
+                        }
+                        bus.set_fast_running(true);
+                        bus.set_slave_enabled(second);
+                        bus.lean_units = true;
+                        bus.transactions.single_dma_beat = single;
+                        bus.dmac_read_tail = true;
+                        bus.transactions.dmac_write_wait_enabled = true;
+                        bus.skip_blocked_local_dma_write = true;
+                        for chip in &mut bus.onchip[..1 + usize::from(second)] {
+                            // CS3 as the BIOS leaves it.
+                            chip.write32(BSC + 4, 0xA55A_00BC).unwrap();
+                            chip.write32(BSC + 8, 0xA55A_0000).unwrap();
+                            chip.write32(BSC, 0xA55A_03F1).unwrap();
+                            chip.write32(BSC + 12, 0xA55A_0048).unwrap();
+                            chip.write32(BSC + 24, 0xA55A_0036).unwrap();
+                            chip.write32(BSC + 20, 0xA55A_0000).unwrap();
+                            chip.write32(BSC + 16, 0xA55A_0008).unwrap();
+                        }
+                        // NBG0 is an opaque bitmap of 32,768 colours from
+                        // the start of VRAM, read in two timings of a line;
+                        // the others are the CPU's.
+                        bus.write16(VDP2, 0x8000).unwrap();
+                        bus.write16(VDP2 + 0x20, 0x0101).unwrap();
+                        bus.write16(VDP2 + 0x28, 0x0032).unwrap();
+                        bus.write16(VDP2 + 0xF8, 7).unwrap();
+                        bus.write16(VDP2 + 0x78, 1).unwrap();
+                        bus.write16(VDP2 + 0x7C, 1).unwrap();
+                        for bank in 0..4 {
+                            let cycles = if shown { 0x4444 } else { 0x0E0E };
+                            bus.write16(VDP2 + 0x10 + 4 * bank, cycles).unwrap();
+                            bus.write16(VDP2 + 0x12 + 4 * bank, 0xEEEE).unwrap();
+                        }
+                        for j in 0..WORDS {
+                            bus.write16(HIGH_BLOCK + j * 2, 0x2401 + j as u16).unwrap();
+                        }
+                        while bus.raster.fields == 0 {
+                            bus.fast_advance(64).unwrap();
+                        }
+                        while bus.raster.line != line {
+                            bus.fast_advance(1).unwrap();
+                        }
+                        if offset != 0 {
+                            bus.fast_advance(offset).unwrap();
+                        }
+                        if let Beside::Break(control) = beside {
+                            bus.onchip[0].write32(UBC, HIGH_BLOCK + 40).unwrap();
+                            bus.onchip[0].write32(UBC + 4, 0).unwrap();
+                            bus.onchip[0].write16(UBC + 8, 0xA4).unwrap();
+                            bus.onchip[0].write16(UBC + 0x38, control).unwrap();
+                        }
+                        for (at, value) in [
+                            (0, HIGH_BLOCK),
+                            (4, VRAM + first),
+                            (8, WORDS),
+                            (12, mode),
+                            (0x30, 1),
+                        ] {
+                            bus.onchip[0].write32(DMAC + at, value).unwrap();
+                        }
+                        bus
+                    };
+                    for slices in [&[1, 4, 11, 32, 128, 2, 7, 256][..], &[16], &[64]] {
+                        let at = format!("{beside:x?} line {line} offset {offset} {slices:?}");
+                        let (mut candidate, mut reference) = (make(false), make(true));
+                        let mut renderers = [Renderer::default(), Renderer::default()];
+                        let follow = |bus: &mut Bus, renderer: &mut Renderer| {
+                            for chunk in bus.take_video_chunks() {
+                                renderer.replay_bytes(&chunk).unwrap();
+                            }
+                        };
+                        let count = |bus: &Bus| bus.onchip[0].read32(DMAC + 8).unwrap();
+                        let mut pending = [false; 2];
+                        // Some slices after the block, for what it leaves.
+                        let (mut step, mut after) = (0u32, 40);
+                        while after != 0 {
+                            assert!(step < 40_000, "{at}");
+                            after -= u32::from(count(&reference) == 0);
+                            let clocks = slices[step as usize % slices.len()];
+                            step += 1;
+                            let before = candidate.transactions.dmac_word_units;
+                            for (k, bus) in [&mut candidate, &mut reference].into_iter().enumerate()
+                            {
+                                let scheduled = match beside {
+                                    Beside::SlaveRead if pending[k] || step % 7 == 0 => {
+                                        Some(Processor::Slave)
+                                    }
+                                    Beside::OwnStore if pending[k] || step % 7 == 0 => {
+                                        Some(Processor::Master)
+                                    }
+                                    _ => None,
+                                };
+                                if let Some(processor) = scheduled {
+                                    let result = {
+                                        let mut memory = bus.replay_cpu(processor);
+                                        if processor == Processor::Slave {
+                                            memory.read8(HIGH_WRAM + 0x800).map(|_| ())
+                                        } else {
+                                            memory.write16(VRAM + 0x2_0000, 0x1234)
+                                        }
+                                    };
+                                    pending[k] = result == Err(BusError::Pending);
+                                    if !pending[k] {
+                                        bus.finish_cpu_transaction(processor);
+                                    }
+                                }
+                                match (beside, step % 61) {
+                                    (Beside::Scu, 30) => {
+                                        for (register, value) in [
+                                            (0, HIGH_WRAM + 0x1000),
+                                            (4, VRAM + 0x3_0000),
+                                            (8, 16),
+                                            (12, 0x101),
+                                            (20, 7),
+                                            (16, 0x101),
+                                        ] {
+                                            bus.write32(crate::scu::SCU + register, value).unwrap();
+                                        }
+                                    }
+                                    (Beside::Lock, 14) => {
+                                        bus.transactions.lock = Some(Processor::Master);
+                                    }
+                                    (Beside::Lock, 33) => bus.transactions.lock = None,
+                                    (Beside::OwnAccess, 20) => {
+                                        bus.onchip[0].write32(DMAC + 0x30, 0).unwrap();
+                                    }
+                                    (Beside::OwnAccess, 31) => {
+                                        let mut cpu = bus.for_cpu(Processor::Master);
+                                        cpu.write16(VRAM + 0x3_0000, 0xBEEF).unwrap();
+                                        cpu.read16(LOW_WRAM + 0x100).unwrap();
+                                        bus.onchip[0].write32(DMAC + 0x30, 1).unwrap();
+                                    }
+                                    _ => {}
+                                }
+                                if beside == Beside::OwnAccess && step == 1 {
+                                    let mut cpu = bus.for_cpu(Processor::Master);
+                                    cpu.write16(VRAM + 0x3_0000, 0xBEEF).unwrap();
+                                    cpu.read16(LOW_WRAM + 0x100).unwrap();
+                                }
+                            }
+                            if count(&candidate) != 0 {
+                                let t = &candidate.transactions;
+                                beside_block += u32::from(match beside {
+                                    Beside::Break(_) => candidate.onchip[0].monitors_external_bus(),
+                                    Beside::Scu => candidate.scu.dma_pending(),
+                                    Beside::SlaveRead => pending[0],
+                                    Beside::OwnStore => {
+                                        t.writes[0].is_some() || t.internal[0].is_some()
+                                    }
+                                    Beside::Lock => t.lock.is_some(),
+                                    Beside::OwnAccess => candidate.cpu_bus_clocks[0].get() != 0,
+                                    _ => false,
+                                });
+                            }
+                            for (bus, renderer) in [&mut candidate, &mut reference]
+                                .into_iter()
+                                .zip(&mut renderers)
+                            {
+                                bus.fast_advance(clocks).unwrap();
+                                follow(bus, renderer);
+                            }
+                            whole += candidate.transactions.dmac_word_units - before;
+                            let at = format!("{at} step {step}");
+                            let video = matches!(beside, Beside::Picture | Beside::Lines);
+                            for ((name, a), (_, b)) in state(&mut candidate, video)
+                                .iter()
+                                .zip(&state(&mut reference, video))
+                            {
+                                assert!(a == b, "{at}: {name}");
+                            }
+                            assert!(candidate.vdp2.vram == reference.vdp2.vram, "{at}");
+                            if let Beside::Renderer(_) = beside {
+                                assert!(renderers[0].vram() == renderers[1].vram(), "{at}");
+                                assert!(renderers[0].vram() == &candidate.vdp2.vram[..], "{at}");
+                            }
+                        }
+                        assert_eq!(reference.transactions.dmac_word_units, 0, "{at}");
+                        assert_eq!(count(&candidate), 0, "{at}");
+                        // The picture two fields on, and the video chips.
+                        let field = reference.raster.fields;
+                        while reference.raster.fields < field + 2 {
+                            for (bus, renderer) in [&mut candidate, &mut reference]
+                                .into_iter()
+                                .zip(&mut renderers)
+                            {
+                                bus.fast_advance(1024).unwrap();
+                                follow(bus, renderer);
+                            }
+                        }
+                        let [a, b] = if let Beside::Renderer(_) = beside {
+                            [&renderers[0], &renderers[1]].map(Renderer::framebuffer)
+                        } else {
+                            [&candidate, &reference].map(|bus| {
+                                bus.queued_framebuffer()
+                                    .unwrap_or_else(|| bus.vdp2.scanout(&bus.vdp1))
+                            })
+                        };
+                        assert!(a == b, "{at}: picture");
+                        dots += a.map_or(0, |picture| lit(&picture));
+                        for ((name, a), (_, b)) in state(&mut candidate, true)
+                            .iter()
+                            .zip(&state(&mut reference, true))
+                        {
+                            assert!(a == b, "{at}: {name} two fields on");
+                        }
+                    }
+                }
+            }
+            // Units were taken whole in every case, each activity stood
+            // beside the block, and a followed picture showed the words.
+            let at = format!("{beside:x?}: {whole} whole, {beside_block} beside, {dots} dots");
+            assert_eq!(whole > 0, beside != Beside::Break(0x3000), "{at}");
+            assert_eq!(
+                beside_block > 0,
+                !shown && beside != Beside::Break(0x1000),
+                "{at}"
+            );
+            assert!(dots > 0 || !matches!(beside, Beside::Renderer(_)), "{at}");
         }
     }
 
