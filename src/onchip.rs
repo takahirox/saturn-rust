@@ -244,6 +244,34 @@ impl OnChip {
             })
             .sum()
     }
+    /// Time one word unit on `plan`: the clocks of its read and of its
+    /// write. `device` gives the clocks the destination makes the write
+    /// wait after the BSC's own waits, which extend the access as
+    /// `add_external_wait_clocks` does. With `claim` the unit's first beat
+    /// on the shared bus takes the bus back, as `Bus::claim_external_bus`
+    /// does before that beat's grant. The caller commits the plan only if
+    /// the unit is taken.
+    pub(crate) fn plan_dmac_word(
+        &self,
+        plan: &BusProtocol,
+        src: u32,
+        dst: u32,
+        mut claim: bool,
+        device: impl FnOnce(u32) -> u32,
+    ) -> (u32, u32) {
+        let mut time = |address, write| {
+            if claim && plan.0.shared_access(address) {
+                plan.0.release_shared_bus();
+                claim = false;
+            }
+            plan.0.access_timing(address, 2, write, true, true)
+        };
+        let (read, read_waits) = time(src, false);
+        let (write, waits) = time(dst, true);
+        let extra = device(waits);
+        plan.0.extend_access(extra);
+        (read + read_waits, write + waits + extra)
+    }
     /// The bus protocol state that timing an external access changes, to
     /// take back accesses that were timed and then not made.
     pub(crate) fn bus_protocol(&self) -> BusProtocol {
