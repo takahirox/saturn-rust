@@ -89,11 +89,13 @@ fn read(path: &str) -> std::io::Result<Vec<u8>> {
         // this `File` from closing it, and a number that is not open only
         // makes the read fail.
         let file = ManuallyDrop::new(unsafe { fs::File::from_raw_fd(number.into()) });
-        let mut bytes = vec![0; file.metadata()?.len() as usize];
+        // One byte more than the length says, at which the end is found
+        // without the buffer, a whole disc, being made anew to look for it.
+        let mut bytes = vec![0; file.metadata()?.len() as usize + 1];
         let mut filled = 0;
         loop {
             if filled == bytes.len() {
-                // Room to find the end, or what a length of 0 did not tell.
+                // Longer than its length said, as where that is 0.
                 bytes.resize(filled + (1 << 16), 0);
             }
             match file.read_at(&mut bytes[filled..], filled as u64) {
@@ -364,6 +366,9 @@ mod tests {
                 scope.spawn(|| assert!(read(&name).unwrap() == long));
             }
         });
+        // A file whose length is known is not made anew to find its end:
+        // that would hold a disc twice.
+        assert!(read(&name).unwrap().capacity() <= long.len() + 1);
         drop(file);
         fs::remove_file(&path).unwrap();
         assert!(read("fd:").is_err());

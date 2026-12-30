@@ -242,8 +242,9 @@ public final class PlayerActivity extends NativeActivity {
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                // The page reads the media and the insets itself when its
-                // script starts; an event before that tells it nothing new.
+                // The page reads the media, the last problem and the insets
+                // itself when its script starts; of the library's events
+                // before that, only a `problem` would be news, and is lost.
                 if (page != null) {
                     page.evaluateJavascript("window.hostEvent&&hostEvent(" + JSONObject.quote(event) + ")", null);
                 }

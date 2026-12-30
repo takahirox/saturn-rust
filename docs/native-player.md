@@ -372,8 +372,8 @@ What differs from the desktop:
 - The disc is read into memory whole, as on the desktop, by the board
   thread; one put into a running console by a thread of its own, beside
   the machine. A chosen file is read by position, so that two threads may
-  read one descriptor. Through the emulator's shared storage a 453 MB disc took 10–35 s
-  before the first field.
+  read one descriptor. Through the emulator's shared storage a 453 MB disc
+  took 10–35 s before the first field.
 - The screen is kept on while a machine runs.
 
 ### Build
@@ -416,9 +416,10 @@ picture fills the height between the pads and More opens the panel.
 - While the console runs, the Disc slot has Open cover and Close cover.
   With the cover open, Insert puts another disc in and Clear takes the disc
   out; the console sees the change when the cover is closed. With the cover
-  closed both are disabled, as in the browser player. A disc whose file is
-  still being opened or read when the cover is closed again is not put in:
-  the slot says that the change waits for the next reset.
+  closed both are disabled, as in the browser player. The cover cannot be
+  closed while a disc is read. A disc that reaches a console whose cover is
+  closed, as one chosen in the moment Play is pressed, is not put in: the
+  slot says that the change waits for the next reset.
 - Play and Pause; Reset starts the console again from the chosen files.
   Clearing the BIOS switches the console off. A BIOS chosen while it runs
   is used from the next reset.
@@ -868,11 +869,14 @@ paths that run most.
   permission survives a restart of the phone; a disc too large for the
   phone's memory, which is read whole; the program ended by the system
   while the picker is in front (the kept and the new choice are then
-  opened one after the other; not run); a cover closed while a disc is
-  read, and a disc whose file cannot be read (both by reading the code);
-  a start that ends by itself while Reset is pressed; a provider that hands out a pipe, which can be read once; what a person makes of the library's own
-  failure messages, which are passed on as they are. Every file a person
-  chooses stays open until the program ends.
+  opened one after the other; not run); a provider that does not answer,
+  behind whose file the next choice waits; a disc chosen in the moment
+  Play is pressed, and a disc whose file cannot be read (the page's script
+  was run with those events outside the program, not the program); a
+  start that ends by itself while Reset is pressed; a provider that hands
+  out a pipe, which can be read once; what a person makes of the library's
+  own failure messages, which are passed on as they are. Every file a
+  person chooses stays open until the program ends.
 - On a phone: sound latency as a person has it, touch with real fingers
   and more than one at once, a real pad, more titles than the two above,
   a phone that is not charging, another phone.
@@ -892,8 +896,9 @@ paths that run most.
   emulated time, is behind by the time spent away afterwards, as after a
   pause on the desktop.
 - A measurement run ended while the disc is still being read: the
-  activity's thread waits for the board, which reads the whole disc first (10 to 35 seconds
-  on the emulator), and the system may call that unresponsive.
+  activity's thread waits for the board, which reads the whole disc first
+  (10 to 35 seconds on the emulator), and the system may call that
+  unresponsive.
 - After every run the log has a few lines `Ignoring spurious JVM callback
   after last activity reference was dropped!` from the glue: the activity
   is closed by returning from `android_main`, and its last events arrive

@@ -134,7 +134,9 @@ window.hostEvent = line => {
       break;
     }
     case "disc":
+      // Every choice is answered: `kept` by a console that is off.
       discBusy = false;
+      if (rest === "kept") break;
       if (rest === "ready") drive = media.disc;
       else if (rest.startsWith("failed")) {
         // The next start gets no bad file, and the drive what the slot says.
@@ -145,9 +147,11 @@ window.hostEvent = line => {
     case "chosen":
       readMedia();
       if (rest === "disc") {
-        // The library reads it for a console that is on, and answers.
-        if (machine !== "off") discBusy = true;
-        else if (startWithDisc && media.disc) start();
+        // The library answers: a console that is on reads the disc first.
+        // Whether it was on when the choice reached it is its to say, not
+        // this page's, which may have asked for a start in between.
+        discBusy = true;
+        if (machine === "off" && startWithDisc && media.disc) start();
       } else if (machine !== "off") biosWaits = true;
       startWithDisc = false;
       break;

@@ -43,7 +43,10 @@ use std::{
     path::Path,
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering::Relaxed},
+        atomic::{
+            AtomicBool,
+            Ordering::{Relaxed, SeqCst},
+        },
     },
     thread,
 };
@@ -500,7 +503,7 @@ struct Run {
     running: Arc<AtomicBool>,
     /// The activity has been told so.
     told: bool,
-    board: thread::JoinHandle<Result<Report, String>>,
+    board: thread::JoinHandle<Result<(), String>>,
     /// The device's stream stays on the activity's thread.
     output: Option<audio::Output>,
 }
@@ -550,10 +553,18 @@ impl Run {
                     .machine()
                     .map_err(|error| error.to_string())
                     .and_then(|machine| {
+                        // `stop` either sees this or has set `quit` before.
+                        running.store(true, SeqCst);
+                        if controls.quit.load(SeqCst) {
+                            // Given up while it read: nothing is shown,
+                            // played or saved, and a newer run's save file
+                            // is not this one's to write.
+                            return Ok(());
+                        }
                         eprintln!("saturn: the machine is running");
-                        running.store(true, Relaxed);
                         waker.wake();
                         player::run(machine, command.options.clone(), controls, display, sound)
+                            .map(|_| ())
                     })
             }
         })?;
@@ -570,15 +581,15 @@ impl Run {
 
     /// End the machine, which writes its save file, and say how it went.
     fn stop(self) -> Result<(), String> {
-        self.controls.quit.store(true, Relaxed);
-        if !self.running.load(Relaxed) && !self.done.load(Relaxed) {
+        self.controls.quit.store(true, SeqCst);
+        if !self.running.load(SeqCst) && !self.done.load(Relaxed) {
             // Still reading its disc, which may take long and cannot be
             // interrupted: the thread is left to find `quit` when it is
-            // through. It has no machine yet and so nothing to save.
+            // through, and ends there without running its machine.
             return Ok(());
         }
         match self.board.join() {
-            Ok(result) => result.map(|_| ()),
+            Ok(result) => result,
             Err(_) => Err("The board thread panicked".to_string()),
         }
     }
@@ -602,9 +613,11 @@ impl Run {
 /// `quit`.
 ///
 /// Events: `ready`; `running <name>`; `stopped <name>`, with the error
-/// after it if there was one; `disc ready` when the drive took the change,
-/// `disc refused` when its cover was closed, `disc failed <error>` when the
-/// file could not be read; `problem <text>`; `back` and `space` for those
+/// after it if there was one; for every `disc`, `disc kept` where no
+/// console is on, `disc ready` when the drive took the change, `disc
+/// refused` when its cover was closed, or `disc failed <error>` when the
+/// file could not be read (a console that has ended meanwhile answers
+/// nothing); `problem <text>`; `back` and `space` for those
 /// keys, which the page acts on.
 fn session(app: &AndroidApp, directory: &Path, pipes: &str) -> Result<(), Failure> {
     use std::{
@@ -696,6 +709,10 @@ fn session(app: &AndroidApp, directory: &Path, pipes: &str) -> Result<(), Failur
                 "bios" => bios = (!rest.is_empty()).then(|| rest.to_string()),
                 "disc" => {
                     disc = (!rest.is_empty()).then(|| rest.to_string());
+                    if run.is_none() {
+                        // Every `disc` is answered: the page waits for it.
+                        tell("disc kept");
+                    }
                     if let Some(run) = &run {
                         // Read beside the machine, which goes on meanwhile.
                         let (name, controls) = (disc.clone(), run.controls.clone());
@@ -720,6 +737,10 @@ fn session(app: &AndroidApp, directory: &Path, pipes: &str) -> Result<(), Failur
                                         .unwrap()
                                         .push(Live::Disc(media, answer));
                                 }
+                                // A run that has ended meanwhile has no
+                                // drive to tell of: the file may no longer
+                                // be the one chosen.
+                                Err(_) if controls.quit.load(Relaxed) => (),
                                 Err(error) => say(format!("told disc failed {error}")),
                             }
                         })?;
