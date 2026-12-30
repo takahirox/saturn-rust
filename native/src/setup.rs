@@ -2,16 +2,18 @@
 //! line, and the same words read from a file on Android.
 //!
 //! ```text
-//! <bios> <disc.cue|disc.chd|disc.iso> [options]
+//! <bios> [<disc.cue|disc.chd|disc.iso>] [options]
 //! ```
+//!
+//! Without a disc the console starts with its drive empty.
 //!
 //! `--save <file>` keeps the console's backup memory and clock in that file;
 //! without it nothing is stored and the console starts new every time.
 //!
-//! Where the program was handed its files open, as the Android activity
-//! hands over what a person chose, `fd:<n>` in place of a name is the open
-//! descriptor `n`. A disc given so is a CHD or an ISO image, told apart by
-//! its first bytes.
+//! Where the program holds its files open, as the Android activity holds
+//! what a person chose, `fd:<n>` in place of a name is the open descriptor
+//! `n`. A disc given so is a CHD or an ISO image, told apart by its first
+//! bytes.
 //!
 //! Options for measurements:
 //!
@@ -53,13 +55,17 @@ pub type Failure = Box<dyn std::error::Error>;
 /// What the words asked for.
 pub struct Command {
     pub bios: String,
-    pub disc: String,
+    pub disc: Option<String>,
     pub options: Options,
     /// The lean SH-2 tier, the browser player's default.
     pub lean: bool,
     pub mute: bool,
     pub volume: f32,
     pub report: Option<String>,
+    /// The local date and time the console's clock starts at, as
+    /// `Machine::smpc_rtc_snapshot` takes them; `None` leaves the clock as
+    /// the save file has it. No option names it: the Android activity does.
+    pub clock: Option<[u32; 8]>,
 }
 
 /// A file's bytes. `fd:<n>` is a descriptor this process holds: it is read
@@ -71,7 +77,9 @@ fn read(path: &str) -> std::io::Result<Vec<u8>> {
         let number = number
             .parse::<u16>()
             .map_err(|_| std::io::Error::other(format!("{path} names no descriptor")))?;
-        // The descriptor stays its owner's: it is not closed here.
+        // SAFETY: the descriptor stays its owner's. `ManuallyDrop` keeps
+        // this `File` from closing it, and a number that is not open only
+        // makes the read fail.
         let mut file = ManuallyDrop::new(unsafe { fs::File::from_raw_fd(number.into()) });
         // A pipe cannot be set back and has not been read from yet.
         let _ = file.rewind();
@@ -85,7 +93,8 @@ fn read(path: &str) -> std::io::Result<Vec<u8>> {
 /// The first bytes of a CHD file.
 const CHD: &[u8] = b"MComprHD";
 
-fn media(path: &str) -> Result<Media, Failure> {
+/// The disc in the file of that name.
+pub fn media(path: &str) -> Result<Media, Failure> {
     if path.starts_with("fd:") {
         let bytes = read(path)?;
         return Ok(if bytes.starts_with(CHD) {
@@ -206,8 +215,9 @@ pub fn parse(mut arguments: impl Iterator<Item = String>) -> Result<Command, Fai
             _ => paths.push(argument),
         }
     }
-    let Ok([bios, disc]) = <[String; 2]>::try_from(paths) else {
-        return Err("Usage: saturn-native <bios> <disc.cue|disc.chd|disc.iso> [options]".into());
+    let mut paths = paths.into_iter();
+    let (Some(bios), disc, None) = (paths.next(), paths.next(), paths.next()) else {
+        return Err("Usage: saturn-native <bios> [<disc.cue|disc.chd|disc.iso>] [options]".into());
     };
     // Per-field times are kept for a run of a set length only.
     options.report = options.fields.is_some();
@@ -219,6 +229,7 @@ pub fn parse(mut arguments: impl Iterator<Item = String>) -> Result<Command, Fai
         mute,
         volume,
         report,
+        clock: None,
     })
 }
 
@@ -233,7 +244,14 @@ impl Command {
         if let Some((path, written)) = &mut self.options.save {
             *written = player::restore(&mut machine, path)?;
         }
-        machine.mount_media(media(&self.disc)?);
+        if let Some(clock) = &self.clock {
+            // What else the console's battery keeps stays as restored.
+            let snapshot = machine.smpc_rtc_snapshot(clock)?;
+            machine.restore_smpc_battery(&snapshot, 0)?;
+        }
+        if let Some(disc) = &self.disc {
+            machine.mount_media(media(disc)?);
+        }
         machine
             .reset(Boot::ExternalBios(&read(&self.bios)?))
             .map_err(|error| format!("{error:?}"))?;
@@ -248,6 +266,40 @@ impl Command {
 mod tests {
     use super::*;
     use std::{io::Write, os::fd::AsRawFd};
+
+    fn words(text: &str) -> impl Iterator<Item = String> {
+        text.split(' ').map(String::from)
+    }
+
+    #[test]
+    fn a_disc_is_not_needed() {
+        let command = parse(words("bios.bin --fields 3")).unwrap();
+        assert_eq!((command.bios.as_str(), command.disc), ("bios.bin", None));
+        let command = parse(words("bios.bin disc.chd")).unwrap();
+        assert_eq!(command.disc.as_deref(), Some("disc.chd"));
+        assert!(parse(words("--fields 3")).is_err());
+        assert!(parse(words("bios.bin disc.chd other.chd")).is_err());
+    }
+
+    #[test]
+    fn a_console_starts_with_its_drive_empty_and_its_clock_set() {
+        // A BIOS of the right length, never run.
+        let path = std::env::temp_dir().join(format!("saturn-native-bios-{}", std::process::id()));
+        fs::write(&path, vec![0u8; 512 * 1024]).unwrap();
+        let mut command = parse([path.to_str().unwrap().to_string()].into_iter()).unwrap();
+        let unset = command.machine().unwrap().export_smpc_battery();
+        command.clock = Some([2026, 12, 31, 4, 23, 59, 58, 500]);
+        let set = command.machine().unwrap().export_smpc_battery();
+        assert_ne!(set, unset);
+        // The same time again gives the same clock; another does not.
+        assert_eq!(command.machine().unwrap().export_smpc_battery(), set);
+        command.clock = Some([2026, 12, 31, 4, 23, 59, 59, 500]);
+        assert_ne!(command.machine().unwrap().export_smpc_battery(), set);
+        // No thirteenth month.
+        command.clock = Some([2026, 13, 31, 4, 23, 59, 58, 500]);
+        assert!(command.machine().is_err());
+        fs::remove_file(&path).unwrap();
+    }
 
     #[test]
     fn a_descriptor_is_read_from_its_start_each_time_and_left_open() {

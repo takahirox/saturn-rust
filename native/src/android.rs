@@ -2,14 +2,16 @@
 //! runs [`android_main`] on a thread of its own, which takes the desktop's
 //! main thread's part: the window, the input and the sound device.
 //!
-//! There is no command line. The options are in the desktop's syntax; a
-//! word with spaces is put in double quotes. The activity's Java part
-//! (`native/android/java`) leaves them in the environment variable
-//! `SATURN_ARGUMENTS` when it was started with files a person chose, which
-//! it hands over open (`fd:<n>`, see `setup.rs`). Otherwise, as for a
-//! measurement started over `adb`, they are read from `args.txt` in the
-//! program's external files directory
-//! (`/sdcard/Android/data/<package>/files`). File names are taken from that
+//! There is no command line. Started by a person, the activity's Java part
+//! (`native/android/java`) draws the player's controls over the window and
+//! tells this library what they ask for, line by line through a pipe
+//! ([`session`]); the files a person chose are named by the descriptors the
+//! activity holds open (`fd:<n>`, see `setup.rs`).
+//!
+//! Started for a measurement over `adb`, the options are read from
+//! `args.txt` in the program's external files directory
+//! (`/sdcard/Android/data/<package>/files`), in the desktop's syntax; a word
+//! with spaces is put in double quotes. File names are taken from that
 //! directory. The report is written to `report.json` there, or where
 //! `--report` says; a run that fails writes `{"error": ...}` to the same
 //! file instead (to `report.json` if the arguments could not be read).
@@ -26,7 +28,7 @@
 //! - Back ends the run and writes the report.
 use crate::{
     audio,
-    player::{self, Controls, Display, Report, Target, Video},
+    player::{self, Controls, Display, Live, Report, Target, Video},
     setup::{self, Failure},
 };
 use android_activity::{
@@ -47,8 +49,11 @@ use std::{
 };
 
 const ARGUMENTS: &str = "args.txt";
-/// Set by `PlayerActivity` before this library is loaded.
-const ENVIRONMENT: &str = "SATURN_ARGUMENTS";
+/// Set by `PlayerActivity` before this library is loaded, when a person
+/// started it: the two descriptors of [`session`].
+const CONTROL: &str = "SATURN_CONTROL";
+/// A person's save file, in the external files directory.
+const SAVE: &str = "console.sav";
 const REPORT: &str = "report.json";
 
 /// The pad's bits, as `Machine::set_buttons` takes them.
@@ -192,16 +197,215 @@ fn surface(
     Ok((surface, copies.then_some(size)))
 }
 
-/// Run what the arguments ask for until its fields are done, Back is pressed
+/// What lasts from one run to the next: the activity's window with the
+/// surface on it, and the keys and fingers that are down.
+struct Front<'a> {
+    app: &'a AndroidApp,
+    instance: Option<wgpu::Instance>,
+    /// Whether the pictures go to the window.
+    windowed: bool,
+    target: Arc<Target>,
+    /// The system's window, kept while a surface is on it.
+    window: Option<NativeWindow>,
+    keys: u32,
+    fingers: HashMap<i32, u32>,
+    /// Buttons held on what the activity draws over the window.
+    held: u32,
+    hidden: bool,
+    destroyed: bool,
+    /// Back was pressed and nobody has acted on it yet.
+    back: bool,
+    failure: Option<String>,
+}
+
+impl<'a> Front<'a> {
+    fn new(app: &'a AndroidApp, instance: Option<wgpu::Instance>, windowed: bool) -> Self {
+        Self {
+            app,
+            instance,
+            windowed,
+            target: Arc::new(Target::default()),
+            window: None,
+            keys: 0,
+            fingers: HashMap::new(),
+            held: 0,
+            hidden: false,
+            destroyed: false,
+            back: false,
+            failure: None,
+        }
+    }
+
+    /// Wait for the activity's next events, or for a wake, and answer them.
+    /// `controls` are the running machine's, or nobody's; `output` is its
+    /// sound device.
+    fn pump(&mut self, controls: &Controls, output: Option<&audio::Output>) {
+        let app = self.app;
+        app.poll_events(None, |event| {
+            let PollEvent::Main(event) = event else {
+                return;
+            };
+            match event {
+                MainEvent::InitWindow { .. } => {
+                    let (Some(instance), Some(native)) = (&self.instance, app.native_window())
+                    else {
+                        return;
+                    };
+                    if !self.windowed {
+                        return;
+                    }
+                    match surface(instance, &native) {
+                        Ok((surface, size)) => {
+                            eprintln!(
+                                "saturn: a window of {} by {}",
+                                native.width(),
+                                native.height()
+                            );
+                            self.target.replace(Some(surface), size);
+                            self.window = Some(native);
+                        }
+                        Err(error) => self.failure = Some(error),
+                    }
+                }
+                MainEvent::TerminateWindow { .. } => {
+                    // The surface goes before its window does.
+                    self.target.replace(None, None);
+                    self.window = None;
+                    eprintln!("saturn: the window is gone");
+                }
+                MainEvent::WindowResized { .. } => {
+                    // A new surface on the same window: the old one is
+                    // dropped first, and its size is read again.
+                    if let (Some(instance), Some(native)) = (&self.instance, &self.window) {
+                        self.target.replace(None, None);
+                        match surface(instance, native) {
+                            Ok((surface, size)) => self.target.replace(Some(surface), size),
+                            Err(error) => self.failure = Some(error),
+                        }
+                    }
+                }
+                MainEvent::Pause => {
+                    eprintln!("saturn: paused");
+                    self.hidden = true;
+                    controls.hidden.store(true, Relaxed);
+                    // Fingers and keys that were down are not seen coming up.
+                    self.fingers.clear();
+                    (self.keys, self.held) = (0, 0);
+                    controls.buttons.store(0, Relaxed);
+                    controls.fast.store(false, Relaxed);
+                    if let Some(Err(error)) = output.map(|output| output.play(false)) {
+                        eprintln!("saturn: sound: {error}");
+                    }
+                }
+                // Also the first event of an activity, with nothing to undo.
+                MainEvent::Resume { .. } if self.hidden => {
+                    eprintln!("saturn: resumed");
+                    if let Some(Err(error)) = output.map(|output| output.play(true)) {
+                        eprintln!("saturn: sound: {error}");
+                    }
+                    self.hidden = false;
+                    controls.hidden.store(false, Relaxed);
+                }
+                MainEvent::Destroy => self.destroyed = true,
+                _ => (),
+            }
+        });
+        let size = self
+            .window
+            .as_ref()
+            .map(|window| (window.width() as f32, window.height() as f32));
+        if let Ok(mut events) = app.input_events_iter() {
+            while events.next(|event| match event {
+                InputEvent::KeyEvent(event) => {
+                    let pressed = event.action() == KeyAction::Down;
+                    match event.key_code() {
+                        Keycode::Back if pressed && event.repeat_count() == 0 => self.back = true,
+                        Keycode::Back => (),
+                        Keycode::Space if pressed && event.repeat_count() == 0 => {
+                            controls.paused.fetch_xor(true, Relaxed);
+                        }
+                        Keycode::Space => (),
+                        Keycode::Tab => controls.fast.store(pressed, Relaxed),
+                        key if button(key) == 0 => return InputStatus::Unhandled,
+                        key if pressed => self.keys |= button(key),
+                        key => self.keys &= !button(key),
+                    }
+                    InputStatus::Handled
+                }
+                InputEvent::MotionEvent(event) => {
+                    // A pad's stick or direction axis is a motion too, with
+                    // axis values for a position and no end: it is left to
+                    // the system, which turns a direction axis into
+                    // direction keys.
+                    if !matches!(
+                        event.source(),
+                        Source::Touchscreen | Source::Stylus | Source::BluetoothStylus
+                    ) {
+                        return InputStatus::Unhandled;
+                    }
+                    let Some((width, height)) = size else {
+                        return InputStatus::Unhandled;
+                    };
+                    match event.action() {
+                        MotionAction::Down | MotionAction::PointerDown | MotionAction::Move => {
+                            for pointer in event.pointers() {
+                                let buttons = touch(pointer.x(), pointer.y(), width, height);
+                                self.fingers.insert(pointer.pointer_id(), buttons);
+                            }
+                        }
+                        MotionAction::PointerUp => {
+                            let lifted = event.pointer_at_index(event.pointer_index());
+                            self.fingers.remove(&lifted.pointer_id());
+                        }
+                        MotionAction::Up | MotionAction::Cancel => self.fingers.clear(),
+                        _ => return InputStatus::Unhandled,
+                    }
+                    InputStatus::Handled
+                }
+                _ => InputStatus::Unhandled,
+            }) {}
+        }
+        self.press(controls);
+    }
+
+    /// Give the machine the buttons that are down now.
+    fn press(&self, controls: &Controls) {
+        let buttons = self
+            .fingers
+            .values()
+            .fold(self.keys | self.held, |all, finger| all | finger);
+        if controls.buttons.swap(buttons, Relaxed) != buttons {
+            eprintln!("saturn: buttons {buttons:04x}");
+        }
+    }
+
+    /// Before the window goes: the surface goes first, and the video thread
+    /// shows no more on it.
+    fn close(&mut self) {
+        self.target.replace(None, None);
+        self.window = None;
+    }
+}
+
+/// Sets the flag and wakes the activity's thread when the board's thread
+/// ends, also when it panics: the activity is not left showing a still
+/// picture that nothing can end.
+struct Finished(Arc<AtomicBool>, AndroidAppWaker);
+
+impl Drop for Finished {
+    fn drop(&mut self) {
+        self.0.store(true, Relaxed);
+        self.1.wake();
+    }
+}
+
+/// Run what `args.txt` asks for until its fields are done, Back is pressed
 /// or the activity is destroyed. Returns the report and where it goes.
 fn play(app: &AndroidApp, directory: &Path, report: &mut String) -> Result<String, Failure> {
     // File names in the arguments are this directory's.
     std::env::set_current_dir(directory)?;
-    let text = match std::env::var(ENVIRONMENT) {
-        Ok(text) => text,
-        Err(_) => fs::read_to_string(ARGUMENTS)
-            .map_err(|error| format!("{}: {error}", directory.join(ARGUMENTS).display()))?,
-    };
+    let text = fs::read_to_string(ARGUMENTS)
+        .map_err(|error| format!("{}: {error}", directory.join(ARGUMENTS).display()))?;
     let mut command = setup::parse(words(&text).into_iter())?;
     let options = command.options.clone();
     if let Some(name) = command.report.take() {
@@ -231,26 +435,17 @@ fn play(app: &AndroidApp, directory: &Path, report: &mut String) -> Result<Strin
     let sound = output.as_ref().map(|output| output.queue.clone());
     let instance = (options.video != Video::None)
         .then(|| wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle()));
-    let target = Arc::new(Target::default());
+    let mut front = Front::new(app, instance.clone(), options.video == Video::Window);
     let (done, waker) = (Arc::new(AtomicBool::new(false)), app.create_waker());
     // The board reads the BIOS and the disc itself: this thread has the
     // activity's events to answer meanwhile.
     let mut start = Some({
         let (controls, done) = (controls.clone(), done.clone());
-        let display = instance.clone().map(|instance| Display {
+        let display = instance.map(|instance| Display {
             instance,
-            target: (options.video == Video::Window).then(|| target.clone()),
+            target: (options.video == Video::Window).then(|| front.target.clone()),
         });
         move || {
-            // Also when this thread panics: the activity is not left
-            // showing a still picture that Back cannot end.
-            struct Finished(Arc<AtomicBool>, AndroidAppWaker);
-            impl Drop for Finished {
-                fn drop(&mut self) {
-                    self.0.store(true, Relaxed);
-                    self.1.wake();
-                }
-            }
             let _finished = Finished(done, waker);
             command
                 .machine()
@@ -262,159 +457,335 @@ fn play(app: &AndroidApp, directory: &Path, report: &mut String) -> Result<Strin
         }
     });
     let mut board = None;
-    // The system's window, kept while a surface is on it.
-    let mut window: Option<NativeWindow> = None;
-    let (mut keys, mut fingers) = (0u32, HashMap::<i32, u32>::new());
-    let (mut hidden, mut destroyed) = (false, false);
-    let mut failure = None;
-    while !done.load(Relaxed) && !destroyed && failure.is_none() {
+    while !done.load(Relaxed) && !front.destroyed && front.failure.is_none() {
         // With a window to show, the board waits for the first one, as the
         // desktop's waits for its window.
-        if (options.video != Video::Window || window.is_some())
+        if (options.video != Video::Window || front.window.is_some())
             && let Some(start) = start.take()
         {
             board = Some(thread::Builder::new().name("board".into()).spawn(start)?);
         }
-        app.poll_events(None, |event| {
-            let PollEvent::Main(event) = event else {
-                return;
-            };
-            match event {
-                MainEvent::InitWindow { .. } => {
-                    let (Some(instance), Some(native)) = (&instance, app.native_window()) else {
-                        return;
-                    };
-                    if options.video != Video::Window {
-                        return;
-                    }
-                    match surface(instance, &native) {
-                        Ok((surface, size)) => {
-                            eprintln!(
-                                "saturn: a window of {} by {}",
-                                native.width(),
-                                native.height()
-                            );
-                            target.replace(Some(surface), size);
-                            window = Some(native);
-                        }
-                        Err(error) => failure = Some(error),
-                    }
-                }
-                MainEvent::TerminateWindow { .. } => {
-                    // The surface goes before its window does.
-                    target.replace(None, None);
-                    window = None;
-                    eprintln!("saturn: the window is gone");
-                }
-                MainEvent::WindowResized { .. } => {
-                    // A new surface on the same window: the old one is
-                    // dropped first, and its size is read again.
-                    if let (Some(instance), Some(native)) = (&instance, &window) {
-                        target.replace(None, None);
-                        match surface(instance, native) {
-                            Ok((surface, size)) => target.replace(Some(surface), size),
-                            Err(error) => failure = Some(error),
-                        }
-                    }
-                }
-                MainEvent::Pause => {
-                    eprintln!("saturn: paused");
-                    hidden = true;
-                    controls.hidden.store(true, Relaxed);
-                    // Fingers and keys that were down are not seen coming up.
-                    fingers.clear();
-                    keys = 0;
-                    controls.buttons.store(0, Relaxed);
-                    controls.fast.store(false, Relaxed);
-                    if let Some(Err(error)) = output.as_ref().map(|output| output.play(false)) {
-                        eprintln!("saturn: sound: {error}");
-                    }
-                }
-                // Also the first event of an activity, with nothing to undo.
-                MainEvent::Resume { .. } if hidden => {
-                    eprintln!("saturn: resumed");
-                    if let Some(Err(error)) = output.as_ref().map(|output| output.play(true)) {
-                        eprintln!("saturn: sound: {error}");
-                    }
-                    hidden = false;
-                    controls.hidden.store(false, Relaxed);
-                }
-                MainEvent::Destroy => destroyed = true,
-                _ => (),
-            }
-        });
-        let size = window
-            .as_ref()
-            .map(|window| (window.width() as f32, window.height() as f32));
-        let Ok(mut events) = app.input_events_iter() else {
-            continue;
-        };
-        while events.next(|event| match event {
-            InputEvent::KeyEvent(event) => {
-                let pressed = event.action() == KeyAction::Down;
-                match event.key_code() {
-                    Keycode::Back => controls.quit.store(true, Relaxed),
-                    Keycode::Space if pressed && event.repeat_count() == 0 => {
-                        controls.paused.fetch_xor(true, Relaxed);
-                    }
-                    Keycode::Space => (),
-                    Keycode::Tab => controls.fast.store(pressed, Relaxed),
-                    key if button(key) == 0 => return InputStatus::Unhandled,
-                    key if pressed => keys |= button(key),
-                    key => keys &= !button(key),
-                }
-                InputStatus::Handled
-            }
-            InputEvent::MotionEvent(event) => {
-                // A pad's stick or direction axis is a motion too, with
-                // axis values for a position and no end: it is left to the
-                // system, which turns a direction axis into direction keys.
-                if !matches!(
-                    event.source(),
-                    Source::Touchscreen | Source::Stylus | Source::BluetoothStylus
-                ) {
-                    return InputStatus::Unhandled;
-                }
-                let Some((width, height)) = size else {
-                    return InputStatus::Unhandled;
-                };
-                match event.action() {
-                    MotionAction::Down | MotionAction::PointerDown | MotionAction::Move => {
-                        for pointer in event.pointers() {
-                            let buttons = touch(pointer.x(), pointer.y(), width, height);
-                            fingers.insert(pointer.pointer_id(), buttons);
-                        }
-                    }
-                    MotionAction::PointerUp => {
-                        let lifted = event.pointer_at_index(event.pointer_index());
-                        fingers.remove(&lifted.pointer_id());
-                    }
-                    MotionAction::Up | MotionAction::Cancel => fingers.clear(),
-                    _ => return InputStatus::Unhandled,
-                }
-                InputStatus::Handled
-            }
-            _ => InputStatus::Unhandled,
-        }) {}
-        let buttons = fingers.values().fold(keys, |all, finger| all | finger);
-        if controls.buttons.swap(buttons, Relaxed) != buttons {
-            eprintln!("saturn: buttons {buttons:04x}");
+        front.pump(&controls, output.as_ref());
+        if front.back {
+            controls.quit.store(true, Relaxed);
         }
     }
     controls.quit.store(true, Relaxed);
-    // The surface goes before its window does; the video thread shows no
-    // more on it.
-    target.replace(None, None);
-    drop(window);
+    front.close();
     let result = match board {
         Some(board) => board.join().map_err(|_| "The board thread panicked")?,
         None => Err("The window never opened".to_string()),
     };
-    if let Some(error) = failure {
+    if let Some(error) = front.failure.take() {
         return Err(error.into());
     }
     let Report(text) = result?;
     Ok(text)
+}
+
+/// A machine a person started from the activity's own controls.
+struct Run {
+    controls: Arc<Controls>,
+    /// The board's thread has ended.
+    done: Arc<AtomicBool>,
+    /// The machine has its BIOS and disc and makes fields.
+    running: Arc<AtomicBool>,
+    /// The activity has been told so.
+    told: bool,
+    board: thread::JoinHandle<Result<Report, String>>,
+    /// The device's stream stays on the activity's thread.
+    output: Option<audio::Output>,
+}
+
+impl Run {
+    fn start(
+        front: &Front,
+        bios: &str,
+        disc: Option<&str>,
+        clock: Option<[u32; 8]>,
+        volume: f32,
+        paused: bool,
+    ) -> Result<Self, Failure> {
+        let words = [Some(bios), disc, Some("--save"), Some(SAVE)];
+        let mut command = setup::parse(words.into_iter().flatten().map(String::from))?;
+        command.clock = clock;
+        let controls = Arc::new(Controls::default());
+        controls.hidden.store(front.hidden, Relaxed);
+        controls.paused.store(paused, Relaxed);
+        let output = audio::Output::open(volume)
+            .inspect_err(|error| eprintln!("saturn: no sound: {error}"))
+            .ok();
+        if front.hidden
+            && let Some(Err(error)) = output.as_ref().map(|output| output.play(false))
+        {
+            eprintln!("saturn: sound: {error}");
+        }
+        let sound = output.as_ref().map(|output| output.queue.clone());
+        let display = front.instance.clone().map(|instance| Display {
+            instance,
+            target: Some(front.target.clone()),
+        });
+        let (done, running) = (
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicBool::new(false)),
+        );
+        let board = thread::Builder::new().name("board".into()).spawn({
+            let (controls, running) = (controls.clone(), running.clone());
+            let (finished, waker) = (
+                Finished(done.clone(), front.app.create_waker()),
+                front.app.create_waker(),
+            );
+            move || {
+                let _finished = finished;
+                command
+                    .machine()
+                    .map_err(|error| error.to_string())
+                    .and_then(|machine| {
+                        eprintln!("saturn: the machine is running");
+                        running.store(true, Relaxed);
+                        waker.wake();
+                        player::run(machine, command.options.clone(), controls, display, sound)
+                    })
+            }
+        })?;
+        Ok(Self {
+            controls,
+            done,
+            running,
+            told: false,
+            board,
+            output,
+        })
+    }
+
+    /// End the machine, which writes its save file, and say how it went.
+    fn stop(self) -> Result<(), String> {
+        self.controls.quit.store(true, Relaxed);
+        match self.board.join() {
+            Ok(result) => result.map(|_| ()),
+            Err(_) => Err("The board thread panicked".to_string()),
+        }
+    }
+}
+
+/// Serve the activity's own controls until it asks to quit or is destroyed.
+///
+/// `pipes` names two descriptors the activity made: lines of commands are
+/// read from the first and lines of events written to the second. Both
+/// become this function's.
+///
+/// Commands: `bios <file>` and `disc <file>` (nothing after the word for
+/// none) name what the next `start` uses, and `disc` also changes the disc
+/// of a running machine whose cover is open; `start`, or `start <year>
+/// <month> <day> <weekday> <hour> <minute> <second> <millisecond>` to set
+/// the console's clock to that local time, as the browser player does when
+/// it starts a console; `stop`; `cover
+/// open|closed`; `pause on|off`; `buttons <hex>`; `volume <0..1>`; `view
+/// <left> <top> <width> <height>` in the window's pixels, or `view` alone;
+/// `quit`.
+///
+/// Events: `ready`; `loading`; `running`; `stopped`; `stopped <error>`;
+/// `disc ready`; `disc failed <error>`; `problem <text>`; `back`.
+fn session(app: &AndroidApp, directory: &Path, pipes: &str) -> Result<(), Failure> {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        os::fd::FromRawFd,
+        sync::mpsc,
+    };
+    // The save file's name is this directory's.
+    std::env::set_current_dir(directory)?;
+    let (commands, events) = pipes
+        .split_once(',')
+        .and_then(|(commands, events)| {
+            Some((commands.parse::<u16>().ok()?, events.parse::<u16>().ok()?))
+        })
+        .ok_or_else(|| format!("{CONTROL} is not two descriptors: {pipes}"))?;
+    // SAFETY: the activity made these two for this library and has let go
+    // of them (`PlayerActivity`): nothing else closes or uses them.
+    let (commands, mut events) = unsafe {
+        (
+            fs::File::from_raw_fd(commands.into()),
+            fs::File::from_raw_fd(events.into()),
+        )
+    };
+    let mut tell = move |text: &str| {
+        // One line an event.
+        let line = text.replace(['\n', '\r'], " ") + "\n";
+        if let Err(error) = events.write_all(line.as_bytes()) {
+            eprintln!("saturn: the activity is not listening: {error}");
+        }
+    };
+    let (lines, received) = mpsc::channel::<String>();
+    thread::Builder::new().name("commands".into()).spawn({
+        let (lines, waker) = (lines.clone(), app.create_waker());
+        move || {
+            for line in BufReader::new(commands).lines().map_while(Result::ok) {
+                if lines.send(line).is_err() {
+                    return;
+                }
+                waker.wake();
+            }
+            // The activity has closed its end.
+            let _ = lines.send("quit".to_string());
+            waker.wake();
+        }
+    })?;
+    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
+    let mut front = Front::new(app, Some(instance), true);
+    let nobody = Controls::default();
+    let (mut bios, mut disc) = (None::<String>, None::<String>);
+    let (mut volume, mut paused) = (1.0f32, false);
+    let mut run: Option<Run> = None;
+    let keep_on = |on: bool| {
+        let (set, clear) = if on {
+            (
+                WindowManagerFlags::KEEP_SCREEN_ON,
+                WindowManagerFlags::empty(),
+            )
+        } else {
+            (
+                WindowManagerFlags::empty(),
+                WindowManagerFlags::KEEP_SCREEN_ON,
+            )
+        };
+        app.set_window_flags(set, clear);
+    };
+    tell("ready");
+    let mut quit = false;
+    while !quit {
+        {
+            let controls = run.as_ref().map_or(&nobody, |run| &*run.controls);
+            front.pump(controls, run.as_ref().and_then(|run| run.output.as_ref()));
+        }
+        if front.destroyed {
+            break;
+        }
+        if let Some(error) = front.failure.take() {
+            tell(&format!("problem {error}"));
+        }
+        if std::mem::take(&mut front.back) {
+            tell("back");
+        }
+        for line in received.try_iter() {
+            let (word, rest) = line.split_once(' ').unwrap_or((&line, ""));
+            let rest = rest.trim();
+            match word {
+                "bios" => bios = (!rest.is_empty()).then(|| rest.to_string()),
+                "disc" => {
+                    disc = (!rest.is_empty()).then(|| rest.to_string());
+                    if let Some(run) = &run {
+                        // Read beside the machine, which goes on meanwhile.
+                        let (name, controls) = (disc.clone(), run.controls.clone());
+                        let (lines, waker) = (lines.clone(), app.create_waker());
+                        thread::Builder::new().name("disc".into()).spawn(move || {
+                            let outcome = match name.as_deref().map(setup::media).transpose() {
+                                Ok(media) => {
+                                    controls.live.lock().unwrap().push(Live::Disc(media));
+                                    "told disc ready".to_string()
+                                }
+                                Err(error) => format!("told disc failed {error}"),
+                            };
+                            let _ = lines.send(outcome);
+                            waker.wake();
+                        })?;
+                    }
+                }
+                // What a helper thread has to say to the activity.
+                "told" => tell(rest),
+                "cover" => {
+                    if let Some(run) = &run {
+                        let open = rest == "open";
+                        run.controls.live.lock().unwrap().push(Live::Cover(open));
+                    }
+                }
+                "start" => {
+                    if let Some(run) = run.take()
+                        && let Err(error) = run.stop()
+                    {
+                        eprintln!("saturn: the run before ended with: {error}");
+                    }
+                    let Some(bios) = &bios else {
+                        tell("stopped No BIOS was chosen");
+                        continue;
+                    };
+                    // The local date and time, as `Machine::smpc_rtc_snapshot`
+                    // takes them.
+                    let clock: Vec<u32> = rest
+                        .split_whitespace()
+                        .filter_map(|part| part.parse().ok())
+                        .collect();
+                    let clock = <[u32; 8]>::try_from(clock).ok();
+                    match Run::start(&front, bios, disc.as_deref(), clock, volume, paused) {
+                        Ok(started) => {
+                            run = Some(started);
+                            keep_on(true);
+                            tell("loading");
+                        }
+                        Err(error) => tell(&format!("stopped {error}")),
+                    }
+                }
+                "stop" => {
+                    if let Some(run) = run.take() {
+                        keep_on(false);
+                        match run.stop() {
+                            Ok(()) => tell("stopped"),
+                            Err(error) => tell(&format!("stopped {error}")),
+                        }
+                    }
+                }
+                "pause" => {
+                    paused = rest == "on";
+                    if let Some(run) = &run {
+                        run.controls.paused.store(paused, Relaxed);
+                    }
+                }
+                "buttons" => {
+                    front.held = u32::from_str_radix(rest, 16).unwrap_or(0) & 0x1fff;
+                    if let Some(run) = &run {
+                        front.press(&run.controls);
+                    }
+                }
+                "volume" => {
+                    volume = rest.parse().unwrap_or(volume).clamp(0.0, 1.0);
+                    if let Some(output) = run.as_ref().and_then(|run| run.output.as_ref()) {
+                        output.set_volume(volume);
+                    }
+                }
+                "view" => {
+                    let parts: Vec<u32> = rest
+                        .split_whitespace()
+                        .filter_map(|part| part.parse().ok())
+                        .collect();
+                    front.target.place(<[u32; 4]>::try_from(parts).ok());
+                }
+                "quit" => quit = true,
+                _ => eprintln!("saturn: unknown command: {line}"),
+            }
+        }
+        if let Some(current) = &mut run {
+            if current.running.load(Relaxed) && !current.told {
+                current.told = true;
+                tell("running");
+            }
+            // It ended by itself: the machine or a thread of it failed.
+            if current.done.load(Relaxed)
+                && let Some(ended) = run.take()
+            {
+                keep_on(false);
+                match ended.stop() {
+                    Ok(()) => tell("stopped"),
+                    Err(error) => tell(&format!("stopped {error}")),
+                }
+            }
+        }
+    }
+    if let Some(run) = run.take()
+        && let Err(error) = run.stop()
+    {
+        eprintln!("saturn: {error}");
+    }
+    front.close();
+    Ok(())
 }
 
 /// Text as a JSON string.
@@ -467,6 +838,12 @@ fn android_main(app: AndroidApp) {
         return;
     };
     eprintln!("saturn: files in {}", directory.display());
+    if let Ok(pipes) = std::env::var(CONTROL) {
+        if let Err(error) = session(&app, &directory, &pipes) {
+            eprintln!("saturn: failed: {error}");
+        }
+        return;
+    }
     // A report that is there afterwards is this run's.
     let _ = fs::remove_file(directory.join(REPORT));
     let mut report = REPORT.to_string();

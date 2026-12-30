@@ -1,15 +1,16 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- The package of the native player.
-     LauncherActivity (Java, native/android/java) is what a person starts:
-     it has the BIOS and the disc chosen and starts PlayerActivity, a
-     NativeActivity that loads libsaturn_native.so, in a process of its own,
-     which ends with the run. There is no resource.
+     PlayerActivity (Java, native/android/java) is what a person starts: a
+     NativeActivity that loads libsaturn_native.so and lays the player's
+     controls, a page from the package's assets, over its window. Its
+     process ends with it. There is no resource.
+     android.app.NativeActivity itself, in a process of its own, is the
+     player without controls for a measurement: it reads args.txt from the
+     package's external files directory and is exported so that adb can
+     start it. It takes nothing from whoever starts it.
      The versions and the SDK levels are given by scripts/build-android.sh.
-     enableOnBackInvokedCallback: the Back key reaches the library, which
-     ends the run and writes the report.
-     debuggable: a trial's package, open to run-as and to profilers.
-     PlayerActivity is exported so that a measurement can start it over adb
-     with args.txt; started so it takes nothing from whoever starts it. -->
+     enableOnBackInvokedCallback: the Back key reaches the library.
+     debuggable: a trial's package, open to run-as and to profilers. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.saturnrust.player">
 
@@ -19,26 +20,31 @@
         android:debuggable="true"
         android:extractNativeLibs="false"
         android:enableOnBackInvokedCallback="false">
-        <activity
-            android:name=".LauncherActivity"
-            android:exported="true"
-            android:theme="@android:style/Theme.DeviceDefault.DayNight">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-        </activity>
         <!-- configChanges: the activity is not made anew when the device is
              turned or a keyboard or pad arrives; the machine would start
              again with it. -->
         <activity
             android:name=".PlayerActivity"
             android:exported="true"
-            android:process=":player"
+            android:launchMode="singleTask"
+            android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboard|keyboardHidden|navigation|uiMode|touchscreen|fontScale|layoutDirection|locale|colorMode|fontWeightAdjustment|grammaticalGender|mcc|mnc|assetsPaths">
+            <meta-data
+                android:name="android.app.lib_name"
+                android:value="saturn_native" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+        <activity
+            android:name="android.app.NativeActivity"
+            android:exported="true"
+            android:process=":measure"
             android:launchMode="singleTask"
             android:screenOrientation="sensorLandscape"
             android:theme="@android:style/Theme.NoTitleBar.Fullscreen"
-            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboard|keyboardHidden|navigation|uiMode|touchscreen|fontScale|layoutDirection|locale|colorMode|fontWeightAdjustment|grammaticalGender|mcc|mnc">
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|density|keyboard|keyboardHidden|navigation|uiMode|touchscreen|fontScale|layoutDirection|locale|colorMode|fontWeightAdjustment|grammaticalGender|mcc|mnc|assetsPaths">
             <meta-data
                 android:name="android.app.lib_name"
                 android:value="saturn_native" />

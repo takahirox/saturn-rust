@@ -7,7 +7,7 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::sync::Arc;
 use std::sync::atomic::{
-    AtomicI16, AtomicU64, AtomicUsize,
+    AtomicI16, AtomicU32, AtomicU64, AtomicUsize,
     Ordering::{Acquire, Relaxed, Release},
 };
 
@@ -82,6 +82,8 @@ impl Queue {
 pub struct Output {
     stream: cpal::Stream,
     pub queue: Arc<Queue>,
+    /// The scale of the output, as an `f32`'s bits.
+    volume: Arc<AtomicU32>,
 }
 
 impl Output {
@@ -97,11 +99,14 @@ impl Output {
         let (rate, channels) = (config.sample_rate, usize::from(config.channels));
         let queue = Queue::new();
         let source = queue.clone();
+        let volume = Arc::new(AtomicU32::new(volume.to_bits()));
+        let scale = volume.clone();
         let (mut playing, mut phase, mut level) = (false, 0.0f64, RESERVE as f64);
         let stream = device
             .build_output_stream(
                 config,
                 move |output: &mut [f32], _: &cpal::OutputCallbackInfo| {
+                    let volume = f32::from_bits(scale.load(Relaxed));
                     let deep = source.frames();
                     if deep > TRIM {
                         let read = source.read.load(Relaxed);
@@ -153,7 +158,16 @@ impl Output {
             )
             .map_err(|error| error.to_string())?;
         stream.play().map_err(|error| error.to_string())?;
-        Ok(Self { stream, queue })
+        Ok(Self {
+            stream,
+            queue,
+            volume,
+        })
+    }
+
+    /// Scale the output from now on; 0 is silent.
+    pub fn set_volume(&self, volume: f32) {
+        self.volume.store(volume.clamp(0.0, 1.0).to_bits(), Relaxed);
     }
 
     /// Stop the device's callbacks, or start them again. Android leaves a

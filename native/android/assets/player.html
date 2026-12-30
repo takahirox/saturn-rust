@@ -1,0 +1,117 @@
+<!doctype html>
+<!-- The controls PlayerActivity draws over the native player's window: the
+     browser player's markup and stylesheet (web/index.html, web/style.css),
+     reduced to what the package has. The picture itself is the window
+     behind this page, seen through the place of #screen. -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Saturn</title>
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="player.css">
+  <script type="module" src="player.js"></script>
+</head>
+<body>
+  <div id="backdrop" aria-hidden="true"></div>
+  <main>
+    <div class="workspace">
+      <section class="player-column" aria-label="Player">
+        <div id="player-shell" class="player-shell compact with-pads">
+          <div class="player-stage">
+            <div class="picture-stack">
+              <div class="display-well">
+                <div class="display-surround">
+                  <div id="screen" role="img" aria-label="Game picture"></div>
+                  <div id="empty-state" class="empty-state">
+                    <div id="empty-actions">
+                      <button id="insert-disc" class="primary" type="button">Insert Disc</button>
+                      <button id="insert-bios" type="button">Select BIOS</button>
+                    </div>
+                    <p id="loading" role="status" hidden>Reading locally…</p>
+                  </div>
+                </div>
+              </div>
+              <div class="messages">
+                <p id="state-status" role="status"></p>
+                <p id="problem-toast" role="alert"></p>
+              </div>
+            </div>
+            <div id="touch-controls" role="group" aria-label="Player 1 touch controller">
+              <div class="touch-left">
+                <button class="shoulder" type="button" tabindex="-1" data-mask="2048" aria-label="L shoulder" disabled>L</button>
+                <div id="dpad" class="dpad" data-style="fixed" role="group" aria-label="Directional pad">
+                  <span id="stick" aria-hidden="true"></span>
+                  <button class="up" type="button" tabindex="-1" data-mask="1" aria-label="Up" disabled>▲</button>
+                  <button class="left" type="button" tabindex="-1" data-mask="4" aria-label="Left" disabled>◀</button>
+                  <button class="right" type="button" tabindex="-1" data-mask="8" aria-label="Right" disabled>▶</button>
+                  <button class="down" type="button" tabindex="-1" data-mask="2" aria-label="Down" disabled>▼</button>
+                </div>
+              </div>
+              <div class="touch-right">
+                <button class="shoulder" type="button" tabindex="-1" data-mask="4096" aria-label="R shoulder" disabled>R</button>
+                <div class="face-buttons" role="group" aria-label="Face buttons">
+                  <button type="button" tabindex="-1" data-mask="1024" disabled>X</button>
+                  <button type="button" tabindex="-1" data-mask="512" disabled>Y</button>
+                  <button type="button" tabindex="-1" data-mask="256" disabled>Z</button>
+                  <button type="button" tabindex="-1" data-mask="64" disabled>A</button>
+                  <button type="button" tabindex="-1" data-mask="16" disabled>B</button>
+                  <button type="button" tabindex="-1" data-mask="32" disabled>C</button>
+                </div>
+                <button class="touch-start" type="button" tabindex="-1" data-mask="128" aria-label="Saturn Start" disabled>Start</button>
+              </div>
+            </div>
+            <div class="player-toolbar" role="group" aria-label="Playback controls">
+              <div class="play-actions">
+                <button id="play" class="primary" type="button" disabled>Play</button>
+                <button id="restart" type="button" disabled>Reset</button>
+                <button id="more" type="button" aria-controls="setup">More</button>
+              </div>
+              <div class="sound-actions">
+                <button id="mute" type="button" aria-label="Mute" aria-pressed="false">
+                  <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                    <path d="M11 4 5 9H2v6h3l6 5Z"/>
+                    <path class="sound-waves" d="M15 8a6 6 0 0 1 0 8m3-11a10 10 0 0 1 0 14"/>
+                    <path class="mute-mark" d="m16 9 6 6m0-6-6 6"/>
+                  </svg>
+                </button>
+                <div class="audio-controls" id="volume-control">
+                  <label for="volume" class="visually-hidden">Volume</label>
+                  <input id="volume" type="range" min="0" max="100" value="100" aria-valuetext="100%">
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+      <div id="sheet">
+        <aside id="setup" class="media-panel" aria-label="Media">
+          <div class="dialog-header sheet-header">
+            <h2>Media</h2>
+            <button id="sheet-close" type="button">Close</button>
+          </div>
+          <section class="media-slot" aria-labelledby="disc-heading">
+            <h2 id="disc-heading">Disc</h2>
+            <p id="disc-selection" class="media-name">No disc selected.</p>
+            <p id="disc-state" role="status"></p>
+            <div class="actions">
+              <button id="disc-cover" type="button" aria-describedby="disc-state" hidden>Open cover</button>
+              <button id="disc-choose" type="button" aria-label="Insert disc" aria-describedby="disc-state">Insert</button>
+              <button id="disc-clear" type="button" aria-label="Clear disc" disabled>Clear</button>
+            </div>
+          </section>
+          <section class="media-slot" aria-labelledby="bios-heading">
+            <h2 id="bios-heading">BIOS</h2>
+            <p id="bios-selection" class="media-name">No BIOS selected.</p>
+            <p id="bios-notice" role="status"></p>
+            <div class="actions">
+              <button id="bios-choose" type="button" aria-label="Insert BIOS" aria-describedby="bios-notice">Insert</button>
+              <button id="bios-clear" type="button" aria-label="Clear BIOS" disabled>Clear</button>
+            </div>
+          </section>
+        </aside>
+      </div>
+    </div>
+  </main>
+</body>
+</html>

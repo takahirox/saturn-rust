@@ -1,7 +1,7 @@
 //! A desktop player with the browser player's thread layout.
 //!
 //! ```text
-//! saturn-native <bios> <disc.cue|disc.chd|disc.iso> [options]
+//! saturn-native <bios> [<disc.cue|disc.chd|disc.iso>] [options]
 //! ```
 //!
 //! Keys, as in the browser player: arrows, Z X C (A B C), A S D (X Y Z),
