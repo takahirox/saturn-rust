@@ -20,7 +20,7 @@ use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed},
-        mpsc::{self, Receiver, Sender, TryRecvError},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError},
     },
     thread,
     time::{Duration, Instant},
@@ -143,8 +143,10 @@ fn store(machine: &Machine, path: &std::path::Path, anchor: &mut u64) -> Result<
 pub enum Live {
     /// The CD cover, opened or closed.
     Cover(bool),
-    /// With the cover open: the disc put in, or the drive emptied.
-    Disc(Option<Media>),
+    /// With the cover open: the disc put in, or the drive emptied. The
+    /// board says whether the drive took the change; with the cover closed
+    /// it does not.
+    Disc(Option<Media>, Box<dyn FnOnce(bool) + Send>),
 }
 
 /// What the window's thread tells the others.
@@ -502,11 +504,33 @@ fn video_thread(
     let (mut seen, mut format, mut configured) = (0, None, (0, 0));
     // The frame on its way to the middle of a surface of another shape.
     let mut framed: Option<(wgpu::Texture, wgpu::TextureFormat)> = None;
-    while let Ok(first) = fields.recv() {
-        let start = Instant::now();
+    // The frame shown last, and what it was shown on: the count of the
+    // target's changes, the window's size and the picture's place in it.
+    let mut last = None;
+    let mut placed = None;
+    loop {
         // Fields that arrived together: all are composed, the last is shown.
-        let mut batch = vec![first];
-        batch.extend(fields.try_iter());
+        let batch = match fields.recv_timeout(Duration::from_millis(100)) {
+            Ok(first) => {
+                let mut batch = vec![first];
+                batch.extend(fields.try_iter());
+                batch
+            }
+            // No field comes from a paused machine. Its last picture is
+            // shown again when the surface is a new one or the place has
+            // moved: nothing else would put it there.
+            Err(RecvTimeoutError::Timeout) => {
+                let moved = display.target.as_ref().is_some_and(|target| {
+                    placed != Some((target.changes.load(Relaxed), target.window(), target.view()))
+                });
+                if !moved || last.is_none() {
+                    continue;
+                }
+                Vec::new()
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
+        let start = Instant::now();
         pending.fetch_sub(batch.len(), Relaxed);
         let mut undeveloped = None;
         for field in &batch {
@@ -531,8 +555,12 @@ fn video_thread(
                 }
             }
         }
-        let slot =
-            undeveloped.and_then(|fresh| screen.develop(&compositor, fresh, renderer.frames()));
+        let slot = if batch.is_empty() {
+            last.filter(|&slot| screen.holds(slot))
+        } else {
+            undeveloped.and_then(|fresh| screen.develop(&compositor, fresh, renderer.frames()))
+        };
+        last = slot.or(last);
         let mut waited = Duration::ZERO;
         let shown = display
             .target
@@ -552,7 +580,8 @@ fn video_thread(
             && let Some(surface) = shown.as_ref()
         {
             let size = (frame.0 as u32, frame.1 as u32);
-            let (extent, origin) = layout(size, target.window(), target.view());
+            let place = (seen, target.window(), target.view());
+            let (extent, origin) = layout(size, place.1, place.2);
             let direct = extent == size;
             if configured != extent {
                 surface.configure(
@@ -654,6 +683,7 @@ fn video_thread(
                     compositor.queue().submit([encoder.finish()]);
                 }
                 compositor.queue().present(texture);
+                placed = Some(place);
             } else {
                 configured = (0, 0);
             }
@@ -668,10 +698,11 @@ fn video_thread(
         if measuring.load(Relaxed) {
             let mut log = log.lock().unwrap();
             log.show += waited.as_nanos() as u64;
-            if options.report {
+            if options.report
+                && let Some(field) = batch.last()
+            {
                 log.shown.push(end);
-                log.latency
-                    .push((end - batch.last().unwrap().produced).as_nanos() as u64);
+                log.latency.push((end - field.produced).as_nanos() as u64);
             }
         }
     }
@@ -792,11 +823,7 @@ pub fn run(
         for change in controls.live.lock().unwrap().drain(..) {
             match change {
                 Live::Cover(open) => machine.set_cd_cover_open(open),
-                Live::Disc(media) => {
-                    if !machine.replace_open_media(media) {
-                        eprintln!("disc: not changed, the cover is closed");
-                    }
-                }
+                Live::Disc(media, answer) => answer(machine.replace_open_media(media)),
             }
         }
         if video_log.lock().is_ok_and(|log| log.error.is_some()) {
@@ -1237,6 +1264,25 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn a_surface_is_neither_smaller_than_the_frame_nor_eight_times_it() {
+        // A place wider than the window: the frame is the whole surface.
+        assert_eq!(
+            layout((352, 240), Some((1080, 2400)), Some([0, 0, 4000, 9000])),
+            ((352, 240), (0, 0))
+        );
+        // A place of a few pixels in a far corner: the surface stops at
+        // eight frames and the frame stays inside it.
+        assert_eq!(
+            layout((352, 240), Some((1080, 2400)), Some([1079, 2399, 1, 1])),
+            ((2816, 1920), (2464, 1680))
+        );
+        // A place that begins beyond the window's edge.
+        let (extent, origin) = layout((352, 240), Some((1080, 2400)), Some([5000, 5000, 540, 405]));
+        assert_eq!(extent, (704, 1422));
+        assert_eq!(origin, (352, 1182));
     }
 
     #[test]

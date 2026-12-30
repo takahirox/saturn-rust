@@ -68,23 +68,47 @@ pub struct Command {
     pub clock: Option<[u32; 8]>,
 }
 
-/// A file's bytes. `fd:<n>` is a descriptor this process holds: it is read
-/// from its start where it can be set back there, and left open.
+/// A file's bytes. `fd:<n>` is a descriptor this process holds. It is read
+/// by position and left open: its own offset is neither used nor moved, so
+/// two threads may read one descriptor at once. One that has no positions,
+/// a pipe, is read to its end and gives its bytes only once.
 fn read(path: &str) -> std::io::Result<Vec<u8>> {
     #[cfg(unix)]
     if let Some(number) = path.strip_prefix("fd:") {
-        use std::{io::Read, io::Seek, mem::ManuallyDrop, os::fd::FromRawFd};
+        use std::{
+            io::{ErrorKind, Read},
+            mem::ManuallyDrop,
+            os::{fd::FromRawFd, unix::fs::FileExt},
+        };
+        /// `ESPIPE`, on Linux, Android and macOS alike.
+        const NO_POSITIONS: i32 = 29;
         let number = number
             .parse::<u16>()
             .map_err(|_| std::io::Error::other(format!("{path} names no descriptor")))?;
         // SAFETY: the descriptor stays its owner's. `ManuallyDrop` keeps
         // this `File` from closing it, and a number that is not open only
         // makes the read fail.
-        let mut file = ManuallyDrop::new(unsafe { fs::File::from_raw_fd(number.into()) });
-        // A pipe cannot be set back and has not been read from yet.
-        let _ = file.rewind();
-        let mut bytes = Vec::new();
-        file.read_to_end(&mut bytes)?;
+        let file = ManuallyDrop::new(unsafe { fs::File::from_raw_fd(number.into()) });
+        let mut bytes = vec![0; file.metadata()?.len() as usize];
+        let mut filled = 0;
+        loop {
+            if filled == bytes.len() {
+                // Room to find the end, or what a length of 0 did not tell.
+                bytes.resize(filled + (1 << 16), 0);
+            }
+            match file.read_at(&mut bytes[filled..], filled as u64) {
+                Ok(0) => break,
+                Ok(count) => filled += count,
+                Err(error) if error.kind() == ErrorKind::Interrupted => (),
+                Err(error) if filled == 0 && error.raw_os_error() == Some(NO_POSITIONS) => {
+                    bytes.clear();
+                    (&*file).read_to_end(&mut bytes)?;
+                    return Ok(bytes);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        bytes.truncate(filled);
         return Ok(bytes);
     }
     fs::read(path)
@@ -282,7 +306,17 @@ mod tests {
     }
 
     #[test]
-    fn a_console_starts_with_its_drive_empty_and_its_clock_set() {
+    fn a_pipe_is_read_to_its_end_once() {
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        writer.write_all(b"no positions").unwrap();
+        drop(writer);
+        let name = format!("fd:{}", reader.as_raw_fd());
+        assert_eq!(read(&name).unwrap(), b"no positions");
+        assert_eq!(read(&name).unwrap(), b"");
+    }
+
+    #[test]
+    fn a_console_without_a_disc_starts_with_its_clock_set() {
         // A BIOS of the right length, never run.
         let path = std::env::temp_dir().join(format!("saturn-native-bios-{}", std::process::id()));
         fs::write(&path, vec![0u8; 512 * 1024]).unwrap();
@@ -318,6 +352,18 @@ mod tests {
         assert_eq!(read(&name).unwrap(), b"MComprHD and more");
         file.write_all(b"!").unwrap();
         assert_eq!(read(&name).unwrap(), b"MComprHD and more!");
+        // The descriptor's own position is where its owner left it.
+        assert_eq!(std::io::Seek::stream_position(&mut file).unwrap(), 18);
+        // Longer than one step of the search for the end, read by several
+        // threads at once.
+        let long: Vec<u8> = (0..300_000u32).map(|index| (index % 251) as u8).collect();
+        std::io::Seek::rewind(&mut file).unwrap();
+        file.write_all(&long).unwrap();
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| assert!(read(&name).unwrap() == long));
+            }
+        });
         drop(file);
         fs::remove_file(&path).unwrap();
         assert!(read("fd:").is_err());

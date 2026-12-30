@@ -2,8 +2,9 @@
 //
 // `host` is the activity (PlayerActivity.Bridge): `command` passes a line to
 // the player's library (native/src/android.rs, `session`), `choose` and
-// `clear` change the BIOS and the disc, `media` and `insets` are read. The
-// activity calls `hostEvent` with the library's events and its own.
+// `clear` change the BIOS and the disc, `media` and `insets` are read,
+// `settings` and `keep` hold what a person set. The activity calls
+// `hostEvent` with the library's events and its own.
 import { stickMask } from "./joystick.js";
 
 const $ = id => document.getElementById(id);
@@ -25,6 +26,14 @@ let startWithDisc = false;
 // The BIOS was changed under a running machine.
 let biosWaits = false;
 let media = { bios: null, disc: null };
+// The disc in the running console's drive, which is not the chosen one
+// where the drive did not take a change.
+let drive = null;
+// Each start has a number, which comes back with what becomes of it: an
+// answer to a start before the last one is not about this console.
+let run = 0;
+// When Back was last answered with a warning.
+let leaveAsked = -Infinity;
 
 function setText(id, text) {
   const element = $(id);
@@ -36,6 +45,20 @@ function problem(text) {
   setText("problem-toast", text);
   clearTimeout(problemTimer);
   if (text) problemTimer = setTimeout(() => setText("problem-toast", ""), 8000);
+}
+
+let statusTimer = 0;
+function status(text) {
+  setText("state-status", text);
+  clearTimeout(statusTimer);
+  if (text) statusTimer = setTimeout(() => setText("state-status", ""), 3000);
+}
+
+function togglePause() {
+  if (machine !== "running") return;
+  paused = !paused;
+  if (paused) releaseTouchInput();
+  host.command(`pause ${paused ? "on" : "off"}`);
 }
 
 function render() {
@@ -52,7 +75,8 @@ function render() {
 
   setText("disc-selection", media.disc ?? "No disc selected.");
   setText("disc-state", running
-    ? `Cover ${coverOpen ? "open" : "closed"} · ${media.disc ? "Disc inserted" : "Empty"}${discBusy ? " · Reading locally…" : ""}`
+    ? `Cover ${coverOpen ? "open" : "closed"} · ${drive ? "Disc inserted" : "Empty"}`
+      + (discBusy ? " · Reading locally…" : media.disc !== drive ? " · The change waits for the next reset" : "")
     : "");
   const blocked = machine === "loading" || (running && (!coverOpen || discBusy));
   const cover = $("disc-cover");
@@ -67,7 +91,7 @@ function render() {
   $("bios-clear").disabled = machine === "loading" || !media.bios;
   setText("bios-notice", live && biosWaits ? "Used from the next reset." : "");
 
-  $("restart").disabled = !running || !media.bios;
+  $("restart").disabled = !running || !media.bios || discBusy;
   place();
 }
 
@@ -76,12 +100,14 @@ function start() {
   releaseTouchInput();
   machine = "loading";
   paused = coverOpen = discBusy = biosWaits = false;
+  drive = media.disc;
+  run++;
   problem("");
   host.command("pause off");
   // The console's clock is set to the device's, as the browser player sets
   // it: the BIOS does not ask for the date.
   const now = new Date();
-  host.command(`start ${[now.getFullYear(), now.getMonth() + 1, now.getDate(), now.getDay(),
+  host.command(`start ${[run, now.getFullYear(), now.getMonth() + 1, now.getDate(), now.getDay(),
     now.getHours(), now.getMinutes(), now.getSeconds(), now.getMilliseconds()].join(" ")}`);
   render();
 }
@@ -96,29 +122,37 @@ window.hostEvent = line => {
   const [word, rest = ""] = line.split(/ (.*)/s);
   switch (word) {
     case "running":
-      if (machine === "loading") machine = "running";
+      if (rest === String(run) && machine === "loading") machine = "running";
       break;
-    case "stopped":
+    case "stopped": {
+      const [name, error = ""] = rest.split(/ (.*)/s);
+      if (name !== String(run)) break;
       machine = "off";
       paused = coverOpen = discBusy = biosWaits = false;
       releaseTouchInput();
-      if (rest) problem(`The console stopped: ${rest}`);
+      if (error) problem(`The console stopped: ${error}`);
       break;
+    }
     case "disc":
       discBusy = false;
-      if (rest.startsWith("failed")) {
-        // The drive keeps no half-read disc, and the next start no bad file.
+      if (rest === "ready") drive = media.disc;
+      else if (rest.startsWith("failed")) {
+        // The next start gets no bad file, and the drive what the slot says.
         problem(`The disc could not be read: ${rest.slice(7)}`);
         host.clear("disc");
-      }
+      } else if (media.disc) problem("The cover was closed before the disc was read. The disc is used from the next reset.");
       break;
     case "chosen":
       readMedia();
       if (rest === "disc") {
-        if (machine === "running") discBusy = true;
-        else if (machine === "off" && startWithDisc && media.disc) start();
+        // The library reads it for a console that is on, and answers.
+        if (machine !== "off") discBusy = true;
+        else if (startWithDisc && media.disc) start();
       } else if (machine !== "off") biosWaits = true;
       startWithDisc = false;
+      break;
+    case "space":
+      togglePause();
       break;
     case "media":
       readMedia();
@@ -131,7 +165,11 @@ window.hostEvent = line => {
       break;
     case "back":
       if (sheet.classList.contains("open")) sheet.classList.remove("open");
-      else host.leave();
+      else if (machine !== "off" && performance.now() - leaveAsked > 3000) {
+        // A swipe from the screen's edge, where the pads are, is Back too.
+        leaveAsked = performance.now();
+        status("Back again leaves. What the game has not saved is lost.");
+      } else host.leave();
       break;
   }
   render();
@@ -287,10 +325,7 @@ addEventListener("blur", releaseTouchInput);
 
 play.addEventListener("click", () => {
   if (machine === "off") return start();
-  if (machine !== "running") return;
-  paused = !paused;
-  if (paused) releaseTouchInput();
-  host.command(`pause ${paused ? "on" : "off"}`);
+  togglePause();
   render();
 });
 $("insert-disc").addEventListener("click", () => {
@@ -324,26 +359,29 @@ sheet.addEventListener("click", event => {
   if (event.target === sheet) sheet.classList.remove("open");
 });
 
-// The sound's level stays from one start of the program to the next.
+// What a person set stays from one start of the program to the next: the
+// activity keeps it.
+let settings = {};
+try {
+  settings = JSON.parse(host.settings()) ?? {};
+} catch {
+  // Nothing kept, or not this page's.
+}
+function keep(changes) {
+  Object.assign(settings, changes);
+  host.keep(JSON.stringify(settings));
+}
+
 const mute = $("mute");
 const volume = $("volume");
 function sound() {
   const muted = mute.getAttribute("aria-pressed") === "true";
   volume.setAttribute("aria-valuetext", `${volume.value}%`);
   host.command(`volume ${muted ? 0 : volume.value / 100}`);
-  try {
-    localStorage.setItem("sound", JSON.stringify({ muted, volume: Number(volume.value) }));
-  } catch {
-    // Without storage the level is that of this start only.
-  }
+  keep({ muted, volume: Number(volume.value) });
 }
-try {
-  const saved = JSON.parse(localStorage.getItem("sound") ?? "{}");
-  if (Number.isFinite(saved.volume)) volume.value = saved.volume;
-  mute.setAttribute("aria-pressed", String(saved.muted === true));
-} catch {
-  // As above.
-}
+if (Number.isFinite(settings.volume)) volume.value = settings.volume;
+mute.setAttribute("aria-pressed", String(settings.muted === true));
 mute.addEventListener("click", () => {
   mute.setAttribute("aria-pressed", String(mute.getAttribute("aria-pressed") !== "true"));
   sound();

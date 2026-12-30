@@ -16,7 +16,9 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.WindowInsets;
+import android.webkit.ConsoleMessage;
 import android.webkit.JavascriptInterface;
+import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
@@ -35,6 +37,8 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import org.json.JSONObject;
 
 /**
@@ -67,7 +71,8 @@ public final class PlayerActivity extends NativeActivity {
     private SharedPreferences choices;
     private PopupWindow popup;
     private WebView page;
-    private boolean loaded;
+    /** Opens what is chosen, one file after the other in the order asked for. */
+    private final ExecutorService opener = Executors.newSingleThreadExecutor();
     /** Every file opened for the library: a descriptor it may still read is not closed. */
     private final ArrayList<ParcelFileDescriptor> files = new ArrayList<>();
     /** For the page: the names of what is chosen and what went wrong. */
@@ -109,7 +114,7 @@ public final class PlayerActivity extends NativeActivity {
         reader.setDaemon(true);
         reader.start();
         // What was chosen the last time. A provider may take its time.
-        Thread restore = new Thread("media") {
+        opener.execute(new Runnable() {
             @Override
             public void run() {
                 for (String kind : new String[] {BIOS, DISC}) {
@@ -119,8 +124,7 @@ public final class PlayerActivity extends NativeActivity {
                     }
                 }
             }
-        };
-        restore.start();
+        });
         final View decor = getWindow().getDecorView();
         decor.setOnApplyWindowInsetsListener(new View.OnApplyWindowInsetsListener() {
             @Override
@@ -160,7 +164,6 @@ public final class PlayerActivity extends NativeActivity {
         page.setHorizontalScrollBarEnabled(false);
         WebSettings settings = page.getSettings();
         settings.setJavaScriptEnabled(true);
-        settings.setDomStorageEnabled(true);
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setSupportZoom(false);
@@ -177,10 +180,13 @@ public final class PlayerActivity extends NativeActivity {
                 // The page goes nowhere else.
                 return true;
             }
-
+        });
+        page.setWebChromeClient(new WebChromeClient() {
             @Override
-            public void onPageFinished(WebView view, String url) {
-                loaded = true;
+            public boolean onConsoleMessage(ConsoleMessage message) {
+                // The page's errors, beside the library's lines in the log.
+                Log.w(TAG, "page: " + message.message() + " (" + message.sourceId() + ":" + message.lineNumber() + ")");
+                return true;
             }
         });
         popup = new PopupWindow(page, ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
@@ -236,7 +242,9 @@ public final class PlayerActivity extends NativeActivity {
         runOnUiThread(new Runnable() {
             @Override
             public void run() {
-                if (page != null && loaded) {
+                // The page reads the media and the insets itself when its
+                // script starts; an event before that tells it nothing new.
+                if (page != null) {
                     page.evaluateJavascript("window.hostEvent&&hostEvent(" + JSONObject.quote(event) + ")", null);
                 }
             }
@@ -333,6 +341,19 @@ public final class PlayerActivity extends NativeActivity {
             return insets;
         }
 
+        /** What the page asked to have kept, as it gave it; empty if nothing. */
+        @JavascriptInterface
+        public String settings() {
+            return choices.getString("page", "");
+        }
+
+        @JavascriptInterface
+        public void keep(String settings) {
+            if (settings != null && settings.length() <= 4096) {
+                choices.edit().putString("page", settings).apply();
+            }
+        }
+
         @JavascriptInterface
         public void leave() {
             runOnUiThread(new Runnable() {
@@ -353,18 +374,21 @@ public final class PlayerActivity extends NativeActivity {
         }
         final String kind = request == PICK_BIOS ? BIOS : DISC;
         final Uri uri = data.getData();
-        new Thread("media") {
+        // After what onCreate restores, if this activity was made anew
+        // under the picker.
+        opener.execute(new Runnable() {
             @Override
             public void run() {
                 take(kind, uri, true);
             }
-        }.start();
+        });
     }
 
     /**
      * Open what was chosen and name it to the library. `fresh` is a choice
      * made now, kept for the next start of the program; otherwise it is the
-     * kept one. Not the main thread: a provider may take its time.
+     * kept one. On the opener's thread: a provider may take its time, and
+     * two choices are taken in the order they were made.
      */
     private void take(String kind, Uri uri, boolean fresh) {
         if (!"content".equals(uri.getScheme())) {
@@ -381,7 +405,7 @@ public final class PlayerActivity extends NativeActivity {
             Log.w(TAG, "cannot open " + kind + ": " + error);
             if (!fresh) {
                 // Moved, deleted, or the permission is gone.
-                choices.edit().remove(kind).apply();
+                forget(kind, uri);
             }
             fail("Cannot open " + name + ". Choose it again.");
             return;
@@ -394,7 +418,7 @@ public final class PlayerActivity extends NativeActivity {
             } catch (IOException ignored) {
             }
             if (!fresh) {
-                choices.edit().remove(kind).apply();
+                forget(kind, uri);
             }
             fail(name + " is not a Saturn BIOS: it has " + length + " bytes, not 524,288.");
             return;
@@ -426,6 +450,14 @@ public final class PlayerActivity extends NativeActivity {
         // The page hears of it before the library's answer can come.
         tell((fresh ? "chosen " : "media ") + kind);
         send(kind + " fd:" + file.getFd());
+    }
+
+    /** Drop a kept choice that cannot be used, with its permission. */
+    private void forget(String kind, Uri uri) {
+        if (uri.toString().equals(choices.getString(kind, null))) {
+            choices.edit().remove(kind).apply();
+        }
+        release(uri.toString());
     }
 
     /** Tell the page what went wrong. Any thread. */
@@ -473,6 +505,7 @@ public final class PlayerActivity extends NativeActivity {
             page.destroy();
             page = null;
         }
+        opener.shutdownNow();
         send("quit");
         // Returns when the library's thread has ended and the save file is written.
         super.onDestroy();

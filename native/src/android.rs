@@ -215,6 +215,8 @@ struct Front<'a> {
     destroyed: bool,
     /// Back was pressed and nobody has acted on it yet.
     back: bool,
+    /// The same for Space, which pauses.
+    space: bool,
     failure: Option<String>,
 }
 
@@ -232,6 +234,7 @@ impl<'a> Front<'a> {
             hidden: false,
             destroyed: false,
             back: false,
+            space: false,
             failure: None,
         }
     }
@@ -322,7 +325,7 @@ impl<'a> Front<'a> {
                         Keycode::Back if pressed && event.repeat_count() == 0 => self.back = true,
                         Keycode::Back => (),
                         Keycode::Space if pressed && event.repeat_count() == 0 => {
-                            controls.paused.fetch_xor(true, Relaxed);
+                            self.space = true;
                         }
                         Keycode::Space => (),
                         Keycode::Tab => controls.fast.store(pressed, Relaxed),
@@ -469,6 +472,9 @@ fn play(app: &AndroidApp, directory: &Path, report: &mut String) -> Result<Strin
         if front.back {
             controls.quit.store(true, Relaxed);
         }
+        if std::mem::take(&mut front.space) {
+            controls.paused.fetch_xor(true, Relaxed);
+        }
     }
     controls.quit.store(true, Relaxed);
     front.close();
@@ -485,6 +491,8 @@ fn play(app: &AndroidApp, directory: &Path, report: &mut String) -> Result<Strin
 
 /// A machine a person started from the activity's own controls.
 struct Run {
+    /// The page's name for this start, given back with what becomes of it.
+    name: String,
     controls: Arc<Controls>,
     /// The board's thread has ended.
     done: Arc<AtomicBool>,
@@ -500,6 +508,7 @@ struct Run {
 impl Run {
     fn start(
         front: &Front,
+        name: &str,
         bios: &str,
         disc: Option<&str>,
         clock: Option<[u32; 8]>,
@@ -549,6 +558,7 @@ impl Run {
             }
         })?;
         Ok(Self {
+            name: name.to_string(),
             controls,
             done,
             running,
@@ -561,6 +571,12 @@ impl Run {
     /// End the machine, which writes its save file, and say how it went.
     fn stop(self) -> Result<(), String> {
         self.controls.quit.store(true, Relaxed);
+        if !self.running.load(Relaxed) && !self.done.load(Relaxed) {
+            // Still reading its disc, which may take long and cannot be
+            // interrupted: the thread is left to find `quit` when it is
+            // through. It has no machine yet and so nothing to save.
+            return Ok(());
+        }
         match self.board.join() {
             Ok(result) => result.map(|_| ()),
             Err(_) => Err("The board thread panicked".to_string()),
@@ -576,16 +592,20 @@ impl Run {
 ///
 /// Commands: `bios <file>` and `disc <file>` (nothing after the word for
 /// none) name what the next `start` uses, and `disc` also changes the disc
-/// of a running machine whose cover is open; `start`, or `start <year>
-/// <month> <day> <weekday> <hour> <minute> <second> <millisecond>` to set
-/// the console's clock to that local time, as the browser player does when
-/// it starts a console; `stop`; `cover
+/// of a running machine whose cover is open; `start <name>`, or `start
+/// <name> <year> <month> <day> <weekday> <hour> <minute> <second>
+/// <millisecond>` to set the console's clock to that local time, as the
+/// browser player does when it starts a console (the name is the page's
+/// and comes back with the events of that start); `stop`; `cover
 /// open|closed`; `pause on|off`; `buttons <hex>`; `volume <0..1>`; `view
 /// <left> <top> <width> <height>` in the window's pixels, or `view` alone;
 /// `quit`.
 ///
-/// Events: `ready`; `loading`; `running`; `stopped`; `stopped <error>`;
-/// `disc ready`; `disc failed <error>`; `problem <text>`; `back`.
+/// Events: `ready`; `running <name>`; `stopped <name>`, with the error
+/// after it if there was one; `disc ready` when the drive took the change,
+/// `disc refused` when its cover was closed, `disc failed <error>` when the
+/// file could not be read; `problem <text>`; `back` and `space` for those
+/// keys, which the page acts on.
 fn session(app: &AndroidApp, directory: &Path, pipes: &str) -> Result<(), Failure> {
     use std::{
         io::{BufRead, BufReader, Write},
@@ -666,6 +686,9 @@ fn session(app: &AndroidApp, directory: &Path, pipes: &str) -> Result<(), Failur
         if std::mem::take(&mut front.back) {
             tell("back");
         }
+        if std::mem::take(&mut front.space) {
+            tell("space");
+        }
         for line in received.try_iter() {
             let (word, rest) = line.split_once(' ').unwrap_or((&line, ""));
             let rest = rest.trim();
@@ -678,15 +701,27 @@ fn session(app: &AndroidApp, directory: &Path, pipes: &str) -> Result<(), Failur
                         let (name, controls) = (disc.clone(), run.controls.clone());
                         let (lines, waker) = (lines.clone(), app.create_waker());
                         thread::Builder::new().name("disc".into()).spawn(move || {
-                            let outcome = match name.as_deref().map(setup::media).transpose() {
-                                Ok(media) => {
-                                    controls.live.lock().unwrap().push(Live::Disc(media));
-                                    "told disc ready".to_string()
-                                }
-                                Err(error) => format!("told disc failed {error}"),
+                            let say = move |outcome: String| {
+                                let _ = lines.send(outcome);
+                                waker.wake();
                             };
-                            let _ = lines.send(outcome);
-                            waker.wake();
+                            match name.as_deref().map(setup::media).transpose() {
+                                // The board answers, also while paused.
+                                Ok(media) => {
+                                    let answer = Box::new(move |taken: bool| {
+                                        say(format!(
+                                            "told disc {}",
+                                            if taken { "ready" } else { "refused" }
+                                        ))
+                                    });
+                                    controls
+                                        .live
+                                        .lock()
+                                        .unwrap()
+                                        .push(Live::Disc(media, answer));
+                                }
+                                Err(error) => say(format!("told disc failed {error}")),
+                            }
                         })?;
                     }
                 }
@@ -704,8 +739,10 @@ fn session(app: &AndroidApp, directory: &Path, pipes: &str) -> Result<(), Failur
                     {
                         eprintln!("saturn: the run before ended with: {error}");
                     }
+                    let (name, rest) = rest.split_once(' ').unwrap_or((rest, ""));
                     let Some(bios) = &bios else {
-                        tell("stopped No BIOS was chosen");
+                        keep_on(false);
+                        tell(&format!("stopped {name} No BIOS was chosen"));
                         continue;
                     };
                     // The local date and time, as `Machine::smpc_rtc_snapshot`
@@ -715,21 +752,24 @@ fn session(app: &AndroidApp, directory: &Path, pipes: &str) -> Result<(), Failur
                         .filter_map(|part| part.parse().ok())
                         .collect();
                     let clock = <[u32; 8]>::try_from(clock).ok();
-                    match Run::start(&front, bios, disc.as_deref(), clock, volume, paused) {
+                    match Run::start(&front, name, bios, disc.as_deref(), clock, volume, paused) {
                         Ok(started) => {
                             run = Some(started);
                             keep_on(true);
-                            tell("loading");
                         }
-                        Err(error) => tell(&format!("stopped {error}")),
+                        Err(error) => {
+                            keep_on(false);
+                            tell(&format!("stopped {name} {error}"));
+                        }
                     }
                 }
                 "stop" => {
                     if let Some(run) = run.take() {
                         keep_on(false);
+                        let name = run.name.clone();
                         match run.stop() {
-                            Ok(()) => tell("stopped"),
-                            Err(error) => tell(&format!("stopped {error}")),
+                            Ok(()) => tell(&format!("stopped {name}")),
+                            Err(error) => tell(&format!("stopped {name} {error}")),
                         }
                     }
                 }
@@ -765,16 +805,17 @@ fn session(app: &AndroidApp, directory: &Path, pipes: &str) -> Result<(), Failur
         if let Some(current) = &mut run {
             if current.running.load(Relaxed) && !current.told {
                 current.told = true;
-                tell("running");
+                tell(&format!("running {}", current.name));
             }
             // It ended by itself: the machine or a thread of it failed.
             if current.done.load(Relaxed)
                 && let Some(ended) = run.take()
             {
                 keep_on(false);
+                let name = ended.name.clone();
                 match ended.stop() {
-                    Ok(()) => tell("stopped"),
-                    Err(error) => tell(&format!("stopped {error}")),
+                    Ok(()) => tell(&format!("stopped {name}")),
+                    Err(error) => tell(&format!("stopped {name} {error}")),
                 }
             }
         }

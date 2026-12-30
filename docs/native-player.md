@@ -370,7 +370,9 @@ What differs from the desktop:
   frame has at that place, so the frame lies there to within one of those
   pixels, which is several of the screen's.
 - The disc is read into memory whole, as on the desktop, by the board
-  thread. Through the emulator's shared storage a 453 MB disc took 10–35 s
+  thread; one put into a running console by a thread of its own, beside
+  the machine. A chosen file is read by position, so that two threads may
+  read one descriptor. Through the emulator's shared storage a 453 MB disc took 10–35 s
   before the first field.
 - The screen is kept on while a machine runs.
 
@@ -414,16 +416,24 @@ picture fills the height between the pads and More opens the panel.
 - While the console runs, the Disc slot has Open cover and Close cover.
   With the cover open, Insert puts another disc in and Clear takes the disc
   out; the console sees the change when the cover is closed. With the cover
-  closed both are disabled, as in the browser player.
+  closed both are disabled, as in the browser player. A disc whose file is
+  still being opened or read when the cover is closed again is not put in:
+  the slot says that the change waits for the next reset.
 - Play and Pause; Reset starts the console again from the chosen files.
   Clearing the BIOS switches the console off. A BIOS chosen while it runs
   is used from the next reset.
 - The pads are the browser player's fixed joystick and buttons with slide
-  input. A keyboard or a pad's keys work as below.
-- Back closes the media panel where it is open, and otherwise ends the
-  program. The console's backup memory and clock are kept in `console.sav`
-  in the package's external files directory, written when the game saves,
-  when the program leaves the front and when the console stops.
+  input: `player.js` has its own reduced copy of that code from
+  `web/app.js`, which a change there does not reach. A keyboard or a pad's
+  keys work as below; Space pauses and the Play button follows.
+- Back closes the media panel where it is open. While a console is on it
+  then says that Back again leaves, and leaves on a second Back within
+  three seconds: a swipe from the screen's edge, where the pads are, is
+  Back too. With no console on it ends the program at once. The console's
+  backup memory and clock are kept in `console.sav` in the package's
+  external files directory, written when the game saves, when the program
+  leaves the front and when the console stops.
+- The page keeps the sound's level; the activity stores it.
 - The choices stay until others are made. A file that has been moved or
   deleted is said to be missing at the next start of the program.
 
@@ -517,6 +527,10 @@ counted; it was looked at only while no console ran.
 | The picture's place | lit pixels on every edge of the place the page left, upright (rows 118 to 927) and turned (columns 581 to 1,936), and after turning while the console ran |
 | The pads | A, Right and Up on the stick, Start and L each gave its button in the log; so did a key |
 | Pause | two captures two seconds apart are the same |
+| Pause on a bright picture, then Home and back, then turned and upright again | the same lit pixels at the picture's place each time (11 % of it, at the same bounds; turned, the same share in the turned place). Before the video thread showed a paused console's last picture again, the place was black after each of these |
+| Space on a paused console | it runs and the button says Pause |
+| Back while a console is on, again after four seconds, again at once | the program stays, stays, and ends; `console.sav` is written |
+| Play, then Back twice while the disc is read | the program is gone within three seconds: it does not wait for the read |
 | Clear in the BIOS slot while the console runs | the console stops, the empty picture is back, `console.sav` is written |
 | Back with the panel open (turned), then again | the panel closes; then the program ends, its process is gone and `console.sav` is written |
 | `am start -n org.saturnrust.player/android.app.NativeActivity` with an `args.txt` naming the BIOS alone | runs what the file says and writes its report; a second start runs in the same process |
@@ -853,7 +867,10 @@ paths that run most.
   tell a file's length or does not keep the permission; whether the kept
   permission survives a restart of the phone; a disc too large for the
   phone's memory, which is read whole; the program ended by the system
-  while the picker is in front; what a person makes of the library's own
+  while the picker is in front (the kept and the new choice are then
+  opened one after the other; not run); a cover closed while a disc is
+  read, and a disc whose file cannot be read (both by reading the code);
+  a start that ends by itself while Reset is pressed; a provider that hands out a pipe, which can be read once; what a person makes of the library's own
   failure messages, which are passed on as they are. Every file a person
   chooses stays open until the program ends.
 - On a phone: sound latency as a person has it, touch with real fingers
@@ -874,8 +891,8 @@ paths that run most.
   sight writes the save file at once; the console's clock, which runs on
   emulated time, is behind by the time spent away afterwards, as after a
   pause on the desktop.
-- A run ended while the disc is still being read: the activity's thread
-  waits for the board, which reads the whole disc first (10 to 35 seconds
+- A measurement run ended while the disc is still being read: the
+  activity's thread waits for the board, which reads the whole disc first (10 to 35 seconds
   on the emulator), and the system may call that unresponsive.
 - After every run the log has a few lines `Ignoring spurious JVM callback
   after last activity reference was dropped!` from the glue: the activity
