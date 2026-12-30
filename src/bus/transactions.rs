@@ -572,6 +572,8 @@ pub(super) struct Transactions {
     dmac_prefixes: [u64; 9],
     #[cfg(test)]
     dmac_units: u64,
+    #[cfg(test)]
+    dmac_word_units: u64,
     #[cfg(any(test, feature = "kernel-experiment"))]
     dmac_write_wait_enabled: bool,
     dmac_write_wait: [Option<DmacWriteWait>; 2],
@@ -2844,6 +2846,148 @@ impl Bus {
         }
         elapsed
     }
+    /// At a unit boundary, take the whole word units from Work RAM to VDP2
+    /// VRAM that complete strictly before the next device edge: a read, the
+    /// buffer's acceptance of the word and its drain to VRAM, each with the
+    /// clocks its ordinary grant gives it. The raster stands still until the
+    /// devices catch up at `limit`, so every write waits for its access
+    /// timing from the same position. The exclusions are those of
+    /// `block_units`, but for the slot a finished unit offers: with nothing
+    /// to take it, the allocator starts the next unit at once.
+    fn word_units(&mut self, p: Processor, limit: u32) -> u32 {
+        let i = p as usize;
+        let serial = self.onchip[i].serial_dma_requests();
+        let t = &self.transactions;
+        if t.dmac_owner.is_some()
+            || t.active.is_some()
+            || t.internal.iter().any(Option::is_some)
+            || t.writes.iter().any(Option::is_some)
+            || t.lock.is_some()
+            || t.cpu_group.is_some()
+            || t.reset_owner.is_some()
+            || !t.reset_drains.iter().all(VecDeque::is_empty)
+            || t.dmac_read_wait[i].is_some()
+            || t.dmac_write_wait[i].is_some()
+            || t.journals[..2].iter().any(|j| {
+                let j = j.borrow();
+                j.waiting.is_some() || j.pending_write.is_some() || j.vector_waiting.is_some()
+            })
+            || *t.journals[i + 2].borrow() != Journal::default()
+            || self.inline.is_some()
+            || self.cpu_bus_clocks[i].get() != 0
+            || self.scu.dma_pending()
+            || self.onchip[0].refresh_pending()
+            || self.onchip[i].pending_wait_clocks() != 0
+            || self.onchip.iter().any(|c| c.monitors_external_bus())
+            || !self.dmac_pending_write_runtime()
+        {
+            return 0;
+        }
+        // The reference tail of a test counts its writes by the halfword.
+        #[cfg(test)]
+        if !self.dmac_read_tail {
+            return 0;
+        }
+        let plan = self.onchip[i].bus_protocol();
+        let now = self.main_clocks;
+        let (mut elapsed, mut units) = (0, 0u32);
+        // The access timings of each half of VRAM, read when first needed.
+        let mut slots = [None; 2];
+        // Consecutive units reach the renderer as one update.
+        #[cfg(any(test, feature = "video-worker"))]
+        let mut sent = 0..0;
+        while let Some((src, dst)) = self.onchip[i].dma.whole_word_unit(serial) {
+            // Mirrored addresses stay on the ordinary path, where the BSC
+            // sees the pins.
+            let (source, destination) = (Self::physical(src), Self::physical(dst));
+            if source != src
+                || destination != dst & 0x1FFF_FFFF
+                || dst >= 0x4000_0000
+                // Low Work RAM as a 16-bit area, or High Work RAM as the
+                // longword synchronous DRAM the BIOS makes of it.
+                || !match Self::wram_port::<2>(source) {
+                    Some((false, _)) => self.onchip[i].external_bus_width(source) == 2,
+                    Some((true, _)) => self.onchip[i].longword_sdram(source),
+                    None => false,
+                }
+                || !(VRAM..=VRAM + 0x80000 - 2).contains(&destination)
+                || self.onchip[i].external_bus_width(destination) != 4
+                || self.onchip[i].external_little_endian(destination)
+            {
+                break;
+            }
+            let slots = *slots[(destination >> 18 & 1) as usize]
+                .get_or_insert_with(|| self.vdp2.cpu_access_slots(destination));
+            // The first beat on the shared bus claims it, as its grant does.
+            let claim = self.external_owner.get() != Some(p);
+            // The drain waits for an access timing after the BSC's own waits.
+            let raster = &self.raster;
+            let (read, write) =
+                self.onchip[i].plan_dmac_word(&plan, source, destination, claim, |waits| {
+                    raster.vram_wait_clocks(slots, waits)
+                });
+            // The buffer accepts the word in the first clock of its drain.
+            let clocks = read.max(1) + write.max(1);
+            // At a tie devices advance first.
+            if clocks >= limit - elapsed {
+                break;
+            }
+            if claim {
+                self.claim_external_bus(p);
+            }
+            self.onchip[i].restore_bus_protocol(&plan);
+            let value = self.read::<2>(src).unwrap();
+            self.onchip[i].observe_access(
+                src,
+                2,
+                u32::from(u16::from_be_bytes(value)),
+                false,
+                false,
+                false,
+            );
+            let acknowledged = self.onchip[i].dma.complete_whole_word_unit(serial);
+            self.onchip[i].acknowledge_serial_dma(acknowledged);
+            let offset = (destination - VRAM) as usize;
+            if units == 0 {
+                // No unit moves the raster: flush once for all of them.
+                self.before_video_write();
+            }
+            self.fast_writes.set(self.fast_writes.get().wrapping_add(1));
+            self.vdp2.vram[offset..offset + 2].copy_from_slice(&value);
+            #[cfg(any(test, feature = "video-worker"))]
+            if self.video_domain.is_some() {
+                if sent.end != offset {
+                    self.send_vram(sent);
+                    sent = offset..offset;
+                }
+                sent.end += 2;
+            }
+            units += 1;
+            elapsed += clocks;
+        }
+        if units == 0 {
+            return 0;
+        }
+        self.main_clocks = now.wrapping_add(u64::from(elapsed));
+        #[cfg(any(test, feature = "video-worker"))]
+        self.send_vram(sent);
+        self.transactions.previous_dmac = Some(p);
+        self.transactions.previous = Some(p);
+        // The last unit offers its slot as every unit does. Nothing can
+        // take it: the caller's grant finds the board as this call did.
+        self.transactions.dmac_yield = true;
+        #[cfg(any(test, feature = "sound-worker"))]
+        {
+            self.sound_rendezvous.next_id += u64::from(2 * units);
+            self.sound_rendezvous.active_id = self.sound_rendezvous.next_id;
+        }
+        #[cfg(test)]
+        {
+            self.transactions.dmac_word_units += u64::from(units);
+            self.transactions.fast_dma_clocks += u64::from(elapsed);
+        }
+        elapsed
+    }
     #[cfg(any(test, feature = "video-worker"))]
     fn send_vram(&mut self, range: std::ops::Range<usize>) {
         if !range.is_empty() {
@@ -3110,7 +3254,10 @@ impl Bus {
     fn block_boundary(&self) -> Option<Processor> {
         [Processor::Master, Processor::Slave]
             .into_iter()
-            .find(|&p| self.onchip[p as usize].dma.block_ready())
+            .find(|&p| {
+                let dma = &self.onchip[p as usize].dma;
+                dma.block_ready() || dma.word_ready()
+            })
     }
     /// Continue the DMAC units of one SH-2 while no device or other master
     /// can run, then let the allocator grant what comes next.
@@ -3133,7 +3280,11 @@ impl Bus {
         {
             let i = p as usize;
             if owner.is_none() {
-                elapsed = self.block_units(p, limit);
+                elapsed = if self.onchip[i].dma.block_ready() {
+                    self.block_units(p, limit)
+                } else {
+                    self.word_units(p, limit)
+                };
             } else if let Some(prefix) = self.block_prefix(p, limit) {
                 elapsed = prefix + self.block_units(p, limit - prefix);
             }
@@ -7941,6 +8092,218 @@ mod settled_dmac_grant_tests {
             assert!(seen[2].holds > 0 && seen[2].across > 0, "{seen:?}");
             assert!(seen[3].last > 0 && seen[3].wrapped > 0, "{seen:?}");
             assert!(seen[3].displayed > 0, "{seen:?}");
+        }
+    }
+
+    /// Word units into VDP2 VRAM taken whole equal the single beats at
+    /// every step: from High Work RAM as the BIOS sets it up, with its
+    /// refresh timer running, and from Low Work RAM; from one word or from
+    /// consecutive ones, to rising and to falling addresses, and across
+    /// the two halves of VRAM with their own access timings; from start
+    /// positions across a displayed line, the last displayed lines,
+    /// vertical blanking and the field's last line, in slices of several
+    /// sizes. On a displayed line a write waits for its access timing, and
+    /// units are taken whole there all the same.
+    #[test]
+    fn relaxed_whole_word_units_equal_the_single_beats() {
+        use crate::devices::VDP2;
+        const WORDS: u32 = 120;
+        const LINES: [u16; 4] = [100, 221, 261, 262];
+        // The second half of VRAM begins here.
+        const HALF: u32 = 0x4_0000;
+        // For each start line: the units taken whole, in each half of VRAM
+        // and while a write to the first word's half waited; the steps at
+        // which the single beats stood on a displayed line with the block
+        // unfinished, those that found a refresh requested, and the runs
+        // whose block was unfinished at the field's end.
+        #[derive(Default, Debug, Clone, Copy)]
+        struct Seen {
+            whole: [u64; 2],
+            waited: u64,
+            displayed: u32,
+            refreshes: u32,
+            wrapped: u32,
+        }
+        // The first setting leaves the first half no access timing in the
+        // display, so a write there waits for blanking; the second grants
+        // some. The other half has the other setting's.
+        for (setting, cycles) in [[0x0000, 0x0000], [0x0E0E, 0x00EE]].into_iter().enumerate() {
+            let other = [[0x0E0E, 0x00EE], [0x0000, 0x0000]][setting];
+            // (source, CHCR, first destination, lowest destination)
+            for (source, mode, first, lowest) in [
+                // One word to rising addresses: a fill.
+                (HIGH_BLOCK, 0x4601, 0x100, 0x100),
+                (HIGH_BLOCK, 0x5601, 0x100, 0x100),
+                (LOW_WRAM, 0x5601, 0x100, 0x100),
+                (HIGH_BLOCK, 0x5601, HALF - WORDS, HALF - WORDS),
+                // To falling addresses.
+                (HIGH_BLOCK, 0x9601, 0x100 + 2 * (WORDS - 1), 0x100),
+            ] {
+                let seed = {
+                    let mut bus = Bus::default();
+                    bus.set_fast_running(true);
+                    bus.lean_units = true;
+                    bus.dmac_read_tail = true;
+                    bus.transactions.dmac_write_wait_enabled = true;
+                    bus.onchip[0].write32(0xFFFF_FFE4, 0xA55A_00BC).unwrap();
+                    bus.onchip[0].write32(0xFFFF_FFE8, 0xA55A_0000).unwrap();
+                    if source == HIGH_BLOCK {
+                        // CS3 as the BIOS leaves it: longword synchronous
+                        // DRAM with its refresh timer.
+                        bus.onchip[0].write32(0xFFFF_FFE0, 0xA55A_03F1).unwrap();
+                        bus.onchip[0].write32(0xFFFF_FFEC, 0xA55A_0048).unwrap();
+                        bus.onchip[0].write32(0xFFFF_FFF8, 0xA55A_0036).unwrap();
+                        bus.onchip[0].write32(0xFFFF_FFF4, 0xA55A_0000).unwrap();
+                        bus.onchip[0].write32(0xFFFF_FFF0, 0xA55A_0008).unwrap();
+                    }
+                    bus.write16(VDP2, 0x8000).unwrap();
+                    bus.write16(VDP2 + 0x20, 1).unwrap();
+                    bus.write16(VDP2 + 0x10, cycles[0]).unwrap();
+                    bus.write16(VDP2 + 0x12, cycles[1]).unwrap();
+                    bus.write16(VDP2 + 0x18, other[0]).unwrap();
+                    bus.write16(VDP2 + 0x1A, other[1]).unwrap();
+                    for j in 0..WORDS {
+                        bus.write16(source + j * 2, 0x2401 + j as u16).unwrap();
+                    }
+                    while bus.raster.fields == 0 {
+                        bus.fast_advance(64).unwrap();
+                    }
+                    bincode::serialize(&bus).unwrap()
+                };
+                let slots = {
+                    let bus = bincode::deserialize::<Bus>(&seed).unwrap();
+                    let slots = [VRAM, VRAM + HALF].map(|at| bus.vdp2.cpu_access_slots(at));
+                    assert!(slots[0] != 255 && slots[1] != 255 && slots[0] != slots[1]);
+                    slots[0]
+                };
+                let range = lowest as usize..(lowest + 2 * WORDS) as usize;
+                let mut seen = [Seen::default(); 4];
+                for (place, line) in LINES.into_iter().enumerate() {
+                    let seen = &mut seen[place];
+                    for offset in (0..1820).step_by(364) {
+                        let make = |single| {
+                            let mut bus: Bus = bincode::deserialize(&seed).unwrap();
+                            bus.set_fast_running(true);
+                            bus.lean_units = true;
+                            bus.transactions.single_dma_beat = single;
+                            bus.dmac_read_tail = true;
+                            bus.transactions.dmac_write_wait_enabled = true;
+                            while bus.raster.line != line {
+                                bus.fast_advance(1).unwrap();
+                            }
+                            if offset != 0 {
+                                bus.fast_advance(offset).unwrap();
+                            }
+                            for (at, value) in [
+                                (0, source),
+                                (4, VRAM + first),
+                                (8, WORDS),
+                                (12, mode),
+                                (0x30, 1),
+                            ] {
+                                bus.onchip[0].write32(DMAC + at, value).unwrap();
+                            }
+                            bus
+                        };
+                        let (candidate, reference) = (
+                            bincode::serialize(&make(false)).unwrap(),
+                            bincode::serialize(&make(true)).unwrap(),
+                        );
+                        for slices in [
+                            &[1, 4, 11, 32, 128, 2, 7, 256][..],
+                            &[64],
+                            &[256],
+                            &[37, 128],
+                        ] {
+                            let restore = |bytes: &[u8], single| {
+                                let mut bus: Bus = bincode::deserialize(bytes).unwrap();
+                                bus.lean_units = true;
+                                bus.transactions.single_dma_beat = single;
+                                bus.dmac_read_tail = true;
+                                bus.transactions.dmac_write_wait_enabled = true;
+                                bus
+                            };
+                            let (mut candidate, mut reference) =
+                                (restore(&candidate, false), restore(&reference, true));
+                            let at = format!(
+                                "{cycles:x?} {source:x} {mode:x} {first:x} line {line} offset {offset} {slices:?}"
+                            );
+                            let count = |bus: &Bus| bus.onchip[0].read32(DMAC + 8).unwrap();
+                            let (mut step, field) = (0, reference.raster.fields);
+                            while count(&reference) != 0 || reference.transactions.active.is_some()
+                            {
+                                assert!(step < 200_000, "{at}");
+                                let clocks = slices[step % slices.len()];
+                                step += 1;
+                                let waits = !reference.raster.vram_unwaited(slots, 1);
+                                let before = candidate.transactions.dmac_word_units;
+                                let half =
+                                    candidate.onchip[0].read32(DMAC + 4).unwrap() >= VRAM + HALF;
+                                for bus in [&mut candidate, &mut reference] {
+                                    bus.fast_advance(clocks).unwrap();
+                                }
+                                let taken = candidate.transactions.dmac_word_units - before;
+                                seen.whole[usize::from(half)] += taken;
+                                if waits && !half && !reference.raster.vram_unwaited(slots, 1) {
+                                    seen.waited += taken;
+                                }
+                                if count(&reference) != 0 {
+                                    seen.displayed += u32::from(waits);
+                                    seen.refreshes +=
+                                        u32::from(reference.onchip[0].refresh_pending());
+                                    seen.wrapped += u32::from(
+                                        reference.raster.fields != field
+                                            && reference.raster.line == 0,
+                                    );
+                                }
+                                let at = format!("{at} step {step}");
+                                assert_eq!(candidate.main_clocks, reference.main_clocks, "{at}");
+                                assert_eq!(
+                                    candidate.raster.counters(),
+                                    reference.raster.counters(),
+                                    "{at}"
+                                );
+                                assert_eq!(count(&candidate), count(&reference), "{at}");
+                                assert!(
+                                    candidate.transactions.active == reference.transactions.active,
+                                    "{at}"
+                                );
+                                assert!(
+                                    candidate.vdp2.vram[range.clone()]
+                                        == reference.vdp2.vram[range.clone()],
+                                    "{at}"
+                                );
+                                assert_eq!(candidate.fast_writes, reference.fast_writes, "{at}");
+                                assert_same_block(&candidate, &reference);
+                            }
+                            assert_eq!(reference.transactions.dmac_word_units, 0, "{at}");
+                            assert!(
+                                candidate.vdp2.vram[range.clone()]
+                                    .iter()
+                                    .all(|&byte| byte != 0),
+                                "{at}"
+                            );
+                        }
+                    }
+                }
+                // Every case occurred: units taken whole from every start
+                // line, on the displayed lines also while a write waited
+                // for a timing the display grants, in the second half of
+                // VRAM if the block reaches it, between refreshes of High
+                // Work RAM, and a block that went on in the next field's
+                // first line.
+                let at = format!("{cycles:x?} {source:x} {mode:x} {first:x} {seen:?}");
+                for place in [0, 1] {
+                    assert!(seen[place].displayed > 0, "{at}");
+                    assert!(seen[place].waited > 0 || slots == 0, "{at}");
+                }
+                for seen in seen {
+                    assert!(seen.whole[0] > 0, "{at}");
+                    assert_eq!(seen.whole[1] > 0, lowest + 2 * WORDS > HALF, "{at}");
+                    assert_eq!(seen.refreshes > 0, source == HIGH_BLOCK, "{at}");
+                }
+                assert!(seen[3].wrapped > 0, "{at}");
+            }
         }
     }
 

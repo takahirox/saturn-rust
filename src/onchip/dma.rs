@@ -555,6 +555,47 @@ impl Dma {
         self.complete_transfer(selected, 16, 4, false, false)
     }
 
+    /// The source and destination of the next word unit, if `transfer`
+    /// would accept it now and it finishes as every unit before it did: no
+    /// unit in progress, one enabled dual-address auto-request channel in
+    /// cycle-steal mode with more units to follow, and no second enabled
+    /// channel. The unit that ends the block and sets TE is left to
+    /// `transfer`.
+    pub(crate) fn whole_word_unit(&self, serial: [bool; 2]) -> Option<(u32, u32)> {
+        if !self.word_ready() {
+            return None;
+        }
+        let selected = self.requested_channel(serial)?;
+        let c = &self.channels[selected];
+        // DE without TE, dual address, cycle steal, auto-request, words.
+        (c.control & 0x0E1B == 0x0601
+            && self.channels[1 - selected].control & 3 != 1
+            && c.count != 1
+            && (c.control >> 12) & 3 != 3
+            && (c.control >> 14) & 3 != 3
+            && c.source.is_multiple_of(2)
+            && c.destination.is_multiple_of(2))
+        .then_some((c.source, c.destination))
+    }
+    /// A quick necessary condition of `whole_word_unit`: no unit is in
+    /// progress and a channel is programmed as it requires.
+    pub(crate) fn word_ready(&self) -> bool {
+        self.selected.is_none()
+            && !self.address_error
+            && self.operation & 7 == 1
+            && self.channels.iter().any(|c| c.control & 0x0E1B == 0x0601)
+    }
+    /// Accept and complete the unit that `whole_word_unit` described.
+    /// Returns the request to acknowledge, as `transfer` does.
+    pub(crate) fn complete_whole_word_unit(&mut self, serial: [bool; 2]) -> u8 {
+        debug_assert!(self.whole_word_unit(serial).is_some());
+        let selected = self.requested_channel(serial).unwrap();
+        let c = &mut self.channels[selected];
+        c.external_edge = false;
+        c.burst = false;
+        self.complete_transfer(selected, 2, 1, false, false)
+    }
+
     pub(crate) fn complete_buffered_dual(&mut self, key: PendingWriteKey, size: u32) -> u8 {
         debug_assert!(self.pending_write_key() == Some(key));
         self.selected = None;
