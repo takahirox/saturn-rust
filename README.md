@@ -188,6 +188,8 @@ scheduler. Volume applies after the bounded Web Audio consumer, leaving guest
 PCM, emulation timing and pitch handling intact.
 
 - [Build, run, test and Pages setup](docs/setup.md)
+- [Native player: desktop and Android, measurements](docs/native-player.md)
+- [Android package: installing and releasing](docs/android-install.md)
 - [Mobile layout, input and preferences validation](docs/validation-issue-363.md)
 - [Player and touch controller validation](docs/validation-issue-257.md)
 - [Cartridges and persistent saves](docs/validation-issue-260.md)

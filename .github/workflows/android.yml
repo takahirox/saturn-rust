@@ -1,0 +1,151 @@
+name: Android package
+
+# Builds the native player's Android package (native/, scripts/build-android.sh),
+# which the Browser Pages workflow does not build. Started by hand with
+# "release", it also builds the package for other people, signed with the key
+# in the repository's secrets, and attaches it to a draft release: nothing is
+# public until a person publishes that draft. See docs/android-install.md.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "native/**"
+      - "src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "web/style.css"
+      - "web/joystick.js"
+      - "web/icon-maskable-512.png"
+      - "scripts/build-android.sh"
+      - ".github/workflows/android.yml"
+  pull_request:
+    branches: [main]
+    paths:
+      - "native/**"
+      - "src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - "web/style.css"
+      - "web/joystick.js"
+      - "web/icon-maskable-512.png"
+      - "scripts/build-android.sh"
+      - ".github/workflows/android.yml"
+  workflow_dispatch:
+    inputs:
+      release:
+        description: Build the signed package and attach it to a draft release
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-package-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  package:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Set up stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal --component rustfmt --component clippy
+          rustup default stable
+          rustup target add aarch64-linux-android
+      # The sound library's Linux side is built against ALSA's headers.
+      - name: Install ALSA's headers
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev
+      - name: Check the player's crate
+        working-directory: native
+        run: |
+          cargo fmt --check
+          cargo test --locked --lib
+          ndk=$(ls -d "$ANDROID_HOME"/ndk/* | sort -V | tail -n 1)
+          bin=$(ls -d "$ndk"/toolchains/llvm/prebuilt/*/bin | head -n 1)
+          CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$bin/aarch64-linux-android30-clang" \
+            cargo clippy --locked --lib --target aarch64-linux-android -- -D warnings
+      # The runner has no debug key; Android's tools would make this one.
+      - name: Make a debug key
+        run: |
+          mkdir -p "$HOME/.android"
+          keytool -genkeypair -keystore "$HOME/.android/debug.keystore" -storepass android \
+            -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 30 \
+            -dname "CN=Android Debug,O=Android,C=US"
+      - name: Build the trial package
+        run: sh scripts/build-android.sh
+      - name: Check the trial package
+        run: |
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | grep -v -- -rc | sort -V | tail -n 1)
+          apk=native/target/android/saturn-native.apk
+          "$tools/apksigner" verify "$apk"
+          "$tools/zipalign" -c -P 16 4 "$apk"
+          "$tools/aapt2" dump badging "$apk" | tee badging.txt
+          grep -q "^package: name='org.saturnrust.player'" badging.txt
+          grep -q "^application-debuggable" badging.txt
+          grep -q "^native-code: 'arm64-v8a'" badging.txt
+          unzip -l "$apk" | grep -q "assets/player.html"
+
+  release:
+    if: github.event_name == 'workflow_dispatch' && inputs.release && github.ref == 'refs/heads/main'
+    needs: package
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Set up stable Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          rustup target add aarch64-linux-android
+      - name: Build the signed package
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          [ -n "$KEYSTORE_BASE64" ] || { echo "The secret ANDROID_KEYSTORE_BASE64 is not set" >&2; exit 1; }
+          export ANDROID_KEYSTORE="$RUNNER_TEMP/release.keystore"
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$ANDROID_KEYSTORE"
+          sh scripts/build-android.sh --release
+          rm -f "$ANDROID_KEYSTORE"
+      - name: Describe the package
+        id: package
+        run: |
+          tools=$(ls -d "$ANDROID_HOME"/build-tools/* | grep -v -- -rc | sort -V | tail -n 1)
+          apk=$(ls native/target/android/saturn-*.apk)
+          "$tools/aapt2" dump badging "$apk" > badging.txt
+          ! grep -q "^application-debuggable" badging.txt
+          version=$(sed -n "s/^package: .* versionName='\([^']*\)'.*/\1/p" badging.txt)
+          code=$(sed -n "s/^package: .* versionCode='\([^']*\)'.*/\1/p" badging.txt)
+          signer=$("$tools/apksigner" verify --print-certs "$apk" |
+            sed -n 's/^Signer #1 certificate SHA-256 digest: //p')
+          [ -n "$version" ] && [ -n "$code" ] && [ -n "$signer" ]
+          {
+            echo "The native player for Android 11 and later on 64-bit ARM, version $version (code $code)."
+            echo "How to install it, and what it needs:"
+            echo "[docs/android-install.md]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/blob/$GITHUB_SHA/docs/android-install.md)."
+            echo
+            echo "- Built from $GITHUB_SHA"
+            echo "- SHA-256 of \`$(basename "$apk")\`: \`$(sha256sum "$apk" | cut -d' ' -f1)\`"
+            echo "- SHA-256 of the signing certificate: \`$signer\`"
+          } > notes.md
+          cat notes.md
+          echo "apk=$apk" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      # A draft: its tag is made, and it is public, when a person publishes it.
+      - name: Make the draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APK: ${{ steps.package.outputs.apk }}
+          VERSION: ${{ steps.package.outputs.version }}
+        run: |
+          gh release create "android-v$VERSION" "$APK" --draft --target "$GITHUB_SHA" \
+            --title "Saturn for Android $VERSION" --notes-file notes.md

@@ -7,10 +7,13 @@
      android.app.NativeActivity itself, in a process of its own, is the
      player without controls for a measurement: it reads args.txt from the
      package's external files directory and is exported so that adb can
-     start it. It takes nothing from whoever starts it.
-     The versions and the SDK levels are given by scripts/build-android.sh.
-     enableOnBackInvokedCallback: the Back key reaches the library.
-     debuggable: a trial's package, open to run-as and to profilers. -->
+     start it. It takes nothing from whoever starts it. It is in the trial's
+     package only: scripts/build-android.sh leaves the lines between the
+     two "trial" marks out of a release.
+     The versions and the SDK levels are given by scripts/build-android.sh,
+     which also makes the trial's package debuggable (open to run-as and to
+     profilers); a release is not.
+     enableOnBackInvokedCallback: the Back key reaches the library. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="org.saturnrust.player">
 
@@ -18,7 +21,6 @@
         android:label="Saturn"
         android:icon="@mipmap/icon"
         android:hasCode="true"
-        android:debuggable="true"
         android:extractNativeLibs="false"
         android:enableOnBackInvokedCallback="false">
         <!-- configChanges: the activity is not made anew when the device is
@@ -38,6 +40,7 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- trial -->
         <activity
             android:name="android.app.NativeActivity"
             android:exported="true"
@@ -50,5 +53,6 @@
                 android:name="android.app.lib_name"
                 android:value="saturn_native" />
         </activity>
+        <!-- /trial -->
     </application>
 </manifest>

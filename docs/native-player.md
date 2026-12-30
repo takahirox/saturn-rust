@@ -389,7 +389,17 @@ What differs from the desktop:
 ```sh
 sh scripts/build-android.sh
 # native/target/android/saturn-native.apk
+sh scripts/build-android.sh --release
+# native/target/android/saturn-<version>.apk
 ```
+
+The first is the trial's package: debuggable, with the measurement
+activity, signed with the debug key. The second is the one for other
+people: neither, and signed with the key that the environment names
+([installing and releasing](android-install.md)). The workflow "Android
+package" builds the first for every change to the player, with the
+crate's tests and its lint for the Android target, which the Browser Pages
+workflow does not run.
 
 It needs, and installs nothing of: the Rust target `aarch64-linux-android`,
 an Android SDK with an NDK, build tools and a platform, a JDK (`javac` for
@@ -401,7 +411,7 @@ here was built with NDK 26.1.10909125, build tools 36.0.0 and platform
 `android-36`. Build tools before 35 cannot align the library for 16 KiB
 pages, and the script stops there. The package targets the platform's API
 level, of which only 36 was run; it loads on Android 11 (API 30) and later,
-on arm64 only, and is signed with the debug key. The library is built with
+on arm64 only. The library is built with
 `--lib`: a bare `cargo build` for the Android target fails at the desktop
 binary, which has no window library there.
 
@@ -578,6 +588,26 @@ ran at 14 fields a second with 191 underruns: a software rasteriser's
 figures, which say nothing about a phone's GPU. The board's figures on the
 emulator (2.4 ms a field paced in Code R's boot) are a Mac's core under a
 hypervisor.
+
+### The package for other people
+
+`sh scripts/build-android.sh --release`, with a key made for the trial and
+thrown away, on the same emulator:
+
+| Checked | Result |
+| --- | --- |
+| The package's description | version 0.1.0, code 1000; not debuggable; `PlayerActivity` and no `android.app.NativeActivity`; the signer is the key named; aligned to 16 KiB |
+| Installed where no package was, started | the page is there; `run-as` says the package is not debuggable; the measurement activity does not exist |
+| A BIOS chosen, then version 0.1.1 (`ANDROID_VERSION_NAME`) installed over it | accepted, code 1001; the BIOS is still chosen |
+| Version 0.1.0 over 0.1.1 | refused: `INSTALL_FAILED_VERSION_DOWNGRADE` |
+| Version 0.1.1 over the trial's package, which the debug key signed | refused: `INSTALL_FAILED_UPDATE_INCOMPATIBLE` |
+| Without the key's variables | the script stops before building |
+| The trial's package built afterwards | debuggable, with the measurement activity, as before |
+| That package, code 1000, over a trial's package from before this change, code 1 | accepted; the chosen files are still chosen |
+
+Not done: a release signed with the owner's key, the workflow's release
+job (it needs the repository's secrets), an installation from a browser's
+download with the questions Android asks there, and anything on a phone.
 
 ### Scheduling requests
 
