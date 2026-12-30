@@ -564,8 +564,8 @@ while the package's CPU time rose from 14.0 to 14.2 and 14.7, the battery
 going from 29.6 to 34.5 °C; a browser run of another session at 32.0 °C
 took 25.8 ms again. What slowed the browser more than the package there
 was not examined; in the session with the switch below the fastest
-cores were lower before the last run than before the third, but the
-samples in between do not follow the runs' times.
+cores were lower ahead of the last run's window than ahead of the
+third's, but the samples in between do not follow the runs' times.
 
 **Where the thread runs.** In one pair of runs, sampled seven and nine times
 during the fight, Chrome's Worker for the board and the package's board
@@ -662,14 +662,14 @@ has the page's own JavaScript on the Worker, which carries no such
 checks: 2.02 ms in run 5 and 1.95 in run 6; the module's functions alone
 are 28.70 and 35.49 ms, 1.24 times. Whether all of that is the checks is
 not shown. The JavaScript did not slow from run 5 to run 6, but it is no
-steady measure (1.18 ms in the cool profile above, while the module as
-shipped rose 1.44 times from there to run 6); the VDP1's function, which
-the forced checks leave alone on the desktop, took 1.12 times; and run 6
-retired 1.5 % more master instructions a field than run 5 (152,491
-against 150,247; runs 1 to 3 are as run 5, run 4 as run 6). In proportion
-the switch takes most from the functions the forced checks add most to on
-the desktop; of the 6.7 ms, 2.1 are in the SH-2 loop and 2.1 in the small
-functions.
+steady measure (1.18 ms in the cool profile above and 1.65 times that in
+run 6, while the module as shipped rose 1.44 times); the VDP1's function,
+which the forced checks leave alone on the desktop, took 1.12 times; and
+run 6 retired 1.5 % more master instructions a field than run 5 (152,491
+against 150,247; runs 1 to 3 are as run 5, run 4 as run 6). In
+proportion the switch takes most from the functions the forced checks
+add most to on the desktop; of the 6.7 ms between the two runs, 2.1 are
+in the SH-2 loop and 2.1 in "Everything else".
 
 Run 1 is what the cool runs of the earlier sessions took (25.1 to
 25.8 ms), beside which the package's CPU time was 12.9 to 14.5 ms.
