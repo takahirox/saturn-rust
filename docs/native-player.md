@@ -9,7 +9,7 @@ It is a trial. It has no interface beyond a window and the keyboard, and
 it is not built or tested by CI.
 
 The same crate also builds as an Android package: see
-[Android trial](#android-trial). That one has run on an emulator only.
+[Android trial](#android-trial), which has controls of its own.
 
 ## Layout
 
@@ -44,8 +44,10 @@ scaled by the system, bilinearly.
 
 ```sh
 sh scripts/build-native.sh
-native/target/release/saturn-native <bios> <disc.cue|disc.chd|disc.iso> --save console.sav
+native/target/release/saturn-native <bios> [<disc.cue|disc.chd|disc.iso>] --save console.sav
 ```
+
+Without a disc the console starts with its drive empty.
 
 Keys are the browser player's: arrows, Z X C (A B C), A S D (X Y Z), Q W
 (L R), Enter (Start). Space pauses; Tab held runs unpaced. Without
@@ -289,9 +291,11 @@ has it on `main`; it is not changed here.
 ## Android trial
 
 The crate also builds as a shared library for Android on arm64, packaged
-with the system's own `NativeActivity`: no Java or Kotlin code, no Gradle.
-It was written to see how a phone's CPU divides its time with nothing of
-the browser around the machine.
+around the system's own `NativeActivity` without Gradle. It was written to
+see how a phone's CPU divides its time with nothing of the browser around
+the machine. A Java part was added afterwards so that the package can be
+used on the phone alone: it lays the browser player's controls over the
+native picture (#497).
 
 No phone was there when it was written. Everything down to
 [On a phone](#on-a-phone) was done on an emulator on the desktop of the
@@ -306,9 +310,37 @@ was connected later; its figures are in that section alone.
   has the desktop main thread's part: the window, the input, the sound
   device. The board, the sound owner and the video thread are the same code
   as on the desktop.
-- `native/android/AndroidManifest.xml`: the package `org.saturnrust.player`
-  with one `android.app.NativeActivity`, landscape, and debuggable, so
-  that `run-as` and profilers work on it.
+- `native/android/AndroidManifest.xml`: the package `org.saturnrust.player`,
+  debuggable, so that `run-as` and profilers work on it, with two
+  activities.
+- `PlayerActivity` (`native/android/java`) is what a person starts. It is a
+  `NativeActivity`: the picture is its window, drawn by the library. Over
+  the window it lays a web view with a page of the package's own
+  (`native/android/assets`): the browser player's markup for the picture's
+  surround, the touch pads, the toolbar and the media panel, styled by the
+  browser player's stylesheet (`web/style.css`, copied in at build time, as
+  is `web/joystick.js`). The page is see-through where the picture is. It
+  is loaded from the package and can load nothing from anywhere else.
+  The web view takes no keys: they reach the library as before.
+- The page tells the activity what a person asks for. The BIOS and the disc
+  are chosen with the system's document picker; the activity keeps the
+  choice with the permission to read it, holds the file open and names the
+  descriptor (`fd:<n>`) to the library. Nothing is copied. Everything else
+  goes to the library as lines through a pipe the activity makes before the
+  library is loaded (the environment variable `SATURN_CONTROL` names its
+  ends): start, stop, the cover, pause, the buttons held, the volume, and
+  where in the window the page has left room for the picture. The
+  library's events come back through a second pipe. `session` in
+  `android.rs` lists both.
+- The library keeps the window and its surface from one run to the next. A
+  start reads the BIOS and, if one is chosen, the disc, restores
+  `console.sav`, and sets the console's clock to the device's local time,
+  as the browser player does, so that the BIOS does not ask for the date.
+  The cover and the disc of a running machine are changed by the board
+  before its next field (`player::Live`).
+- `android.app.NativeActivity` itself is declared as a second activity, in
+  a process of its own (`:measure`), without controls: started over `adb`
+  it reads `args.txt` as the package did before it had a Java part.
 - `scripts/build-android.sh` builds the library with the desktop's inlining
   threshold and packs, aligns and signs the package.
 
@@ -317,7 +349,9 @@ What differs from the desktop:
 - The activity's events are read from `android-activity` directly, not
   through winit. winit's loop on Android does not pass on the end of an
   activity and cannot be made twice in a process, and Android makes an
-  activity again in the process of the last one. `android-activity` was in
+  activity again in the process of the last one (the measurement activity's;
+  `PlayerActivity` ends its process when it is destroyed, which gives the
+  disc's memory back at once). `android-activity` was in
   the lock file already, as winit's own dependency; the desktop build does
   not compile it and the Android build does not compile winit.
 - The pictures go to a Vulkan surface: the library's `gpu` feature has no
@@ -331,10 +365,16 @@ What differs from the desktop:
   therefore given the window's shape in the picture's own pixels, and the
   picture is copied into its middle, black around it, so that it is shown
   at 4:3. Where the surface takes no copies the picture fills the window.
+  Under the page the picture goes where the page says instead
+  (`Target::place`): the surface is the window measured in the pixels the
+  frame has at that place, so the frame lies there to within one of those
+  pixels, which is several of the screen's.
 - The disc is read into memory whole, as on the desktop, by the board
-  thread. Through the emulator's shared storage a 453 MB disc took 10–35 s
-  before the first field.
-- The screen is kept on while the activity is in front.
+  thread; one put into a running console by a thread of its own, beside
+  the machine. A chosen file is read by position, so that two threads may
+  read one descriptor. Through the emulator's shared storage a 453 MB disc
+  took 10–35 s before the first field.
+- The screen is kept on while a machine runs.
 
 ### Build
 
@@ -344,27 +384,71 @@ sh scripts/build-android.sh
 ```
 
 It needs, and installs nothing of: the Rust target `aarch64-linux-android`,
-an Android SDK with an NDK, build tools and a platform, a JDK (for
-`apksigner`), `zip`, and Android's debug key. The comment at the top of the
-script names the variables that choose them. The package here was built
-with NDK 26.1.10909125, build tools 36.0.0 and platform `android-36`.
-Build tools before 35 cannot align the library for 16 KiB pages, and the
-script stops there. The package targets the platform's API level, of which
-only 36 was run; it loads on Android 11 (API 30) and later, on arm64 only,
-and is signed with the debug key. The library is built with `--lib`: a
-bare `cargo build` for the Android target fails at the desktop binary,
-which has no window library there.
+an Android SDK with an NDK, build tools and a platform, a JDK (`javac` for
+the activity, which the build tools' `d8` turns into the package's
+`classes.dex`, and `apksigner`), `zip`, and Android's debug key. The page
+and the two files it takes from `web/` are packaged as assets. The comment
+at the top of the script names the variables that choose them. The package
+here was built with NDK 26.1.10909125, build tools 36.0.0 and platform
+`android-36`. Build tools before 35 cannot align the library for 16 KiB
+pages, and the script stops there. The package targets the platform's API
+level, of which only 36 was run; it loads on Android 11 (API 30) and later,
+on arm64 only, and is signed with the debug key. The library is built with
+`--lib`: a bare `cargo build` for the Android target fails at the desktop
+binary, which has no window library there.
 
 ### Use
 
-There is no command line. The options are read from `args.txt` in the
-package's external files directory, in the desktop's syntax (`setup.rs`
-lists them); a word with spaces is put in double quotes, and file names
-are taken from that directory. The report goes to `report.json` there, or
-where `--report` says. A run that fails writes `{"error": "..."}` to the
-same file instead, and a file of that name from an earlier run is removed
-when the run starts.
-The directory exists once the package has been started once.
+On the phone: start "Saturn". The screen is the browser player's: the
+picture with Insert Disc and Select BIOS on it while nothing runs, the
+touch pads, Play, Reset, the sound, and the media panel with a Disc and a
+BIOS slot. Held upright the panel lies under the player; held sideways the
+picture fills the height between the pads and More opens the panel.
+
+- Select BIOS, or Insert in the BIOS slot, opens the system's picker. A
+  file that is not 512 KiB is refused where the provider tells its length.
+- Play starts the console. With no disc chosen it starts with its drive
+  empty, as a console without a disc does.
+- A disc is a CHD or an ISO image, told apart by its first bytes; a cue
+  sheet with its track files cannot be chosen, because the picker gives one
+  file. Insert Disc on the empty picture also starts the console when a
+  BIOS is there.
+- While the console runs, the Disc slot has Open cover and Close cover.
+  With the cover open, Insert puts another disc in and Clear takes the disc
+  out; the console sees the change when the cover is closed. With the cover
+  closed both are disabled, as in the browser player. The cover cannot be
+  closed while a disc is read. A disc chosen in the moment Play or Reset
+  is pressed is in the drive of that start if the choice came first, and
+  otherwise is not put in: the slot says that the change waits for the
+  next reset.
+- Play and Pause; Reset starts the console again from the chosen files.
+  Clearing the BIOS switches the console off. A BIOS chosen while it runs
+  is used from the next reset.
+- The pads are the browser player's fixed joystick and buttons with slide
+  input: `player.js` has its own reduced copy of that code from
+  `web/app.js`, which a change there does not reach. A keyboard or a pad's
+  keys work as below; Space pauses and the Play button follows.
+- Back closes the media panel where it is open. While a console is on it
+  then says that Back again leaves, and leaves on a second Back within
+  three seconds: a swipe from the screen's edge, where the pads are, is
+  Back too. With no console on it ends the program at once. The console's
+  backup memory and clock are kept in `console.sav` in the package's
+  external files directory, written when the game saves, when the program
+  leaves the front and when the console stops.
+- The page keeps the sound's level; the activity stores it.
+- The choices stay until others are made. A file that has been moved or
+  deleted is said to be missing at the next start of the program.
+
+The page is in English, as the browser player is.
+
+For a measurement there is no command line. The options are read from
+`args.txt` in the package's external files directory, in the desktop's
+syntax (`setup.rs` lists them); a word with spaces is put in double quotes,
+and file names are taken from that directory. The report goes to
+`report.json` there, or where `--report` says. A run that fails writes
+`{"error": "..."}` to the same file instead, and a file of that name from an
+earlier run is removed when the run starts. The directory exists once the
+package has been started once.
 
 ```sh
 adb install -r native/target/android/saturn-native.apk
@@ -387,7 +471,8 @@ either way; the activity then closes. Without `--fields` the report has no
 per-field times, as on the desktop. `adb shell am force-stop
 org.saturnrust.player` ends a run without a report.
 
-Input, when no `--route` is given:
+Input of the measurement activity, when no `--route` is given (the
+player's own activity takes keys the same way and touch through its page):
 
 - A keyboard's keys as on the desktop.
 - A pad's keys: the direction keys, A B C X Y Z, L1, R1, Start. A pad's
@@ -425,6 +510,32 @@ and the boot route of the measurements above.
 | Keys and single touches sent with `adb shell input` | every zone and key gave its button in the log. Touch needs the window: with `--video none` only keys are read |
 | A run that fails, with `--report <name>` and an older file of that name | the older file goes when the run starts and the error is written under that name |
 | `--save` | the file is written and a second run restores it |
+
+The player's own activity was checked later on the same emulator, with
+files in its Downloads and taps and keys sent with `adb shell input`. Where
+a picture was on the screen, a screen capture was sorted by colour and
+counted; it was looked at only while no console ran.
+
+| Check | Result |
+| --- | --- |
+| The page over the window, upright | the browser player's controls; the picture's place is across the window under the camera's cutout, 1,080 by 810 of 1,080 by 2,400; both slots and the player fit without scrolling |
+| The same, turned | the picture's place is 1,356 by 1,017 between the pads, the toolbar's two groups above them; More lays the panel over it |
+| Select BIOS, a 512 KiB file | named in the BIOS slot; Play is enabled; the choice is there after the package is installed again |
+| A 10-byte file chosen as the BIOS | refused with its length, and the BIOS chosen before stays |
+| Play with the BIOS alone | the console runs with its drive empty and shows the BIOS's pictures. Before the clock was set at the start, the BIOS asked for the date; afterwards the colours of that screen are not at the places sampled |
+| Open cover, Insert (a 410 MB CHD), Close cover | "Cover open", then "Reading locally…" for some seconds, then "Disc inserted"; closed again the slot says so and Insert and Clear are disabled. The library did not refuse the change. The BIOS's screen stayed, also after Start was held: whether and how the BIOS goes on to a disc put in at its own screen was not followed |
+| Open cover, Clear | "Cover open · Empty" |
+| Play with the BIOS and the disc | the console runs about ten seconds later (the disc is read whole) and the picture goes on from the BIOS's to bright full ones without asking for the date |
+| The picture's place | lit pixels on every edge of the place the page left, upright (rows 118 to 927) and turned (columns 581 to 1,936), and after turning while the console ran |
+| The pads | A, Right and Up on the stick, Start and L each gave its button in the log; so did a key |
+| Pause | two captures two seconds apart are the same |
+| Pause on a bright picture, then Home and back, then turned and upright again | the same lit pixels at the picture's place each time (11 % of it, at the same bounds; turned, the same share in the turned place). Before the video thread showed a paused console's last picture again, the place was black after each of these |
+| Space on a paused console | it runs and the button says Pause |
+| Back while a console is on, again after four seconds, again at once | the program stays, stays, and ends; `console.sav` is written |
+| Play, then Back twice while the disc is read | the program is gone within three seconds: it does not wait for the read |
+| Clear in the BIOS slot while the console runs | the console stops, the empty picture is back, `console.sav` is written |
+| Back with the panel open (turned), then again | the panel closes; then the program ends, its process is gone and `console.sav` is written |
+| `am start -n org.saturnrust.player/android.app.NativeActivity` with an `args.txt` naming the BIOS alone | runs what the file says and writes its report; a second start runs in the same process |
 
 The host Vulkan's refusal is the emulator's translation, not the library's
 shader on a Vulkan driver of its own: MoltenVK turns the shader into Metal
@@ -747,6 +858,26 @@ paths that run most.
   the desktop's native player inside a paced window (the one taken fell
   before the window and was not used); another browser on Android, an iOS
   browser, another title or scene.
+- The player's own activity: on a phone, by a person's fingers, more than
+  one at once; the sound's level and mute by ear; Android 11 to 15 (only
+  API 36 was run) and a device whose web view is older than the emulator's
+  or missing; a tablet, split screen, a large font, a screen reader; a
+  game started from a disc put in at the BIOS's own screen, and a disc
+  changed while a game that asks for the next one waits for it;
+  files from a provider other than the device's own storage (an SD card,
+  another program; cloud files are not offered); a provider that does not
+  tell a file's length or does not keep the permission; whether the kept
+  permission survives a restart of the phone; a disc too large for the
+  phone's memory, which is read whole; the program ended by the system
+  while the picker is in front (the kept and the new choice are then
+  opened one after the other; not run); a provider that does not answer,
+  behind whose file the next choice waits; a disc chosen in the moment
+  Play is pressed, and a disc whose file cannot be read (the page's script
+  was run with those events outside the program, not the program); a
+  start that ends by itself while Reset is pressed; a provider that hands
+  out a pipe, which can be read once; what a person makes of the library's
+  own failure messages, which are passed on as they are. Every file a
+  person chooses stays open until the program ends.
 - On a phone: sound latency as a person has it, touch with real fingers
   and more than one at once, a real pad, more titles than the two above,
   a phone that is not charging, another phone.
@@ -756,7 +887,7 @@ paths that run most.
 - A Vulkan driver other than the Pixel 7a's with the compositor's
   shaders. If one refuses them the player stops with the device's message;
   there is no software picture to fall back to, as on the desktop.
-- A screen that turns, a window that changes size, split screen, a call or
+- A window that changes size other than by turning, split screen, a call or
   another program's sound arriving, a sound device that changes
   (headphones), the system ending the process while it is away.
 - A profile trained on the phone itself (`--train` there); the build
@@ -765,9 +896,10 @@ paths that run most.
   sight writes the save file at once; the console's clock, which runs on
   emulated time, is behind by the time spent away afterwards, as after a
   pause on the desktop.
-- A run ended while the disc is still being read: the activity's thread
-  waits for the board, which reads the whole disc first (10 to 35 seconds
-  on the emulator), and the system may call that unresponsive.
+- A measurement run ended while the disc is still being read: the
+  activity's thread waits for the board, which reads the whole disc first
+  (10 to 35 seconds on the emulator), and the system may call that
+  unresponsive.
 - After every run the log has a few lines `Ignoring spurious JVM callback
   after last activity reference was dropped!` from the glue: the activity
   is closed by returning from `android_main`, and its last events arrive

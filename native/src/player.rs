@@ -13,13 +13,14 @@ use saturn_rust::{
     FieldProgress, Machine,
     bus::video_queue::Renderer,
     gpu::{self, wgpu},
+    media::Media,
     sound::remote::RemoteOwner,
 };
 use std::{
     sync::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::Relaxed},
-        mpsc::{self, Receiver, Sender, TryRecvError},
+        mpsc::{self, Receiver, RecvTimeoutError, Sender, TryRecvError},
     },
     thread,
     time::{Duration, Instant},
@@ -138,9 +139,21 @@ fn store(machine: &Machine, path: &std::path::Path, anchor: &mut u64) -> Result<
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
+/// A change to the running machine that someone asks for from outside it.
+pub enum Live {
+    /// The CD cover, opened or closed.
+    Cover(bool),
+    /// With the cover open: the disc put in, or the drive emptied. The
+    /// board says whether the drive took the change; with the cover closed
+    /// it does not.
+    Disc(Option<Media>, Box<dyn FnOnce(bool) + Send>),
+}
+
 /// What the window's thread tells the others.
 #[derive(Default)]
 pub struct Controls {
+    /// Applied by the board before its next field, also while paused.
+    pub live: Mutex<Vec<Live>>,
     pub buttons: AtomicU32,
     pub paused: AtomicBool,
     pub fast: AtomicBool,
@@ -325,6 +338,9 @@ pub struct Target {
     /// The window's width (upper half) and height where the picture is to
     /// keep its shape in a window of another; 0 where the window has it.
     window: AtomicU64,
+    /// Where in the window the picture is to lie: left, top, width and
+    /// height in the window's pixels, sixteen bits each; 0 for its middle.
+    view: AtomicU64,
 }
 
 impl Target {
@@ -355,6 +371,26 @@ impl Target {
         let size = ((window >> 32) as u32, window as u32);
         (size.0 > 0 && size.1 > 0).then_some(size)
     }
+
+    /// Show the picture in this part of the window, given as left, top,
+    /// width and height in the window's pixels, where the window's size is
+    /// known (`replace`); `None` puts it back in the middle at 4:3. What
+    /// else is drawn over the window says where it has left room.
+    pub fn place(&self, view: Option<[u32; 4]>) {
+        let packed = view.map_or(0, |view| {
+            view.iter()
+                .fold(0u64, |all, &part| all << 16 | u64::from(part.min(0xffff)))
+        });
+        // Read by the video thread for each picture: the surface is the same.
+        self.view.store(packed, Relaxed);
+    }
+
+    fn view(&self) -> Option<[u32; 4]> {
+        let view = self.view.load(Relaxed);
+        let part = |shift: u32| (view >> shift) as u32 & 0xffff;
+        let view = [part(48), part(32), part(16), part(0)];
+        (view[2] > 0 && view[3] > 0).then_some(view)
+    }
 }
 
 /// What the video thread shows its frames on.
@@ -366,11 +402,40 @@ pub struct Display {
 /// The size of the surface for a frame, and where the frame lies in it.
 /// Without a window's size the surface is the frame. With one, the surface
 /// has the window's shape in the frame's own pixels and the frame is in its
-/// middle, so that the system's stretch shows the frame at 4:3.
-fn layout(frame: (u32, u32), window: Option<(u32, u32)>) -> ((u32, u32), (u32, u32)) {
+/// middle, so that the system's stretch shows the frame at 4:3. With a
+/// `view` as well, the surface is the window measured in the pixels the
+/// frame has when it fills that part of the window, and the frame lies
+/// there.
+fn layout(
+    frame: (u32, u32),
+    window: Option<(u32, u32)>,
+    view: Option<[u32; 4]>,
+) -> ((u32, u32), (u32, u32)) {
     let Some((width, height)) = window else {
         return (frame, (0, 0));
     };
+    if let Some([left, top, wide, high]) = view {
+        // No surface is more than eight frames across or down.
+        let all = |pixels: u32, whole: u32, part: u32| {
+            ((u64::from(pixels) * u64::from(whole) + u64::from(part) / 2) / u64::from(part))
+                .clamp(u64::from(pixels), u64::from(pixels) * 8) as u32
+        };
+        let (across, down) = (all(frame.0, width, wide), all(frame.1, height, high));
+        // To the nearest of the surface's pixels, each of which is several
+        // of the window's.
+        let at = |offset: u32, whole: u32, extent: u32, pixels: u32| {
+            let nearest =
+                (u64::from(offset) * u64::from(extent) + u64::from(whole) / 2) / u64::from(whole);
+            (nearest as u32).min(extent - pixels)
+        };
+        return (
+            (across, down),
+            (
+                at(left, width, across, frame.0),
+                at(top, height, down, frame.1),
+            ),
+        );
+    }
     let (wide, high) = (u64::from(width) * 3, u64::from(height) * 4);
     // No surface is more than four frames across or down.
     let scale = |pixels: u32, more: u64, less: u64| {
@@ -439,11 +504,33 @@ fn video_thread(
     let (mut seen, mut format, mut configured) = (0, None, (0, 0));
     // The frame on its way to the middle of a surface of another shape.
     let mut framed: Option<(wgpu::Texture, wgpu::TextureFormat)> = None;
-    while let Ok(first) = fields.recv() {
-        let start = Instant::now();
+    // The frame shown last, and what it was shown on: the count of the
+    // target's changes, the window's size and the picture's place in it.
+    let mut last = None;
+    let mut placed = None;
+    loop {
         // Fields that arrived together: all are composed, the last is shown.
-        let mut batch = vec![first];
-        batch.extend(fields.try_iter());
+        let batch = match fields.recv_timeout(Duration::from_millis(100)) {
+            Ok(first) => {
+                let mut batch = vec![first];
+                batch.extend(fields.try_iter());
+                batch
+            }
+            // No field comes from a paused machine. Its last picture is
+            // shown again when the surface is a new one or the place has
+            // moved: nothing else would put it there.
+            Err(RecvTimeoutError::Timeout) => {
+                let moved = display.target.as_ref().is_some_and(|target| {
+                    placed != Some((target.changes.load(Relaxed), target.window(), target.view()))
+                });
+                if !moved || last.is_none() {
+                    continue;
+                }
+                Vec::new()
+            }
+            Err(RecvTimeoutError::Disconnected) => break,
+        };
+        let start = Instant::now();
         pending.fetch_sub(batch.len(), Relaxed);
         let mut undeveloped = None;
         for field in &batch {
@@ -468,8 +555,12 @@ fn video_thread(
                 }
             }
         }
-        let slot =
-            undeveloped.and_then(|fresh| screen.develop(&compositor, fresh, renderer.frames()));
+        let slot = if batch.is_empty() {
+            last.filter(|&slot| screen.holds(slot))
+        } else {
+            undeveloped.and_then(|fresh| screen.develop(&compositor, fresh, renderer.frames()))
+        };
+        last = slot.or(last);
         let mut waited = Duration::ZERO;
         let shown = display
             .target
@@ -489,7 +580,8 @@ fn video_thread(
             && let Some(surface) = shown.as_ref()
         {
             let size = (frame.0 as u32, frame.1 as u32);
-            let (extent, origin) = layout(size, target.window());
+            let place = (seen, target.window(), target.view());
+            let (extent, origin) = layout(size, place.1, place.2);
             let direct = extent == size;
             if configured != extent {
                 surface.configure(
@@ -591,6 +683,7 @@ fn video_thread(
                     compositor.queue().submit([encoder.finish()]);
                 }
                 compositor.queue().present(texture);
+                placed = Some(place);
             } else {
                 configured = (0, 0);
             }
@@ -605,10 +698,11 @@ fn video_thread(
         if measuring.load(Relaxed) {
             let mut log = log.lock().unwrap();
             log.show += waited.as_nanos() as u64;
-            if options.report {
+            if options.report
+                && let Some(field) = batch.last()
+            {
                 log.shown.push(end);
-                log.latency
-                    .push((end - batch.last().unwrap().produced).as_nanos() as u64);
+                log.latency.push((end - field.produced).as_nanos() as u64);
             }
         }
     }
@@ -725,6 +819,12 @@ pub fn run(
     'fields: loop {
         if controls.quit.load(Relaxed) || options.fields == Some(field) {
             break;
+        }
+        for change in controls.live.lock().unwrap().drain(..) {
+            match change {
+                Live::Cover(open) => machine.set_cd_cover_open(open),
+                Live::Disc(media, answer) => answer(machine.replace_open_media(media)),
+            }
         }
         if video_log.lock().is_ok_and(|log| log.error.is_some()) {
             break;
@@ -1105,4 +1205,97 @@ pub fn run(
     }
     report.push('}');
     Ok(Report(report))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_frame_without_a_window_size_is_the_surface() {
+        assert_eq!(layout((352, 240), None, None), ((352, 240), (0, 0)));
+        // A place in a window of unknown size says nothing.
+        assert_eq!(
+            layout((352, 240), None, Some([0, 118, 1080, 810])),
+            ((352, 240), (0, 0))
+        );
+    }
+
+    #[test]
+    fn a_frame_lies_at_its_place_in_the_window() {
+        // A phone held upright: the picture across the window under the
+        // camera's cutout.
+        assert_eq!(
+            layout((352, 240), Some((1080, 2400)), Some([0, 118, 1080, 810])),
+            ((352, 711), (0, 35))
+        );
+        // Whatever the frame, the window and the place: stretched to the
+        // window, the frame is within one of the surface's pixels of the
+        // place asked for, on every side.
+        for frame in [(320, 224), (352, 240), (704, 480), (640, 448), (352, 512)] {
+            for (window, view) in [
+                ((1080, 2400), [0, 118, 1080, 810]),
+                ((2400, 1080), [581, 0, 1356, 1017]),
+                ((2400, 1080), [118, 0, 2219, 1017]),
+                ((1600, 2560), [40, 60, 1520, 1140]),
+                ((720, 1280), [300, 900, 400, 300]),
+            ] {
+                let (extent, origin) = layout(frame, Some(window), Some(view));
+                assert!(origin.0 + frame.0 <= extent.0 && origin.1 + frame.1 <= extent.1);
+                let across = f64::from(window.0) / f64::from(extent.0);
+                let down = f64::from(window.1) / f64::from(extent.1);
+                let near = |shown: f64, asked: u32, pixel: f64| {
+                    assert!(
+                        (shown - f64::from(asked)).abs() <= pixel,
+                        "{frame:?} in {view:?} of {window:?}: {shown} for {asked}"
+                    );
+                };
+                near(f64::from(origin.0) * across, view[0], across);
+                near(f64::from(origin.1) * down, view[1], down);
+                near(
+                    f64::from(origin.0 + frame.0) * across,
+                    view[0] + view[2],
+                    across,
+                );
+                near(
+                    f64::from(origin.1 + frame.1) * down,
+                    view[1] + view[3],
+                    down,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_surface_is_neither_smaller_than_the_frame_nor_eight_times_it() {
+        // A place wider than the window: the frame is the whole surface.
+        assert_eq!(
+            layout((352, 240), Some((1080, 2400)), Some([0, 0, 4000, 9000])),
+            ((352, 240), (0, 0))
+        );
+        // A place of a few pixels in a far corner: the surface stops at
+        // eight frames and the frame stays inside it.
+        assert_eq!(
+            layout((352, 240), Some((1080, 2400)), Some([1079, 2399, 1, 1])),
+            ((2816, 1920), (2464, 1680))
+        );
+        // A place that begins beyond the window's edge.
+        let (extent, origin) = layout((352, 240), Some((1080, 2400)), Some([5000, 5000, 540, 405]));
+        assert_eq!(extent, (704, 1422));
+        assert_eq!(origin, (352, 1182));
+    }
+
+    #[test]
+    fn a_place_is_kept_until_it_is_taken_back() {
+        let target = Target::default();
+        assert_eq!(target.view(), None);
+        target.place(Some([581, 0, 1356, 1017]));
+        assert_eq!(target.view(), Some([581, 0, 1356, 1017]));
+        // Nothing can be shown in no room.
+        target.place(Some([10, 10, 0, 300]));
+        assert_eq!(target.view(), None);
+        target.place(Some([10, 10, 300, 300]));
+        target.place(None);
+        assert_eq!(target.view(), None);
+    }
 }

@@ -2,11 +2,18 @@
 //! line, and the same words read from a file on Android.
 //!
 //! ```text
-//! <bios> <disc.cue|disc.chd|disc.iso> [options]
+//! <bios> [<disc.cue|disc.chd|disc.iso>] [options]
 //! ```
+//!
+//! Without a disc the console starts with its drive empty.
 //!
 //! `--save <file>` keeps the console's backup memory and clock in that file;
 //! without it nothing is stored and the console starts new every time.
+//!
+//! Where the program holds its files open, as the Android activity holds
+//! what a person chose, `fd:<n>` in place of a name is the open descriptor
+//! `n`. A disc given so is a CHD or an ISO image, told apart by its first
+//! bytes.
 //!
 //! Options for measurements:
 //!
@@ -48,16 +55,80 @@ pub type Failure = Box<dyn std::error::Error>;
 /// What the words asked for.
 pub struct Command {
     pub bios: String,
-    pub disc: String,
+    pub disc: Option<String>,
     pub options: Options,
     /// The lean SH-2 tier, the browser player's default.
     pub lean: bool,
     pub mute: bool,
     pub volume: f32,
     pub report: Option<String>,
+    /// The local date and time the console's clock starts at, as
+    /// `Machine::smpc_rtc_snapshot` takes them; `None` leaves the clock as
+    /// the save file has it. No option names it: the Android activity does.
+    pub clock: Option<[u32; 8]>,
 }
 
-fn media(path: &str) -> Result<Media, Failure> {
+/// A file's bytes. `fd:<n>` is a descriptor this process holds. It is read
+/// by position and left open: its own offset is neither used nor moved, so
+/// two threads may read one descriptor at once. One that has no positions,
+/// a pipe, is read to its end and gives its bytes only once.
+fn read(path: &str) -> std::io::Result<Vec<u8>> {
+    #[cfg(unix)]
+    if let Some(number) = path.strip_prefix("fd:") {
+        use std::{
+            io::{ErrorKind, Read},
+            mem::ManuallyDrop,
+            os::{fd::FromRawFd, unix::fs::FileExt},
+        };
+        /// `ESPIPE`, on Linux, Android and macOS alike.
+        const NO_POSITIONS: i32 = 29;
+        let number = number
+            .parse::<u16>()
+            .map_err(|_| std::io::Error::other(format!("{path} names no descriptor")))?;
+        // SAFETY: the descriptor stays its owner's. `ManuallyDrop` keeps
+        // this `File` from closing it, and a number that is not open only
+        // makes the read fail.
+        let file = ManuallyDrop::new(unsafe { fs::File::from_raw_fd(number.into()) });
+        // One byte more than the length says, at which the end is found
+        // without the buffer, a whole disc, being made anew to look for it.
+        let mut bytes = vec![0; file.metadata()?.len() as usize + 1];
+        let mut filled = 0;
+        loop {
+            if filled == bytes.len() {
+                // Longer than its length said, as where that is 0.
+                bytes.resize(filled + (1 << 16), 0);
+            }
+            match file.read_at(&mut bytes[filled..], filled as u64) {
+                Ok(0) => break,
+                Ok(count) => filled += count,
+                Err(error) if error.kind() == ErrorKind::Interrupted => (),
+                Err(error) if filled == 0 && error.raw_os_error() == Some(NO_POSITIONS) => {
+                    bytes.clear();
+                    (&*file).read_to_end(&mut bytes)?;
+                    return Ok(bytes);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        bytes.truncate(filled);
+        return Ok(bytes);
+    }
+    fs::read(path)
+}
+
+/// The first bytes of a CHD file.
+const CHD: &[u8] = b"MComprHD";
+
+/// The disc in the file of that name.
+pub fn media(path: &str) -> Result<Media, Failure> {
+    if path.starts_with("fd:") {
+        let bytes = read(path)?;
+        return Ok(if bytes.starts_with(CHD) {
+            Media::chd_owned(bytes)?
+        } else {
+            Media::iso_owned(bytes)?
+        });
+    }
     let kind = Path::new(path)
         .extension()
         .map(|kind| kind.to_string_lossy().to_ascii_lowercase());
@@ -170,8 +241,9 @@ pub fn parse(mut arguments: impl Iterator<Item = String>) -> Result<Command, Fai
             _ => paths.push(argument),
         }
     }
-    let Ok([bios, disc]) = <[String; 2]>::try_from(paths) else {
-        return Err("Usage: saturn-native <bios> <disc.cue|disc.chd|disc.iso> [options]".into());
+    let mut paths = paths.into_iter();
+    let (Some(bios), disc, None) = (paths.next(), paths.next(), paths.next()) else {
+        return Err("Usage: saturn-native <bios> [<disc.cue|disc.chd|disc.iso>] [options]".into());
     };
     // Per-field times are kept for a run of a set length only.
     options.report = options.fields.is_some();
@@ -183,6 +255,7 @@ pub fn parse(mut arguments: impl Iterator<Item = String>) -> Result<Command, Fai
         mute,
         volume,
         report,
+        clock: None,
     })
 }
 
@@ -197,13 +270,109 @@ impl Command {
         if let Some((path, written)) = &mut self.options.save {
             *written = player::restore(&mut machine, path)?;
         }
-        machine.mount_media(media(&self.disc)?);
+        if let Some(clock) = &self.clock {
+            // What else the console's battery keeps stays as restored.
+            let snapshot = machine.smpc_rtc_snapshot(clock)?;
+            machine.restore_smpc_battery(&snapshot, 0)?;
+        }
+        if let Some(disc) = &self.disc {
+            machine.mount_media(media(disc)?);
+        }
         machine
-            .reset(Boot::ExternalBios(&fs::read(&self.bios)?))
+            .reset(Boot::ExternalBios(&read(&self.bios)?))
             .map_err(|error| format!("{error:?}"))?;
         // The browser player's defaults: relaxed timing, the lean SH-2 tier.
         machine.set_fast_mode(true);
         machine.set_lean_cpu(self.lean);
         Ok(machine)
+    }
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::{io::Write, os::fd::AsRawFd};
+
+    fn words(text: &str) -> impl Iterator<Item = String> {
+        text.split(' ').map(String::from)
+    }
+
+    #[test]
+    fn a_disc_is_not_needed() {
+        let command = parse(words("bios.bin --fields 3")).unwrap();
+        assert_eq!((command.bios.as_str(), command.disc), ("bios.bin", None));
+        let command = parse(words("bios.bin disc.chd")).unwrap();
+        assert_eq!(command.disc.as_deref(), Some("disc.chd"));
+        assert!(parse(words("--fields 3")).is_err());
+        assert!(parse(words("bios.bin disc.chd other.chd")).is_err());
+    }
+
+    #[test]
+    fn a_pipe_is_read_to_its_end_once() {
+        let (reader, mut writer) = std::io::pipe().unwrap();
+        writer.write_all(b"no positions").unwrap();
+        drop(writer);
+        let name = format!("fd:{}", reader.as_raw_fd());
+        assert_eq!(read(&name).unwrap(), b"no positions");
+        assert_eq!(read(&name).unwrap(), b"");
+    }
+
+    #[test]
+    fn a_console_without_a_disc_starts_with_its_clock_set() {
+        // A BIOS of the right length, never run.
+        let path = std::env::temp_dir().join(format!("saturn-native-bios-{}", std::process::id()));
+        fs::write(&path, vec![0u8; 512 * 1024]).unwrap();
+        let mut command = parse([path.to_str().unwrap().to_string()].into_iter()).unwrap();
+        let unset = command.machine().unwrap().export_smpc_battery();
+        command.clock = Some([2026, 12, 31, 4, 23, 59, 58, 500]);
+        let set = command.machine().unwrap().export_smpc_battery();
+        assert_ne!(set, unset);
+        // The same time again gives the same clock; another does not.
+        assert_eq!(command.machine().unwrap().export_smpc_battery(), set);
+        command.clock = Some([2026, 12, 31, 4, 23, 59, 59, 500]);
+        assert_ne!(command.machine().unwrap().export_smpc_battery(), set);
+        // No thirteenth month.
+        command.clock = Some([2026, 13, 31, 4, 23, 59, 58, 500]);
+        assert!(command.machine().is_err());
+        fs::remove_file(&path).unwrap();
+    }
+
+    #[test]
+    fn a_descriptor_is_read_from_its_start_each_time_and_left_open() {
+        let path = std::env::temp_dir().join(format!("saturn-native-fd-{}", std::process::id()));
+        let mut file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&path)
+            .unwrap();
+        file.write_all(b"MComprHD and more").unwrap();
+        let name = format!("fd:{}", file.as_raw_fd());
+        assert_eq!(read(&name).unwrap(), b"MComprHD and more");
+        // The position was at the end; the descriptor is still open.
+        assert_eq!(read(&name).unwrap(), b"MComprHD and more");
+        file.write_all(b"!").unwrap();
+        assert_eq!(read(&name).unwrap(), b"MComprHD and more!");
+        // The descriptor's own position is where its owner left it.
+        assert_eq!(std::io::Seek::stream_position(&mut file).unwrap(), 18);
+        // Longer than one step of the search for the end, read by several
+        // threads at once.
+        let long: Vec<u8> = (0..300_000u32).map(|index| (index % 251) as u8).collect();
+        std::io::Seek::rewind(&mut file).unwrap();
+        file.write_all(&long).unwrap();
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| assert!(read(&name).unwrap() == long));
+            }
+        });
+        // A file whose length is known is not made anew to find its end:
+        // that would hold a disc twice.
+        assert!(read(&name).unwrap().capacity() <= long.len() + 1);
+        drop(file);
+        fs::remove_file(&path).unwrap();
+        assert!(read("fd:").is_err());
+        assert!(read("fd:-1").is_err());
+        assert!(read("fd:70000").is_err());
     }
 }
