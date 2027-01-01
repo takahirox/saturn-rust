@@ -93,10 +93,17 @@ impl Renderer {
     /// `framebuffer` no longer holds those lines until `adopt_frame`
     /// brings the program's frame back.
     pub fn capture_fields(&mut self, enabled: bool) {
-        self.video.enable_capture(enabled);
+        self.video
+            .enable_capture(enabled.then_some(crate::vdp2::capture::ROW_INDEX_LIMIT));
         if !enabled {
             self.captured.clear();
         }
+    }
+    /// As `capture_fields(true)`, with at most `bands` bands in a field:
+    /// the lines of a field past them are composed in software, as the
+    /// lines the program cannot compose are. See `vdp2::capture`.
+    pub fn capture_fields_in_bands(&mut self, bands: u32) {
+        self.video.enable_capture(Some(bands));
     }
     pub fn capturing_fields(&self) -> bool {
         self.video.capturing()
@@ -335,7 +342,7 @@ impl Renderer {
                 self.raster.select_clock(fast);
                 self.raster.configure(0);
                 self.rows.reset();
-                let capturing = self.video.capturing();
+                let capturing = self.video.capture_bands();
                 self.video = Vdp2::clocked();
                 self.video.enable_capture(capturing);
                 self.video.set_clocked(!self.line_rendering);
@@ -350,7 +357,7 @@ impl Renderer {
             }
             Command::Reset { pal } => {
                 // The program still owes the fields before the reset.
-                let capturing = self.video.capturing();
+                let capturing = self.video.capture_bands();
                 let captured = std::mem::take(&mut self.captured);
                 *self = Self::default();
                 self.video.enable_capture(capturing);

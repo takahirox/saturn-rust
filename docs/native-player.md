@@ -711,6 +711,76 @@ late fields instead of 11 to 12, 2 to 7 underruns instead of 7 or 8, the
 25.0. The same fields stay the longest, and the mean board work does not
 change (10.3 to 10.4 ms against 9.9 to 10.3).
 
+### What the graphics driver keeps (#501)
+
+On the same phone on 2026-12-31 and 2027-01-01, with the trial package
+built from `main` at 4a93de6, its own controls on screen, and Virtua
+Fighter 2 taken into a match by touches over `adb`. Memory is
+`dumpsys meminfo`'s, in MB: the whole process (PSS), its native heap, and
+the driver's graphics memory (`GL mtrack`). The disc is 410 MB of the heap
+from the start; it is read whole.
+
+| Build | At the match's start | Six minutes later |
+| --- | --- | --- |
+| `main` | PSS 1,159, heap 625, graphics 388 | not run |
+| `main` with `MemoryHints::MemoryUsage` | PSS 1,106, heap 622, graphics 335 | PSS 1,549, heap 791 a minute before, graphics 635 |
+| the same with at most 16 bands a field | PSS 800, heap 503, graphics 141 | PSS 935, heap 557, graphics 225 |
+| `main` with at most 4 bands a field (two runs) | PSS 805 and 807, heap 486 and 489, graphics 162 and 167 | PSS 823, heap 492, graphics 179 (one run; the other 824, 492 and 174 after two minutes) |
+
+With the machine paused nothing rises (two minutes with 16 bands, every
+figure within 1 MB). The allocator's report of what wgpu itself holds is
+small and steady in every build: 13 to 14 MB allocated, 80 MB reserved in
+two blocks (32 MB in four with `MemoryHints::MemoryUsage`, which took
+about 50 MB off the process's graphics memory and nothing off its rise;
+it is not part of the change). The device had no more than one field
+outstanding.
+
+**The source** was named by allocation backtraces (a local build whose
+`wrap.sh` sets `LIBC_DEBUG_MALLOC_OPTIONS=backtrace`, two dumps by
+`am dumpheap -n` two minutes apart, compared by stack; the machine runs at
+a quarter to a half of its pace under it). Of 111 MB that the heap grew by
+with 16 bands, 90 MB were blocks of 444,776 bytes that the driver takes
+in `vkAllocateCommandBuffers`, called from
+`wgpu_hal::vulkan::CommandEncoder::begin_encoding` at four places in
+wgpu's own code: the start of a render pass, the commands before it, a
+submission, and the queue's pending writes. There were 381 of them at the
+second dump. wgpu records every render pass in command buffers of its
+own, allocates them sixteen at a time, resets a pool after its submission
+without trimming it, and keeps every encoder for the next use; so an
+encoder holds as many as its largest field asked for, and the encoders
+reach that one after another, which is the rise.
+
+`Compositor::compose` draws each band of a field in a pass of its own.
+Most fields of the match have one or two bands; a field in which the game
+writes VRAM or color RAM before most of its lines has a band a line, and
+217 were counted in one field and 18 to 30 in others.
+
+**The bound.** `Renderer::capture_fields_in_bands` lets a player bound the
+bands of a field: where memory changes before a line once the field has
+them, that line and the rest of the field are composed in software and
+travel as pixels, and the changes reach the program with the next field's
+first band. The native player asks for four. With four, the driver's
+command buffers stayed at 171 (72 MB) between the two dumps and the heap
+grew by 0.9 MB, half of it one vector of the board's. With sixteen, 46 to
+544 lines in a window of 900 fields (about 200,000 lines) went to the
+software renderer in the windows that had such a field.
+
+On the desktop above, the same title from its start into the match (7,000
+fields, unpaced, no window): 23,894 of 1,567,624 lines are the software
+renderer's without a bound, 24,575 with sixteen bands and 26,459 with
+four, which is 2,565 lines more. The video thread's time does not show
+them: 0.400, 0.421 and 0.420 ms a field without a bound against 0.400,
+0.425 and 0.422 with four, three pairs run side by side.
+
+The pace did not change: 60.0 pictures a second in windows of a second at
+the start and the end of each run, with none later than 25 ms but one in
+the run with sixteen; board 58 to 73 % of a core, the sound owner 38 to
+46 %, the video thread 42 to 46 % (three samples with four bands; 74 to
+79, 33 to 39 and 36 to 52 on `main` the day before).
+
+The browser player's capture is not bounded: its passes are recorded by
+the browser's WebGPU implementation, whose memory was not examined.
+
 ### Against the browser player on the phone
 
 The same phone ran the browser player in Chrome 159 and the package in
@@ -958,6 +1028,15 @@ paths that run most.
 - A Vulkan driver other than the Pixel 7a's with the compositor's
   shaders. If one refuses them the player stops with the device's message;
   there is no software picture to fall back to, as on the desktop.
+- With the bands of a field bounded (#501): more than six minutes, and
+  what the graphics memory's last megabyte a minute is (162 to 179 MB over
+  six minutes with four bands); another title, and one that writes memory
+  before its lines in every field, whose lines past the fourth band are
+  then the software renderer's in every field (its cost on the phone was
+  not measured; Virtua Fighter 2 has such fields now and then); memory on
+  the desktop's adapters, with or without the bound; the driver's memory
+  under the browser player; whether a later wgpu or another Vulkan driver
+  keeps as much.
 - A window that changes size other than by turning, split screen, a call or
   another program's sound arriving, a sound device that changes
   (headphones), the system ending the process while it is away.

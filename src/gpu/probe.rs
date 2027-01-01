@@ -620,6 +620,30 @@ pub fn scene(seed: u64) -> Vec<Command> {
     commands
 }
 
+/// Scene `seed`, then two fields whose memory changes before every line:
+/// more bands than a field may open.
+pub fn busy_scene(seed: u64) -> Vec<Command> {
+    let mut commands = scene(seed);
+    let mut random = Random(seed ^ 0x5EED_B05E);
+    let r = &mut random;
+    let line = u64::from(crate::timing::CLOCKS_PER_LINE);
+    for _ in 0..2 * CLOCKS_PER_FIELD / line {
+        commands.push(if r.one_in(2) {
+            Command::Cram {
+                offset: r.below(0x1000 - 8) as usize & !1,
+                bytes: r.bytes(8, false),
+            }
+        } else {
+            Command::Vram {
+                offset: r.below(0x80000 - 64) as usize & !1,
+                bytes: r.bytes(64, false),
+            }
+        });
+        advance(&mut commands, line);
+    }
+    commands
+}
+
 /// Advance in steps shorter than the vertical blanking interval, so that
 /// a command ends between each field's last line and the next one's first:
 /// where a player's fields end and the two renderers hold the same state.
@@ -653,6 +677,8 @@ pub struct Coverage {
     pub returned: usize,
     /// Fields left unpresented, with the ones after them compared.
     pub unpresented: usize,
+    /// The most bands of one field.
+    pub bands: usize,
 }
 
 /// Compose the scenes of `seeds` on `compositor` and in software and
@@ -660,6 +686,18 @@ pub struct Coverage {
 pub async fn verify(
     compositor: &mut Compositor,
     seeds: std::ops::Range<u64>,
+) -> Result<Coverage, String> {
+    let bands = crate::vdp2::capture::ROW_INDEX_LIMIT;
+    verify_scenes(compositor, seeds, scene, bands).await
+}
+
+/// `verify` for the scenes `scene` gives, captured with at most `bands`
+/// bands in a field.
+pub async fn verify_scenes(
+    compositor: &mut Compositor,
+    seeds: std::ops::Range<u64>,
+    scene: fn(u64) -> Vec<Command>,
+    bands: u32,
 ) -> Result<Coverage, String> {
     let mut coverage = Coverage::default();
     let mut screen = Screen::new(compositor);
@@ -672,7 +710,9 @@ pub async fn verify(
         // Another gives its lines back after its first field, as a player
         // whose device was lost.
         let mut lost = false;
-        captured.capture_fields(!late);
+        if !late {
+            captured.capture_fields_in_bands(bands);
+        }
         let commands = scene(seed).into_iter().zip(scene(seed));
         let (mut presented, mut pending) = (0, None);
         // One scene in eight leaves its second field unpresented, as a
@@ -698,6 +738,7 @@ pub async fn verify(
                     }
                 }
                 coverage.fields += 1;
+                coverage.bands = coverage.bands.max(field.bands.len());
                 let frame = compositor.read().await?;
                 // A device that rejected the program composes nothing.
                 if let Some(error) = compositor.error() {
@@ -719,7 +760,7 @@ pub async fn verify(
                 lost = true;
             }
             if !captured.capturing_fields() {
-                captured.capture_fields(true);
+                captured.capture_fields_in_bands(bands);
                 screen.forget();
                 continue;
             }
@@ -942,6 +983,31 @@ mod tests {
         }
     }
 
+    /// Without a device: a reset and a change of clock make the renderer
+    /// anew, and the capture it had is bounded as before.
+    #[test]
+    fn a_renderer_made_anew_keeps_the_bound_on_its_bands() {
+        for (case, command) in [Command::Reset { pal: false }, Command::Clock(true)]
+            .into_iter()
+            .enumerate()
+        {
+            let mut renderer = Renderer::default();
+            renderer.capture_fields_in_bands(2);
+            let commands = std::iter::once(command).chain(busy_scene(0));
+            let mut most = 0;
+            for command in commands {
+                renderer
+                    .apply(command)
+                    .map_err(|e| format!("{e:?}"))
+                    .unwrap();
+                while let Some(field) = renderer.take_captured_field() {
+                    most = most.max(field.bands.len());
+                }
+            }
+            assert_eq!(most, 2, "case {case}");
+        }
+    }
+
     #[test]
     fn the_program_composes_generated_scenes_as_the_software_renderer_does() {
         let Some(mut compositor) = compositor() else {
@@ -967,5 +1033,28 @@ mod tests {
         assert!(coverage.composed > coverage.fields * 100);
         assert!(coverage.software > 0 && coverage.woven > 0 && coverage.returned > 0);
         assert!(coverage.unpresented > 0);
+    }
+
+    #[test]
+    fn a_field_with_memory_changes_before_every_line_keeps_to_its_bands() {
+        let Some(mut compositor) = compositor() else {
+            return;
+        };
+        // Unbounded, every line of such a field is a band of its own.
+        let free = crate::vdp2::capture::ROW_INDEX_LIMIT;
+        let coverage =
+            pollster::block_on(verify_scenes(&mut compositor, 0..16, busy_scene, free)).unwrap();
+        eprintln!("{coverage:?}");
+        assert!(coverage.bands > 200);
+        // Bounded, the lines past the last band are the software's, and
+        // the memory they saw reaches the program with the next field.
+        for bands in [1, 4] {
+            let coverage =
+                pollster::block_on(verify_scenes(&mut compositor, 0..32, busy_scene, bands))
+                    .unwrap();
+            eprintln!("{bands}: {coverage:?}");
+            assert_eq!(coverage.bands, bands as usize);
+            assert!(coverage.composed > 0 && coverage.software > coverage.fields * 20);
+        }
     }
 }
