@@ -33,16 +33,10 @@ original media, export save states, and back up console data under
 
 ## Native Android app (APK)
 
-For Android phones there is also a native app. It is a separate program, not
-the installed web player described above, and it runs demanding games faster
-than a phone's browser can. Download `saturn-<version>.apk` from the
+Android phones can also run a faster, separate app: get the APK from the
 [latest release](https://github.com/takahirox/saturn-rust/releases/latest)
-and follow the [installation notes](docs/android-install.md). It needs
-Android 11 or later on a 64-bit ARM processor and your own BIOS file.
-
-The two do not share discs, BIOS files, saves or settings, and both can be
-on one phone: on the home screen the web player is named **saturn-rust** and
-the native app **Saturn**.
+([installation notes](docs/android-install.md)). It is not the web player
+installed from the browser menu and shares no discs or saves with it.
 
 ## Playing
 
