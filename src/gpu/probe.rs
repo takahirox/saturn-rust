@@ -1190,7 +1190,7 @@ mod tests {
         // Into the vertical blanking interval of a field past the window
         // after which rows are reused.
         let line = u64::from(crate::timing::CLOCKS_PER_LINE);
-        advance(&mut commands, 263 * CLOCKS_PER_FIELD - 20 * line);
+        advance(&mut commands, STILL_FIELDS * CLOCKS_PER_FIELD - 20 * line);
         for step in 1..=6 {
             if seed == 0 {
                 let composed = step % 2 == 1;
@@ -1205,6 +1205,52 @@ mod tests {
         commands
     }
 
+    /// Fields until the software renderer reuses the rows of still lines,
+    /// and a few more.
+    const STILL_FIELDS: u64 = crate::vdp2::RetainedRows::WINDOW as u64 + 7;
+
+    /// Every field turns gradation on a clock into line 101 or 102 and off
+    /// in the vertical blanking interval: the program composes the lines
+    /// above and the software renderer, in time, reuses the rows below.
+    /// Then every second field is the program's whole, with another color
+    /// offset.
+    fn split_scene(seed: u64) -> Vec<Command> {
+        let line = u64::from(crate::timing::CLOCKS_PER_LINE);
+        let mut commands = vec![
+            Command::LineRendering(true),
+            Command::Vram {
+                offset: 0,
+                bytes: vec![0x3D, 0xEF, 0x3D, 0xEF],
+            },
+        ];
+        let write = |commands: &mut Vec<Command>, offset: u32, value: u16| {
+            commands.push(Command::Register {
+                address: VDP2 + offset,
+                value,
+            })
+        };
+        for (offset, value) in [(0, 0x8000), (0x110, 0x0020), (0x114, 0)] {
+            write(&mut commands, offset, value);
+        }
+        let at = 101 + seed % 2;
+        let whole = |field: u64| field >= STILL_FIELDS && (field - STILL_FIELDS).is_multiple_of(2);
+        for field in 0..STILL_FIELDS + 9 {
+            advance(&mut commands, at * line + 1);
+            if !whole(field) {
+                write(&mut commands, 0xEC, 0x8000);
+            }
+            advance(&mut commands, (230 - at) * line - 1);
+            write(&mut commands, 0xEC, 0);
+            write(
+                &mut commands,
+                0x114,
+                if whole(field + 1) { 0x80 } else { 0 },
+            );
+            advance(&mut commands, 33 * line);
+        }
+        commands
+    }
+
     /// Without a device: a row a field leaves as it was has the dots the
     /// software renderer had there the field before, and a row that
     /// travels as pixels has the dots it has now.
@@ -1212,7 +1258,12 @@ mod tests {
     fn a_captured_field_keeps_only_rows_that_did_not_change() {
         let (mut kept, mut sent) = (0, 0);
         type Scene = fn(u64) -> Vec<Command>;
-        let scenes: [(Scene, u64); 3] = [(retained_scene, 2), (scene, 48), (busy_scene, 8)];
+        let scenes: [(Scene, u64); 4] = [
+            (retained_scene, 2),
+            (split_scene, 2),
+            (scene, 48),
+            (busy_scene, 8),
+        ];
         for (kind, (scene, seeds)) in scenes.into_iter().enumerate() {
             for seed in 0..seeds {
                 let mut software = Renderer::default();
@@ -1236,7 +1287,12 @@ mod tests {
                         let stride = field.size.0 * 4;
                         let context = format!("kind {kind}, seed {seed}, field {}", field.fields);
                         let same = before.as_ref().filter(|(size, _)| *size == field.size);
-                        if let (Some((_, before)), None) = (same, &field.base) {
+                        // A field that brings the frame brings its kept rows.
+                        let earlier = match &field.base {
+                            Some(base) => Some(base),
+                            None => same.map(|(_, before)| before),
+                        };
+                        if let Some(before) = earlier {
                             for (y, row) in field.rows.iter().enumerate() {
                                 if row & 3 == ROW_KEPT {
                                     let dots = y * stride..(y + 1) * stride;
@@ -1277,6 +1333,15 @@ mod tests {
             pollster::block_on(verify_scenes(&mut compositor, 0..2, retained_scene, free)).unwrap();
         eprintln!("{coverage:?}");
         assert!(coverage.composed >= 3 * 224 && coverage.software > 0);
+        // A field of both kinds of line, unbounded and as the native
+        // player captures.
+        for bands in [free, 4] {
+            let coverage =
+                pollster::block_on(verify_scenes(&mut compositor, 0..2, split_scene, bands))
+                    .unwrap();
+            eprintln!("{bands}: {coverage:?}");
+            assert!(coverage.composed > 0 && coverage.software > 0);
+        }
     }
 
     /// Without a device: a reset and a change of clock make the renderer

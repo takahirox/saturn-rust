@@ -31,7 +31,7 @@ impl RetainedRows {
     // sustained change in workload before switching either way.
     // Short stable intervals can still be followed by bursts of
     // back-to-back presentations. Sample several seconds of scanout.
-    const WINDOW: u16 = 256;
+    pub(crate) const WINDOW: u16 = 256;
 
     pub(crate) fn finish_field(&mut self) {
         let whole = !std::mem::take(&mut self.split);
@@ -198,7 +198,6 @@ impl Vdp2 {
             // The stored row is this line as composed whenever it last
             // came here, which need not be the field before: a capture
             // holds whatever was drawn since and is owed these dots.
-            #[cfg(any(test, feature = "video-worker"))]
             self.capture_software_row(line, false);
             return;
         }
@@ -220,10 +219,10 @@ impl Vdp2 {
             {
                 memo.composed += 1;
             }
-            // New dots, for a capture too. None reaches here today: the
-            // lines a capture leaves to this renderer have gradation on,
-            // which no tap describes.
-            #[cfg(any(test, feature = "video-worker"))]
+            // New dots, for a capture too. No line of a player's capture
+            // reaches here today: one it leaves to this renderer has
+            // gradation on, which no tap describes, or follows a memory
+            // change past the field's last band, which cleared every row.
             self.capture_software_row(line, false);
             return;
         }
@@ -515,5 +514,48 @@ mod tests {
             "{sources:?}"
         );
         assert!(sources[8..].iter().filter(|used| **used).count() >= 3);
+    }
+
+    /// Under a capture every line finished here travels as pixels, with
+    /// the dots a scan gives: reused, composed again from its taps, or
+    /// scanned.
+    #[test]
+    fn a_capture_has_the_dots_of_every_line_a_retained_row_finishes() {
+        use crate::vdp2::capture::{ROW_INDEX_LIMIT, ROW_PIXELS};
+        const LINES: usize = 3;
+        let sprites = Vdp1::default();
+        let [mut video, mut reference] = faded(0x007F, 0, false);
+        video.enable_capture(Some(ROW_INDEX_LIMIT));
+        let mut rows = RetainedRows::default();
+        rows.warm();
+        // Still fields, a fade, still fields.
+        let mut offset = 0;
+        for step in 0..14 {
+            if (4..10).contains(&step) {
+                offset += 0x10;
+                for video in [&mut video, &mut reference] {
+                    video.write16(VDP2 + 0x114, offset).unwrap();
+                }
+            }
+            for line in 0..LINES {
+                video.begin_scanline(line);
+                video.scanline_retained(&sprites, line, &mut rows);
+                reference.begin_scanline(line);
+                reference.scanline(&sprites, line);
+            }
+            rows.finish_field();
+            video.finish_field();
+            let field = video.take_captured_field().unwrap();
+            let stride = field.size.0 * 4;
+            for (line, row) in field.rows[..LINES].iter().enumerate() {
+                assert_eq!(row & 3, ROW_PIXELS, "step {step}, line {line}");
+            }
+            assert!(
+                field.pixel_bytes[..LINES * stride] == reference.scanning[..LINES * stride],
+                "step {step}"
+            );
+        }
+        // Both ways of finishing a line without a scan were taken.
+        assert!(rows.hits > 0 && rows.composed > 0);
     }
 }
