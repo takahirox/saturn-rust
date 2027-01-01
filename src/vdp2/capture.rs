@@ -13,6 +13,13 @@
 //! implements everything its registers ask for. Every other line is
 //! composed in software as before and travels as pixels. The choice
 //! follows from the line's own inputs, never from load or speed.
+//!
+//! Rows that read the same memory form a band, and the program draws each
+//! band of a field in a pass of its own, after the memory changes before
+//! it. A player may bound the bands of a field (`Renderer::
+//! capture_fields_in_bands`): where memory changes before a line once the
+//! field has that many, that line and the rest of the field are composed in
+//! software, and the changes travel with the next field's first band.
 use super::Vdp2;
 use crate::vdp1::Vdp1;
 
@@ -93,6 +100,8 @@ pub(crate) struct Capture {
     records: Vec<u32>,
     front_bytes: Vec<u8>,
     bands: Vec<u32>,
+    /// Bands a field may open.
+    band_limit: u32,
     updates: Vec<Update>,
     update_bytes: Vec<u8>,
     dirty: [u64; PAGES.div_ceil(64)],
@@ -100,7 +109,7 @@ pub(crate) struct Capture {
 }
 
 impl Capture {
-    fn new() -> Self {
+    fn new(band_limit: u32) -> Self {
         Self {
             size: (0, 0),
             need_base: true,
@@ -109,6 +118,7 @@ impl Capture {
             records: Vec::new(),
             front_bytes: Vec::new(),
             bands: Vec::new(),
+            band_limit: band_limit.clamp(1, ROW_INDEX_LIMIT),
             updates: Vec::new(),
             update_bytes: Vec::new(),
             dirty: [u64::MAX; PAGES.div_ceil(64)],
@@ -168,13 +178,18 @@ impl Capture {
 }
 
 impl Vdp2 {
-    /// Start or stop capturing. A start owes the program the whole of
-    /// memory and the frame so far.
-    pub(crate) fn enable_capture(&mut self, enabled: bool) {
-        self.capture = enabled.then(|| Box::new(Capture::new()));
+    /// Start capturing, with at most `bands` bands in a field and one at
+    /// the least, or stop. A start owes the program the whole of memory
+    /// and the frame so far.
+    pub(crate) fn enable_capture(&mut self, bands: Option<u32>) {
+        self.capture = bands.map(|bands| Box::new(Capture::new(bands)));
     }
     pub(crate) fn capturing(&self) -> bool {
         self.capture.is_some()
+    }
+    /// The bound on a field's bands, while capturing.
+    pub(crate) fn capture_band_limit(&self) -> Option<u32> {
+        self.capture.as_ref().map(|capture| capture.band_limit)
     }
     /// Whether the capture has completed a field: until then the program
     /// holds no frame of this renderer, which began, was reset or was
@@ -238,6 +253,12 @@ impl Vdp2 {
             || sprites.rotated_scanout()
             || !(dark || (self.validate().is_ok() && self.capture_supported()))
         {
+            return false;
+        }
+        // A field that has its bands opens no other: this line would need
+        // one, and so does every line after it until the next field.
+        let capture = self.capture.as_ref().unwrap();
+        if capture.any_dirty && capture.bands.len() as u32 >= capture.band_limit {
             return false;
         }
         let mut record = [0u32; RECORD_WORDS];

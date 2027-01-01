@@ -400,6 +400,15 @@ pub struct VideoField {
 /// Fields the video thread may have before it: the board waits beyond.
 const MAX_PENDING_FIELDS: usize = 2;
 
+/// Bands the program composes in a field; the lines past them are composed
+/// in software. Every band is a render pass, and wgpu records each pass in
+/// command buffers of its own, which it keeps with their encoder and never
+/// trims. A field that changes memory before most of its lines asks for
+/// hundreds at once, and a Pixel 7a's driver holds 0.4 MB for each from
+/// then on. Four bands stay inside the sixteen command buffers an encoder
+/// allocates at once; see `docs/native-player.md`.
+const FIELD_BANDS: u32 = 4;
+
 /// The surface the pictures are shown on. The window's thread can take it
 /// away and put another in its place: Android destroys the window of a
 /// program that is not in front and makes a new one when it returns.
@@ -572,7 +581,7 @@ fn video_thread(
     log.lock().unwrap().adapter = compositor.description();
     let mut screen = gpu::Screen::new(&compositor);
     let mut renderer = Renderer::default();
-    renderer.capture_fields(true);
+    renderer.capture_fields_in_bands(FIELD_BANDS);
     // The surface these were made for, by the target's count of changes.
     let (mut seen, mut format, mut configured) = (0, None, (0, 0));
     // The frame on its way to the middle of a surface of another shape.
