@@ -620,30 +620,6 @@ pub fn scene(seed: u64) -> Vec<Command> {
     commands
 }
 
-/// Scene `seed`, then two fields whose memory changes before every line:
-/// more bands than a field may open.
-pub fn busy_scene(seed: u64) -> Vec<Command> {
-    let mut commands = scene(seed);
-    let mut random = Random(seed ^ 0x5EED_B05E);
-    let r = &mut random;
-    let line = u64::from(crate::timing::CLOCKS_PER_LINE);
-    for _ in 0..2 * CLOCKS_PER_FIELD / line {
-        commands.push(if r.one_in(2) {
-            Command::Cram {
-                offset: r.below(0x1000 - 8) as usize & !1,
-                bytes: r.bytes(8, false),
-            }
-        } else {
-            Command::Vram {
-                offset: r.below(0x80000 - 64) as usize & !1,
-                bytes: r.bytes(64, false),
-            }
-        });
-        advance(&mut commands, line);
-    }
-    commands
-}
-
 /// Advance in steps shorter than the vertical blanking interval, so that
 /// a command ends between each field's last line and the next one's first:
 /// where a player's fields end and the two renderers hold the same state.
@@ -693,7 +669,7 @@ pub async fn verify(
 
 /// `verify` for the scenes `scene` gives, captured with at most `bands`
 /// bands in a field.
-pub async fn verify_scenes(
+async fn verify_scenes(
     compositor: &mut Compositor,
     seeds: std::ops::Range<u64>,
     scene: fn(u64) -> Vec<Command>,
@@ -917,6 +893,10 @@ fn compare(
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+    use crate::vdp2::capture::{
+        FRONT_ROW_BYTES, Field, MEMORY_BYTES, RECORD_WORDS, ROW_COMPOSED, ROW_INDEX_LIMIT,
+        ROW_PIXELS,
+    };
 
     /// A compositor, or `None` on a machine without a graphics adapter.
     /// Where `GPU_ADAPTER_REQUIRED` is set, as on the CI runner, there
@@ -983,6 +963,194 @@ mod tests {
         }
     }
 
+    /// Scene `seed`, then two fields whose memory changes before every line:
+    /// more bands than a field may open.
+    fn busy_scene(seed: u64) -> Vec<Command> {
+        let mut commands = scene(seed);
+        let mut random = Random(seed ^ 0x5EED_B05E);
+        let r = &mut random;
+        let line = u64::from(crate::timing::CLOCKS_PER_LINE);
+        for _ in 0..2 * CLOCKS_PER_FIELD / line {
+            commands.push(if r.one_in(2) {
+                Command::Cram {
+                    offset: r.below(0x1000 - 8) as usize & !1,
+                    bytes: r.bytes(8, false),
+                }
+            } else {
+                Command::Vram {
+                    offset: r.below(0x80000 - 64) as usize & !1,
+                    bytes: r.bytes(64, false),
+                }
+            });
+            advance(&mut commands, line);
+        }
+        commands
+    }
+
+    /// The second and third fields of a quiet display whose memory, color
+    /// RAM or VRAM, changes before the given lines of the second; captured
+    /// with at most `bands` bands in a field.
+    fn quiet_fields(bands: u32, cram: bool, lines: &[u64]) -> Vec<Field> {
+        let line = u64::from(crate::timing::CLOCKS_PER_LINE);
+        let mut renderer = Renderer::default();
+        renderer.capture_fields_in_bands(bands);
+        let mut commands = vec![
+            Command::LineRendering(true),
+            Command::Register {
+                address: VDP2,
+                value: 0x8000,
+            },
+        ];
+        advance(&mut commands, CLOCKS_PER_FIELD);
+        for at in 0..CLOCKS_PER_FIELD / line {
+            if lines.contains(&at) {
+                let bytes = vec![at as u8 + 1; 4];
+                commands.push(if cram {
+                    Command::Cram { offset: 0, bytes }
+                } else {
+                    Command::Vram { offset: 0, bytes }
+                });
+            }
+            advance(&mut commands, line);
+        }
+        advance(&mut commands, CLOCKS_PER_FIELD);
+        let mut fields = Vec::new();
+        for command in commands {
+            renderer
+                .apply(command)
+                .map_err(|e| format!("{e:?}"))
+                .unwrap();
+            fields.extend(std::iter::from_fn(|| renderer.take_captured_field()));
+        }
+        fields.remove(0);
+        fields
+    }
+
+    /// Without a device: which lines a bound leaves to the program, and
+    /// where the changes it held back go.
+    #[test]
+    fn a_bound_gives_the_lines_after_its_last_band_to_software_once_memory_changes() {
+        // Bands, lines of the program, lines in software and the first of
+        // those, updates.
+        let kinds = |field: &Field| {
+            let count = |kind| field.rows.iter().filter(|&&row| row & 3 == kind).count();
+            let first = field.rows.iter().position(|row| row & 3 == ROW_PIXELS);
+            let updates = field.updates.len();
+            let composed = count(ROW_COMPOSED);
+            (
+                field.bands.len(),
+                composed,
+                count(ROW_PIXELS),
+                first,
+                updates,
+            )
+        };
+        for cram in [true, false] {
+            // One change with two bands allowed: the program has every
+            // line, before the change and after it.
+            let fields = quiet_fields(2, cram, &[100]);
+            assert_eq!(kinds(&fields[0]), (2, 224, 0, None, 1), "{cram}");
+            // A second change: its line is the first in software, and it
+            // reaches the program with the next field, alone.
+            let fields = quiet_fields(2, cram, &[100, 150]);
+            assert_eq!(kinds(&fields[0]), (2, 150, 74, Some(150), 1), "{cram}");
+            assert_eq!(kinds(&fields[1]), (1, 224, 0, None, 1), "{cram}");
+            // One band, and none: a field has one at the least.
+            for bands in [1, 0] {
+                let fields = quiet_fields(bands, cram, &[100]);
+                assert_eq!(kinds(&fields[0]), (1, 100, 124, Some(100), 0), "{cram}");
+                assert_eq!(kinds(&fields[1]), (1, 224, 0, None, 1), "{cram}");
+            }
+            // Unbounded, a band a change.
+            let fields = quiet_fields(ROW_INDEX_LIMIT, cram, &[10, 20, 30, 40, 50]);
+            assert_eq!(kinds(&fields[0]), (6, 224, 0, None, 5), "{cram}");
+        }
+    }
+
+    /// Bring `memory` up to date for `band` of `field`; `done` bands are.
+    fn update(memory: &mut [u8], field: &Field, done: &mut usize, band: usize) {
+        while *done <= band {
+            let first = done.checked_sub(1).map_or(0, |b| field.bands[b] as usize);
+            for update in &field.updates[first..field.bands[*done] as usize] {
+                memory[update.offset as usize..][..update.length as usize].copy_from_slice(
+                    &field.update_bytes[update.source as usize..][..update.length as usize],
+                );
+            }
+            *done += 1;
+        }
+    }
+
+    /// Without a device, so whatever the memory's bytes draw: every line a
+    /// bounded capture leaves to the program is one an unbounded capture
+    /// leaves to it, with the same record, the same VDP1 row and, once
+    /// the updates of its band are applied, the same memory.
+    #[test]
+    fn a_bounded_capture_gives_the_program_the_memory_an_unbounded_one_does() {
+        let (mut lines, mut held) = (0, 0);
+        for (scene, seed, bands) in (0..24).flat_map(|seed| {
+            let scenes: [fn(u64) -> Vec<Command>; 2] = [scene, busy_scene];
+            scenes
+                .into_iter()
+                .flat_map(move |scene| [1, 2, 4].map(|bands| (scene, seed, bands)))
+        }) {
+            let mut renderers = [Renderer::default(), Renderer::default()];
+            renderers[0].capture_fields(true);
+            renderers[1].capture_fields_in_bands(bands);
+            let mut memory = [vec![0u8; MEMORY_BYTES], vec![0u8; MEMORY_BYTES]];
+            for (free, bounded) in scene(seed).into_iter().zip(scene(seed)) {
+                for (renderer, command) in renderers.iter_mut().zip([free, bounded]) {
+                    renderer
+                        .apply(command)
+                        .map_err(|e| format!("{e:?}"))
+                        .unwrap();
+                }
+                let [free, bounded] = &mut renderers;
+                while let Some(bounded) = bounded.take_captured_field() {
+                    let free = free.take_captured_field().unwrap();
+                    assert!(bounded.bands.len() <= bands as usize);
+                    let mut done = [0; 2];
+                    let mut compared = None;
+                    for (&row, &other) in bounded.rows.iter().zip(&free.rows) {
+                        held += usize::from(row & 3 == ROW_PIXELS && other & 3 == ROW_COMPOSED);
+                        if row & 3 != ROW_COMPOSED {
+                            continue;
+                        }
+                        let context = format!("seed {seed}, {bands} bands");
+                        assert_eq!(other & 3, ROW_COMPOSED, "{context}");
+                        let part = |row: u32, shift: u32| (row >> shift & 0x3FF) as usize;
+                        let at = (part(other, 2), part(row, 2));
+                        update(&mut memory[0], &free, &mut done[0], at.0);
+                        update(&mut memory[1], &bounded, &mut done[1], at.1);
+                        if compared != Some(at) {
+                            assert!(memory[0] == memory[1], "{context}: the memory differs");
+                            compared = Some(at);
+                        }
+                        let record = |field: &Field, row| {
+                            field.records[part(row, 12) * RECORD_WORDS..][..RECORD_WORDS].to_vec()
+                        };
+                        assert_eq!(record(&free, other), record(&bounded, row), "{context}");
+                        let front = |field: &Field, row| {
+                            field.front_bytes[part(row, 22) * FRONT_ROW_BYTES..][..FRONT_ROW_BYTES]
+                                .to_vec()
+                        };
+                        assert!(front(&free, other) == front(&bounded, row), "{context}");
+                        lines += 1;
+                    }
+                    // What the field's other bands brought stays.
+                    let fields = [&free, &bounded];
+                    for ((memory, field), done) in memory.iter_mut().zip(fields).zip(&mut done) {
+                        if let Some(last) = field.bands.len().checked_sub(1) {
+                            update(memory, field, done, last);
+                        }
+                    }
+                }
+                assert!(free.take_captured_field().is_none());
+            }
+        }
+        // The scenes must have lines of both kinds.
+        assert!(lines > 100_000 && held > 10_000, "{lines} {held}");
+    }
+
     /// Without a device: a reset and a change of clock make the renderer
     /// anew, and the capture it had is bounded as before.
     #[test]
@@ -1041,7 +1209,7 @@ mod tests {
             return;
         };
         // Unbounded, every line of such a field is a band of its own.
-        let free = crate::vdp2::capture::ROW_INDEX_LIMIT;
+        let free = ROW_INDEX_LIMIT;
         let coverage =
             pollster::block_on(verify_scenes(&mut compositor, 0..16, busy_scene, free)).unwrap();
         eprintln!("{coverage:?}");

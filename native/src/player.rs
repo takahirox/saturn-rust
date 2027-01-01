@@ -402,11 +402,11 @@ const MAX_PENDING_FIELDS: usize = 2;
 
 /// Bands the program composes in a field; the lines past them are composed
 /// in software. Every band is a render pass, and wgpu records each pass in
-/// command buffers of its own, which a Vulkan driver may keep for as long
-/// as the device lives, as large as it first made them. A field that
-/// changes memory before most of its lines, as a game does while it loads
-/// during the display, asks for hundreds at once; see
-/// `docs/native-player.md` for what that cost on a phone.
+/// command buffers of its own, which it keeps with their encoder and never
+/// trims. A field that changes memory before most of its lines asks for
+/// hundreds at once, and a Pixel 7a's driver holds 0.4 MB for each from
+/// then on. Four bands stay inside the sixteen command buffers an encoder
+/// allocates at once; see `docs/native-player.md`.
 const FIELD_BANDS: u32 = 4;
 
 /// The surface the pictures are shown on. The window's thread can take it

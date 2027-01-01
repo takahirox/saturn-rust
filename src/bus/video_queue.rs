@@ -101,7 +101,8 @@ impl Renderer {
     }
     /// As `capture_fields(true)`, with at most `bands` bands in a field:
     /// the lines of a field past them are composed in software, as the
-    /// lines the program cannot compose are. See `vdp2::capture`.
+    /// lines the program cannot compose are. A field has one band at the
+    /// least, so none counts as one. See `vdp2::capture`.
     pub fn capture_fields_in_bands(&mut self, bands: u32) {
         self.video.enable_capture(Some(bands));
     }
@@ -342,9 +343,9 @@ impl Renderer {
                 self.raster.select_clock(fast);
                 self.raster.configure(0);
                 self.rows.reset();
-                let capturing = self.video.capture_bands();
+                let bound = self.video.capture_band_limit();
                 self.video = Vdp2::clocked();
-                self.video.enable_capture(capturing);
+                self.video.enable_capture(bound);
                 self.video.set_clocked(!self.line_rendering);
                 self.video.pal = self.raster.pal;
                 self.sprites = Vdp1::default();
@@ -357,10 +358,10 @@ impl Renderer {
             }
             Command::Reset { pal } => {
                 // The program still owes the fields before the reset.
-                let capturing = self.video.capture_bands();
+                let bound = self.video.capture_band_limit();
                 let captured = std::mem::take(&mut self.captured);
                 *self = Self::default();
-                self.video.enable_capture(capturing);
+                self.video.enable_capture(bound);
                 self.captured = captured;
                 self.raster.pal = pal;
                 self.video.pal = pal;

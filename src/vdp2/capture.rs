@@ -178,16 +178,17 @@ impl Capture {
 }
 
 impl Vdp2 {
-    /// Start capturing, with at most `bands` bands in a field, or stop. A
-    /// start owes the program the whole of memory and the frame so far.
+    /// Start capturing, with at most `bands` bands in a field and one at
+    /// the least, or stop. A start owes the program the whole of memory
+    /// and the frame so far.
     pub(crate) fn enable_capture(&mut self, bands: Option<u32>) {
         self.capture = bands.map(|bands| Box::new(Capture::new(bands)));
     }
     pub(crate) fn capturing(&self) -> bool {
         self.capture.is_some()
     }
-    /// The bands a field may open, while capturing.
-    pub(crate) fn capture_bands(&self) -> Option<u32> {
+    /// The bound on a field's bands, while capturing.
+    pub(crate) fn capture_band_limit(&self) -> Option<u32> {
         self.capture.as_ref().map(|capture| capture.band_limit)
     }
     /// Whether the capture has completed a field: until then the program

@@ -725,7 +725,13 @@ from the start; it is read whole.
 | `main` | PSS 1,159, heap 625, graphics 388 | not run |
 | `main` with `MemoryHints::MemoryUsage` | PSS 1,106, heap 622, graphics 335 | PSS 1,549, heap 791 a minute before, graphics 635 |
 | the same with at most 16 bands a field | PSS 800, heap 503, graphics 141 | PSS 935, heap 557, graphics 225 |
-| `main` with at most 4 bands a field (two runs) | PSS 805 and 807, heap 486 and 489, graphics 162 and 167 | PSS 823, heap 492, graphics 179 (one run; the other 824, 492 and 174 after two minutes) |
+| `main` with at most 4 bands a field (two runs) | PSS 805 and 807, heap 486 and 489, graphics 162 and 167 | PSS 823, heap 492, graphics 179 (one run; the other was ended after four minutes at 827, 492 and 177) |
+
+The first row's build was not run for six minutes: the rise before the
+change is the second row's, whose hint is not on `main`. With four bands
+most of what is gained comes in the first minute (graphics 167, then 175,
+175, 176, 177, 178 and 179 at each minute of one run; 162, 173, 174, 176
+and 177 in the other).
 
 With the machine paused nothing rises (two minutes with 16 bands, every
 figure within 1 MB). The allocator's report of what wgpu itself holds is
@@ -743,12 +749,13 @@ with 16 bands, 90 MB were blocks of 444,776 bytes that the driver takes
 in `vkAllocateCommandBuffers`, called from
 `wgpu_hal::vulkan::CommandEncoder::begin_encoding` at four places in
 wgpu's own code: the start of a render pass, the commands before it, a
-submission, and the queue's pending writes. There were 381 of them at the
-second dump. wgpu records every render pass in command buffers of its
-own, allocates them sixteen at a time, resets a pool after its submission
-without trimming it, and keeps every encoder for the next use; so an
-encoder holds as many as its largest field asked for, and the encoders
-reach that one after another, which is the rise.
+submission, and the queue's pending writes. The player's own were 160 of
+them at the first dump and 368 at the second (another 11 to 13 belong to
+the system's drawing of the controls). wgpu records every render pass in
+command buffers of its own, allocates them sixteen at a time, resets a
+pool after its submission without trimming it, and keeps every encoder
+for the next use; so an encoder holds as many as its largest field asked
+for, and the encoders reach that one after another, which is the rise.
 
 `Compositor::compose` draws each band of a field in a pass of its own.
 Most fields of the match have one or two bands; a field in which the game
@@ -759,11 +766,16 @@ writes VRAM or color RAM before most of its lines has a band a line, and
 bands of a field: where memory changes before a line once the field has
 them, that line and the rest of the field are composed in software and
 travel as pixels, and the changes reach the program with the next field's
-first band. The native player asks for four. With four, the driver's
-command buffers stayed at 171 (72 MB) between the two dumps and the heap
-grew by 0.9 MB, half of it one vector of the board's. With sixteen, 46 to
-544 lines in a window of 900 fields (about 200,000 lines) went to the
-software renderer in the windows that had such a field.
+first band. The native player asks for four. With four, the player's
+command buffers were 160 at both dumps, ten blocks of sixteen (71 MB),
+and the heap grew by 0.9 MB, half of it one vector of the board's. A
+band takes about three command buffers by the places above (the pass,
+the commands wgpu puts before it, the copies between two passes), so
+four bands stay inside the sixteen an encoder allocates at once; that
+is read from wgpu 31.0.1, and the count on the phone agrees with it.
+With sixteen, 46 to 544 lines in a window of 900 fields (about 200,000
+lines) went to the software renderer in the windows that had such a
+field.
 
 On the desktop above, the same title from its start into the match (7,000
 fields, unpaced, no window): 23,894 of 1,567,624 lines are the software
@@ -1029,8 +1041,9 @@ paths that run most.
   shaders. If one refuses them the player stops with the device's message;
   there is no software picture to fall back to, as on the desktop.
 - With the bands of a field bounded (#501): more than six minutes, and
-  what the graphics memory's last megabyte a minute is (162 to 179 MB over
-  six minutes with four bands); another title, and one that writes memory
+  what the graphics memory still gains after the first minute (about a
+  megabyte a minute, 175 to 179 MB from the first minute to the sixth);
+  the six minutes of `main` itself, without the hint; another title, and one that writes memory
   before its lines in every field, whose lines past the fourth band are
   then the software renderer's in every field (its cost on the phone was
   not measured; Virtua Fighter 2 has such fields now and then); memory on
