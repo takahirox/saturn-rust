@@ -31,6 +31,15 @@ retention. Clearing site data can erase offline files and saves. Keep your
 original media, export save states, and back up console data under
 **Advanced → Save management**.
 
+## Native Android app (APK)
+
+Android phones can also run a separate app, faster in demanding games: get
+the APK from the
+[latest release](https://github.com/takahirox/saturn-rust/releases/latest)
+([installation notes](docs/android-install.md)). It is not the web player
+installed from the browser menu and shares no discs or saves with it. On
+Android the web player links to it under the buttons of the empty picture.
+
 ## Playing
 
 Choose **Insert Disc** or **Select BIOS** in the empty picture to open your
