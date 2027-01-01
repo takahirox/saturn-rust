@@ -895,7 +895,7 @@ mod tests {
     use super::*;
     use crate::vdp2::capture::{
         FRONT_ROW_BYTES, Field, MEMORY_BYTES, RECORD_WORDS, ROW_COMPOSED, ROW_INDEX_LIMIT,
-        ROW_PIXELS,
+        ROW_KEPT, ROW_PIXELS,
     };
 
     /// A compositor, or `None` on a machine without a graphics adapter.
@@ -1046,24 +1046,33 @@ mod tests {
             )
         };
         for cram in [true, false] {
+            let memory = if cram { "color RAM" } else { "VRAM" };
             // One change with two bands allowed: the program has every
             // line, before the change and after it.
             let fields = quiet_fields(2, cram, &[100]);
-            assert_eq!(kinds(&fields[0]), (2, 224, 0, None, 1), "{cram}");
+            assert_eq!(kinds(&fields[0]), (2, 224, 0, None, 1), "{memory}");
             // A second change: its line is the first in software, and it
             // reaches the program with the next field, alone.
             let fields = quiet_fields(2, cram, &[100, 150]);
-            assert_eq!(kinds(&fields[0]), (2, 150, 74, Some(150), 1), "{cram}");
-            assert_eq!(kinds(&fields[1]), (1, 224, 0, None, 1), "{cram}");
+            assert_eq!(kinds(&fields[0]), (2, 150, 74, Some(150), 1), "{memory}");
+            assert_eq!(kinds(&fields[1]), (1, 224, 0, None, 1), "{memory}");
+            // The native player's four: three changes fit, a fourth
+            // does not.
+            let fields = quiet_fields(4, cram, &[10, 20, 30]);
+            assert_eq!(kinds(&fields[0]), (4, 224, 0, None, 3), "{memory}");
+            let fields = quiet_fields(4, cram, &[10, 20, 30, 40]);
+            assert_eq!(kinds(&fields[0]), (4, 40, 184, Some(40), 3), "{memory}");
+            assert_eq!(kinds(&fields[1]), (1, 224, 0, None, 1), "{memory}");
             // One band, and none: a field has one at the least.
             for bands in [1, 0] {
                 let fields = quiet_fields(bands, cram, &[100]);
-                assert_eq!(kinds(&fields[0]), (1, 100, 124, Some(100), 0), "{cram}");
-                assert_eq!(kinds(&fields[1]), (1, 224, 0, None, 1), "{cram}");
+                let context = format!("{memory}, {bands} bands");
+                assert_eq!(kinds(&fields[0]), (1, 100, 124, Some(100), 0), "{context}");
+                assert_eq!(kinds(&fields[1]), (1, 224, 0, None, 1), "{context}");
             }
             // Unbounded, a band a change.
             let fields = quiet_fields(ROW_INDEX_LIMIT, cram, &[10, 20, 30, 40, 50]);
-            assert_eq!(kinds(&fields[0]), (6, 224, 0, None, 5), "{cram}");
+            assert_eq!(kinds(&fields[0]), (6, 224, 0, None, 5), "{memory}");
         }
     }
 
@@ -1111,12 +1120,17 @@ mod tests {
                     let mut done = [0; 2];
                     let mut compared = None;
                     for (&row, &other) in bounded.rows.iter().zip(&free.rows) {
-                        held += usize::from(row & 3 == ROW_PIXELS && other & 3 == ROW_COMPOSED);
+                        let context = format!("seed {seed}, {bands} bands");
+                        // The bound moves lines to software and nowhere
+                        // else: every other line is of the kind it was.
+                        if other & 3 == ROW_COMPOSED && row & 3 == ROW_PIXELS {
+                            held += 1;
+                        } else {
+                            assert_eq!(row & 3, other & 3, "{context}");
+                        }
                         if row & 3 != ROW_COMPOSED {
                             continue;
                         }
-                        let context = format!("seed {seed}, {bands} bands");
-                        assert_eq!(other & 3, ROW_COMPOSED, "{context}");
                         let part = |row: u32, shift: u32| (row >> shift & 0x3FF) as usize;
                         let at = (part(other, 2), part(row, 2));
                         update(&mut memory[0], &free, &mut done[0], at.0);
@@ -1149,6 +1163,120 @@ mod tests {
         }
         // The scenes must have lines of both kinds.
         assert!(lines > 100_000 && held > 10_000, "{lines} {held}");
+    }
+
+    /// Lines the capture leaves to the software renderer (gradation is
+    /// on), still for long enough that it reuses their rows; then, for
+    /// `seed` 0, fields in turn that the program composes (gradation off,
+    /// another color offset) and that repeat the first, and for the others
+    /// a color offset that changes every field, as a fade does.
+    fn retained_scene(seed: u64) -> Vec<Command> {
+        let mut commands = vec![
+            Command::LineRendering(true),
+            Command::Vram {
+                offset: 0,
+                bytes: vec![0x3D, 0xEF, 0x3D, 0xEF],
+            },
+        ];
+        let write = |commands: &mut Vec<Command>, offset: u32, value: u16| {
+            commands.push(Command::Register {
+                address: VDP2 + offset,
+                value,
+            })
+        };
+        for (offset, value) in [(0, 0x8000), (0xEC, 0x8000), (0x110, 0x0020), (0x114, 0)] {
+            write(&mut commands, offset, value);
+        }
+        // Into the vertical blanking interval of a field past the window
+        // after which rows are reused.
+        let line = u64::from(crate::timing::CLOCKS_PER_LINE);
+        advance(&mut commands, 263 * CLOCKS_PER_FIELD - 20 * line);
+        for step in 1..=6 {
+            if seed == 0 {
+                let composed = step % 2 == 1;
+                write(&mut commands, 0xEC, if composed { 0 } else { 0x8000 });
+                write(&mut commands, 0x114, if composed { 0x80 } else { 0 });
+            } else {
+                write(&mut commands, 0x114, 0x10 * step);
+            }
+            advance(&mut commands, CLOCKS_PER_FIELD);
+        }
+        advance(&mut commands, 2 * CLOCKS_PER_FIELD);
+        commands
+    }
+
+    /// Without a device: a row a field leaves as it was has the dots the
+    /// software renderer had there the field before, and a row that
+    /// travels as pixels has the dots it has now.
+    #[test]
+    fn a_captured_field_keeps_only_rows_that_did_not_change() {
+        let (mut kept, mut sent) = (0, 0);
+        let scenes: [(fn(u64) -> Vec<Command>, u64); 3] =
+            [(retained_scene, 2), (scene, 48), (busy_scene, 8)];
+        for (kind, (scene, seeds)) in scenes.into_iter().enumerate() {
+            for seed in 0..seeds {
+                let mut software = Renderer::default();
+                let mut captured = Renderer::default();
+                captured.capture_fields(true);
+                let mut before: Option<((usize, usize), Vec<u8>)> = None;
+                for (first, second) in scene(seed).into_iter().zip(scene(seed)) {
+                    let apply = |renderer: &mut Renderer, command| {
+                        renderer
+                            .apply(command)
+                            .map_err(|e| format!("{e:?}"))
+                            .unwrap()
+                    };
+                    apply(&mut software, first);
+                    apply(&mut captured, second);
+                    while let Some(field) = captured.take_captured_field() {
+                        let Ok(frame) = software.framebuffer() else {
+                            before = None;
+                            continue;
+                        };
+                        let stride = field.size.0 * 4;
+                        let context = format!("kind {kind}, seed {seed}, field {}", field.fields);
+                        let same = before.as_ref().filter(|(size, _)| *size == field.size);
+                        if let (Some((_, before)), None) = (same, &field.base) {
+                            for (y, row) in field.rows.iter().enumerate() {
+                                if row & 3 == ROW_KEPT {
+                                    let dots = y * stride..(y + 1) * stride;
+                                    assert!(
+                                        frame[dots.clone()] == before[dots],
+                                        "{context}: row {y} was kept and changed"
+                                    );
+                                    kept += 1;
+                                }
+                            }
+                        }
+                        for (index, &y) in field.pixel_rows.iter().enumerate() {
+                            let y = usize::from(y);
+                            assert!(
+                                field.pixel_bytes[index * stride..(index + 1) * stride]
+                                    == frame[y * stride..(y + 1) * stride],
+                                "{context}: row {y} travels with other dots"
+                            );
+                            sent += 1;
+                        }
+                        before = Some((field.size, frame));
+                    }
+                }
+            }
+        }
+        assert!(kept > 1_000 && sent > 100_000, "{kept} {sent}");
+    }
+
+    /// With a device: the same, dot for dot, through fields the program
+    /// composes between two that reuse a row, and through a fade.
+    #[test]
+    fn the_program_has_the_rows_the_software_renderer_reuses() {
+        let Some(mut compositor) = compositor() else {
+            return;
+        };
+        let free = ROW_INDEX_LIMIT;
+        let coverage =
+            pollster::block_on(verify_scenes(&mut compositor, 0..2, retained_scene, free)).unwrap();
+        eprintln!("{coverage:?}");
+        assert!(coverage.composed >= 3 * 224 && coverage.software > 0);
     }
 
     /// Without a device: a reset and a change of clock make the renderer

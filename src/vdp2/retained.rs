@@ -195,6 +195,11 @@ impl Vdp2 {
             {
                 memo.hits += 1;
             }
+            // The stored row is this line as composed whenever it last
+            // came here, which need not be the field before: a capture
+            // holds whatever was drawn since and is owed these dots.
+            #[cfg(any(test, feature = "video-worker"))]
+            self.capture_software_row(line, false);
             return;
         }
         let tapped = &mut memo.tapped[line / 64];
@@ -215,6 +220,11 @@ impl Vdp2 {
             {
                 memo.composed += 1;
             }
+            // New dots, for a capture too. None reaches here today: the
+            // lines a capture leaves to this renderer have gradation on,
+            // which no tap describes.
+            #[cfg(any(test, feature = "video-worker"))]
+            self.capture_software_row(line, false);
             return;
         }
         memo.rows

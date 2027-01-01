@@ -767,7 +767,7 @@ bands of a field: where memory changes before a line once the field has
 them, that line and the rest of the field are composed in software and
 travel as pixels, and the changes reach the program with the next field's
 first band. The native player asks for four. With four, the player's
-command buffers were 160 at both dumps, ten blocks of sixteen (71 MB),
+command buffers were 160 at both dumps, ten blocks of sixteen (68 MB),
 and the heap grew by 0.9 MB, half of it one vector of the board's. A
 band takes about three command buffers by the places above (the pass,
 the commands wgpu puts before it, the copies between two passes), so
@@ -1043,13 +1043,13 @@ paths that run most.
 - With the bands of a field bounded (#501): more than six minutes, and
   what the graphics memory still gains after the first minute (about a
   megabyte a minute, 175 to 179 MB from the first minute to the sixth);
-  the six minutes of `main` itself, without the hint; another title, and one that writes memory
-  before its lines in every field, whose lines past the fourth band are
-  then the software renderer's in every field (its cost on the phone was
-  not measured; Virtua Fighter 2 has such fields now and then); memory on
-  the desktop's adapters, with or without the bound; the driver's memory
-  under the browser player; whether a later wgpu or another Vulkan driver
-  keeps as much.
+  the six minutes of `main` itself, without the hint; another title, and
+  one that writes memory before its lines in every field, whose lines
+  past the fourth band are then the software renderer's in every field
+  (its cost on the phone was not measured; Virtua Fighter 2 has such
+  fields now and then); memory on the desktop's adapters, with or without
+  the bound; the driver's memory under the browser player; whether a
+  later wgpu or another Vulkan driver keeps as much.
 - A window that changes size other than by turning, split screen, a call or
   another program's sound arriving, a sound device that changes
   (headphones), the system ending the process while it is away.
