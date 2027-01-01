@@ -1211,8 +1211,8 @@ mod tests {
     #[test]
     fn a_captured_field_keeps_only_rows_that_did_not_change() {
         let (mut kept, mut sent) = (0, 0);
-        let scenes: [(fn(u64) -> Vec<Command>, u64); 3] =
-            [(retained_scene, 2), (scene, 48), (busy_scene, 8)];
+        type Scene = fn(u64) -> Vec<Command>;
+        let scenes: [(Scene, u64); 3] = [(retained_scene, 2), (scene, 48), (busy_scene, 8)];
         for (kind, (scene, seeds)) in scenes.into_iter().enumerate() {
             for seed in 0..seeds {
                 let mut software = Renderer::default();
