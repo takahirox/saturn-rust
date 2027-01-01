@@ -1296,6 +1296,9 @@ function showHelp(event) {
   $("help").showModal();
 }
 $("show-help").addEventListener("click", showHelp);
+// The native app is for Android alone; its link, under the buttons of the
+// empty picture, stays hidden elsewhere.
+if (/\bAndroid\b/.test(navigator.userAgent)) $("android-app").hidden = false;
 $("open-help").addEventListener("click", showHelp);
 $("settings").addEventListener("toggle", () => {
   if ($("settings").open) void act(pause, { clearError: false });

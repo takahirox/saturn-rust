@@ -392,6 +392,28 @@ export async function mobilePlayer(browser, url) {
       assert(await page.locator("#" + target).evaluate(node => node.getBoundingClientRect().top < innerHeight));
     }
     assert.deepEqual(errors, []);
+    // The native app's link is for Android alone.
+    assert(await page.locator("#android-app").isHidden());
+    const android = await browser.newContext({
+      viewport: { width: 360, height: 740 }, hasTouch: true, isMobile: true,
+      userAgent: "Mozilla/5.0 (Linux; Android 16; Pixel 7a) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Mobile Safari/537.36",
+    });
+    try {
+      const phone = await android.newPage();
+      await phone.goto(url);
+      const link = phone.locator("#android-app");
+      await link.waitFor({ state: "visible" });
+      assert.equal(await link.getAttribute("href"), "https://github.com/takahirox/saturn-rust/releases/latest");
+      // Under the two buttons, inside the picture, large enough to touch.
+      const [box, bios, picture] = await Promise.all(
+        ["#android-app", "#insert-bios", "#empty-state"].map(id => phone.locator(id).boundingBox()));
+      assert(box.height >= 44 && box.y >= bios.y + bios.height, "The link is under the buttons");
+      assert(box.x >= picture.x && box.x + box.width <= picture.x + picture.width
+        && box.y + box.height <= picture.y + picture.height, "The link is inside the picture");
+      assert(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "No sideways overflow");
+    } finally {
+      await android.close();
+    }
   } finally {
     await context.close();
   }

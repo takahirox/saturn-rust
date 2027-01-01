@@ -33,10 +33,12 @@ original media, export save states, and back up console data under
 
 ## Native Android app (APK)
 
-Android phones can also run a faster, separate app: get the APK from the
+Android phones can also run a separate app, faster in demanding games: get
+the APK from the
 [latest release](https://github.com/takahirox/saturn-rust/releases/latest)
 ([installation notes](docs/android-install.md)). It is not the web player
-installed from the browser menu and shares no discs or saves with it.
+installed from the browser menu and shares no discs or saves with it. On
+Android the web player links to it under the buttons of the empty picture.
 
 ## Playing
 

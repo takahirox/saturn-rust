@@ -112,6 +112,7 @@ button.primary:hover:not(:disabled) { background: #24407d; }
 #empty-actions button { min-width: 124px; }
 #insert-bios { color: #d6e1ff; background: #1c2639; border-color: #495772; }
 #insert-bios:hover { background: #2b3954; }
+#android-app { display: grid; place-items: center; min-height: 44px; color: #d6e1ff; font-size: .86rem; }
 .picture-stack { grid-area: picture; position: relative; min-width: 0; }
 /* Stay inside the safe-area-adjusted picture, outside grid and flex sizing. */
 .messages {
