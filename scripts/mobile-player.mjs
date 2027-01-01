@@ -64,6 +64,9 @@ export async function mobilePlayer(browser, url) {
     };
     await load("deny");
     assert.deepEqual(await settings(), defaults);
+    // The native app's link is for Android alone: not beside the buttons here.
+    assert(await page.locator("#insert-bios").isVisible());
+    assert.equal(await page.locator("#android-app").getAttribute("hidden"), "");
     await page.locator("#insert-bios").press("Enter");
     await page.locator("#bios-picker").waitFor();
     await page.keyboard.press("Escape");
@@ -392,14 +395,15 @@ export async function mobilePlayer(browser, url) {
       assert(await page.locator("#" + target).evaluate(node => node.getBoundingClientRect().top < innerHeight));
     }
     assert.deepEqual(errors, []);
-    // The native app's link is for Android alone.
-    assert(await page.locator("#android-app").isHidden());
+    // As an Android phone the page shows the link.
     const android = await browser.newContext({
       viewport: { width: 360, height: 740 }, hasTouch: true, isMobile: true,
       userAgent: "Mozilla/5.0 (Linux; Android 16; Pixel 7a) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/150.0.0.0 Mobile Safari/537.36",
     });
     try {
       const phone = await android.newPage();
+      const failures = [];
+      phone.on("pageerror", error => failures.push(error.message));
       await phone.goto(url);
       const link = phone.locator("#android-app");
       await link.waitFor({ state: "visible" });
@@ -411,6 +415,7 @@ export async function mobilePlayer(browser, url) {
       assert(box.x >= picture.x && box.x + box.width <= picture.x + picture.width
         && box.y + box.height <= picture.y + picture.height, "The link is inside the picture");
       assert(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "No sideways overflow");
+      assert.deepEqual(failures, []);
     } finally {
       await android.close();
     }
